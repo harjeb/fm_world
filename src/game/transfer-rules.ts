@@ -1,12 +1,13 @@
 /**
  * 转会规则：俱乐部肯不肯放人、AI 一赛季最多买几个人、拒绝高价报价后球员的不满。
  *
- * 放人看核心名额、角色、年龄、最近 20 场出场时间与对方给的溢价（报价 / 身价 − 1）：
- * - AI 球队最多只保留 1 名未满 24 岁的真实球星作为非卖品（AI_UNTOUCHABLE_LIMIT = 1）；青训/随机人/联动不保护；
- * - 其余主力均可谈判：非核心年轻主力（24 岁及以下）至少多给 65%，当打之年主力（25–28 岁）至少多给 50%，老将主力（29 岁及以上）至少多给 30%；
- * - 轮换球员：要的溢价随出场时间涨（10%–40%），年轻的再多 10%；
- * - 冷板凳（最近几乎不上场）：身价多给 5% 就能谈；
- * - 两套阵容缺少替代者时（仍保有一套合法首发），需额外支付高溢价。
+ * 放人看核心名额、角色、年龄、最近 20 场出场时间、主力流失进度与对方给的溢价（报价 / 身价 − 1）：
+ * - AI 球队采用双核非卖品保护（AI_UNTOUCHABLE_LIMIT = 2）：最多 1 名未满 24 岁真实新星 + 1 名未满 34 岁核心主力真实球星；青训/随机人/联动/租借不占名额，合同最后一年、解约金或降级/FFP 危机可解锁；
+ * - 主力防挖空保护：同一 AI 俱乐部单日最多向玩家放行 2 名主力（AI_DAILY_STARTER_SALE_LIMIT = 2；轮换/替补与危机/合同年/解约金不受限），本季每卖 1 名主力给玩家，其余主力底价阶梯加价 +15%（上限 +45%）；
+ * - 其余主力均可谈判：非核心年轻主力（24 岁及以下）至少多给 50%，当打之年主力（25–28 岁）至少多给 40%，老将主力（29 岁及以上）至少多给 20%；
+ * - 轮换球员：要的溢价随出场时间涨（10%–35%），年轻的再多 5%；
+ * - 冷板凳（最近几乎不上场）：身价多给 3% 就能谈；
+ * - 两套阵容缺少替代者时（仍保有一套合法首发），需额外支付溢价（同位互换可归 0）。
  * 达到要价也不是一定成交，溢价越多越容易；同一份报价的结果固定（种子 + 报价决定），换报价才重新判定。
  * 这里只有纯规则，存档读写在 market.ts / transfers.ts。
  *
@@ -15,10 +16,12 @@
  */
 import { isRealStarValuation } from './pricing.ts'
 import type { AIClubState, AITeam, GameState, Lineup, Player, TierId } from './types.ts'
+import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { caOf } from './ca.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
-import { isRetiringThisSeason } from './retirement.ts'
+import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { derivedRng, splitSeed } from './rng.ts'
+import { AI_MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { GAME_DAY_MS, HOUR_MS, KICKOFF_UTC_HOURS, freeMarketDayIndex } from './calendar.ts'
 
 /** S1–S3 赛季里 AI 俱乐部一赛季最多买进几个人（竞拍、直接签自由球员、挖人都算）。 */
@@ -35,9 +38,17 @@ export const AI_HALF_SEASON_TOTAL_LIMIT = 20
 export const AI_SECOND_HALF_START_ROUND = 20
 /** AI 球队每日（自由市场日周期）最多买进人数。 */
 export const AI_DAILY_BUY_LIMIT = 3
-/** 每支 AI 俱乐部最多保留 1 名未满 24 岁的真实球星作为非卖品。 */
-export const AI_UNTOUCHABLE_LIMIT = 1
+/** 每支 AI 俱乐部最多保留 2 名核心真实球星作为非卖品：1 名未满 24 岁新星 + 1 名未满 34 岁建队基石。 */
+export const AI_UNTOUCHABLE_LIMIT = 2
 export const AI_PROSPECT_MAX_AGE_EXCLUSIVE = 24
+export const AI_CORNERSTONE_MAX_AGE_EXCLUSIVE = 34
+/** 同一 AI 俱乐部单日向玩家最多出售的主力人数（防止一晚上被集体挖空，轮换与冷板凳不受此限）。 */
+export const AI_DAILY_STARTER_SALE_LIMIT = 2
+/** 本季每向玩家出售 1 名主力，该 AI 俱乐部其余主力附加防挖空阶梯溢价（上限 +45%）。 */
+export const AI_STARTER_OUTFLOW_STEP_PREMIUM = 0.15
+export const AI_STARTER_OUTFLOW_MAX_PREMIUM = 0.45
+/** AI 向玩家卖人后获得的紧急卖一补一名额单季累积上限（不占用当日 3 人普通买人上限）。 */
+export const AI_MAX_SALE_REPLACEMENT_CREDITS = 8
 /** 非核心年轻主力的起步溢价要求（S5 重构：由 65% 下调至 50%）。 */
 export const YOUNG_STARTER_PREMIUM = 0.50
 export const PRIME_STARTER_PREMIUM = 0.40
@@ -124,6 +135,8 @@ export type ReleaseAssessment = {
   /** 俱乐部要价（身价 × (1 + 要求的溢价)，取整到千）；非卖品为 null。 */
   asking: number | null
   value: number
+  /** 两套阵容缺少该位置替代者（出售加溢价，非甩卖时拒绝纯租借）。 */
+  depthShortage?: boolean
   /** 是否进入 FFP / 清洗折价名单。 */
   fireSale?: boolean
   /** 若已知含解约金，记入评估以便直接触发突破非卖品限制。 */
@@ -133,16 +146,21 @@ export type ReleaseAssessment = {
   reasons: string[]
 }
 
+/** 转会窗口常开。 */
+export function transferWindowOpen(_game: Pick<GameState, 'season'>): boolean {
+  return true
+}
+
 export function ageBandOf(age: number): AgeBand {
   if (age <= YOUNG_MAX_AGE) return 'young'
   if (age >= VETERAN_MIN_AGE) return 'veteran'
   return 'prime'
 }
 
-/** 没有出场记录时按阵容角色估算：首发几乎踢满，替补偶尔上，名单外不上。 */
+/** 没有出场记录时按阵容角色估算：首发几乎踢满，比赛日替补算常规轮换，大名单外才是冷板凳。 */
 function estimatedShare(lineup: Pick<Lineup, 'starters' | 'bench'>, playerId: string): number {
   if (lineup.starters.some((starter) => starter.playerId === playerId)) return 0.92
-  if (lineup.bench.includes(playerId)) return 0.12
+  if (lineup.bench.includes(playerId)) return 0.20
   return 0
 }
 
@@ -161,25 +179,62 @@ export function minutesShareOf(minutes: readonly number[] | undefined, lineup: P
 
 const roundPrice = (value: number): number => Math.ceil(value / 1000) * 1000
 
-/** 选出 AI 球队未满 24 岁的保护真实球星非卖品（默认最多 AI_UNTOUCHABLE_LIMIT 名）；青训/随机人/联动不占名额。 */
+/**
+ * 选出 AI 球队的核心真实球星非卖品（默认最多 AI_UNTOUCHABLE_LIMIT = 2 名）：
+ * 1) 1 名未满 24 岁的未来核心真实新星（按 PA → 原始 CA 排）；
+ * 2) 1 名未满 34 岁的建队基石真实球星（有阵容时优先首发，按原始 CA → PA 排）。
+ * 青训/随机人/联动/租借/本季退役球员不占名额；若阵中无未满 24 岁真实新星，则只保护 1 名建队基石，避免过度锁死中游队。
+ */
 export function aiUntouchableIds(
-  team: Pick<AITeam, 'players'>,
+  team: Pick<AITeam, 'players'> & Partial<Pick<AITeam, 'lineup'>>,
   limit = AI_UNTOUCHABLE_LIMIT,
+  seasonIndex?: number,
 ): Set<string> {
   if (limit <= 0 || !team.players?.length) return new Set()
-  const ranked = team.players
-    .filter(player =>
-      (player.age ?? AI_PROSPECT_MAX_AGE_EXCLUSIVE) < AI_PROSPECT_MAX_AGE_EXCLUSIVE
-      && (player.starKey || (player.era && player.era !== 'random'))
+  const starterIds = new Set((team.lineup?.starters ?? []).map((slot) => slot.playerId))
+  const eligible = team.players
+    .filter((player) =>
+      Boolean(player.starKey || (player.era && player.era !== 'random'))
       && !player.youthOrigin
-      && !isTsubasaPlayer(player),
+      && !player.loan
+      && !isTsubasaPlayer(player)
+      && (seasonIndex === undefined || !isRetiringThisSeason(seasonIndex, player)),
     )
-    .map(player => {
+    .map((player) => {
       const baseCa = caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0)
-      return { id: player.id, baseCa, potential: Number.isFinite(player.pa) ? player.pa : baseCa }
+      return {
+        id: player.id,
+        age: player.age ?? AI_PROSPECT_MAX_AGE_EXCLUSIVE,
+        starter: starterIds.has(player.id),
+        baseCa,
+        potential: Number.isFinite(player.pa) ? player.pa : baseCa,
+      }
     })
+  const picked = new Set<string>()
+  const prospects = eligible
+    .filter((item) => item.age < AI_PROSPECT_MAX_AGE_EXCLUSIVE)
     .sort((a, b) => b.potential - a.potential || b.baseCa - a.baseCa || a.id.localeCompare(b.id))
-  return new Set(ranked.slice(0, limit).map(player => player.id))
+  if (prospects.length > 0 && picked.size < limit) {
+    picked.add(prospects[0].id)
+  }
+  const cornerstones = eligible
+    .filter((item) => !picked.has(item.id) && item.age < AI_CORNERSTONE_MAX_AGE_EXCLUSIVE)
+    .sort((a, b) =>
+      (starterIds.size > 0 ? Number(b.starter) - Number(a.starter) : 0)
+      || b.baseCa - a.baseCa
+      || b.potential - a.potential
+      || a.id.localeCompare(b.id),
+    )
+  if (cornerstones.length > 0 && picked.size < limit) {
+    picked.add(cornerstones[0].id)
+  }
+  if (picked.size < limit && limit > 2) {
+    for (const item of cornerstones) {
+      if (picked.size >= limit) break
+      picked.add(item.id)
+    }
+  }
+  return picked
 }
 
 /** 俱乐部对这名球员的态度：主力/轮换/冷板凳、动态折扣/溢价、要价、非卖品（含 FFP/合同年/解约金解锁）。 */
@@ -201,6 +256,10 @@ export function assessRelease(input: {
   /** 当前赛季与轮次，用于判定合同最后一年（-25%）与冬窗最后半年（-40%）自动降价。 */
   seasonIndex?: number
   round?: number
+  /** 本季该 AI 俱乐部已向玩家放走的主力人数（用于阶梯防挖空溢价）。 */
+  starterOutflowSeason?: number
+  /** 今日该 AI 俱乐部已向玩家放走的主力人数（触及单日限额后当日暂不继续放主力）。 */
+  starterOutflowDay?: number
 }): ReleaseAssessment {
   const age = input.player.age ?? 24
   const ageBand = ageBandOf(age)
@@ -237,7 +296,11 @@ export function assessRelease(input: {
   let required: number | null
   if (isUntouchable) {
     required = null
-    reasons.push(`未满 ${AI_PROSPECT_MAX_AGE_EXCLUSIVE} 岁真实球星保护（每队最多 ${AI_UNTOUCHABLE_LIMIT} 个名额），俱乐部不卖`)
+    reasons.push(
+      age < AI_PROSPECT_MAX_AGE_EXCLUSIVE
+        ? `未满 ${AI_PROSPECT_MAX_AGE_EXCLUSIVE} 岁核心新星保护（每队最多 ${AI_UNTOUCHABLE_LIMIT} 名非卖品），俱乐部不卖`
+        : `球队核心非卖品保护（每队最多 ${AI_UNTOUCHABLE_LIMIT} 名，合同年/解约金/危机可解锁），俱乐部不卖`,
+    )
   } else if (status === 'key') {
     if (ageBand === 'young') {
       if (input.untouchable === false || untouchableWaived) {
@@ -266,6 +329,24 @@ export function assessRelease(input: {
     status = 'rotation'
     required = 0.15 + 0.2 * share
     reasons.splice(0, reasons.length, `年轻主力近期出场仅 ${Math.round(share * 100)}%：按轮换溢价 +${Math.round(required * 100)}%`)
+  }
+  const hasReleaseClause = Boolean(releaseClause && releaseClause > 0)
+  if (
+    required !== null
+    && status === 'key'
+    && !input.fireSale
+    && !input.clubCrisis
+    && !contractExpiringSoon
+    && !hasReleaseClause
+    && (input.starterOutflowDay ?? 0) >= AI_DAILY_STARTER_SALE_LIMIT
+  ) {
+    required = null
+    reasons.push(`该队今日已放走 ${input.starterOutflowDay} 名主力（单日主力限售 ${AI_DAILY_STARTER_SALE_LIMIT} 人），今日暂不继续放主力`)
+  }
+  if (required !== null && status === 'key' && !input.fireSale && !input.clubCrisis && (input.starterOutflowSeason ?? 0) > 0) {
+    const outflowPremium = Math.min(AI_STARTER_OUTFLOW_MAX_PREMIUM, (input.starterOutflowSeason ?? 0) * AI_STARTER_OUTFLOW_STEP_PREMIUM)
+    required += outflowPremium
+    reasons.push(`本季已放走 ${input.starterOutflowSeason} 名主力：防挖空阶梯溢价 +${Math.round(outflowPremium * 100)}%`)
   }
   if (input.depthShortage && required !== null) {
     required += DEPTH_SHORTAGE_PREMIUM
@@ -303,10 +384,66 @@ export function assessRelease(input: {
     requiredPremium: required,
     asking,
     value,
+    ...(input.depthShortage && required !== null ? { depthShortage: true } : {}),
     ...(input.fireSale ? { fireSale: true } : {}),
     ...(releaseClause ? { releaseClause } : {}),
     reasons,
   }
+}
+
+/**
+ * 判断卖掉该球员后是否“仅因对方阵容人数/门将触底或首发不合法”而被纯现金交易拦下；
+ * 若为 true，说明附带同位置/合规球员 1 换 1 互换即可进入谈判。
+ */
+export function isSwapOnlySquadBlock(
+  team: Pick<AITeam, 'players' | 'lineup'>,
+  player: Player,
+  depth?: AIDepth,
+  game?: Partial<Pick<GameState, 'season' | 'world'>>,
+): boolean {
+  if (isTsubasaPlayer(player) || player.loan) return false
+  const seasonIdx = game?.world?.seasonIndex ?? game?.season?.index
+  if (seasonIdx !== undefined && isRetiringThisSeason(seasonIdx, player)) return false
+  const rest = team.players.filter((item) => item.id !== player.id)
+  if (rest.length < AI_MIN_SQUAD) return true
+  if (player.positions.GK > 0 && rest.filter((item) => item.positions.GK > 0).length < 2) return true
+  const d = depth ?? analyzeAIDepth(team)
+  if (!d.expendable.has(player.id)) {
+    const repaired = repairLineup(rest, team.lineup)
+    if (!validateLineup(rest, repaired.lineup).valid) return true
+  }
+  return false
+}
+
+/** 卖掉这名球员（含可选互换球员入队）后对方是否仍保有最低一线队规模（≥ AI_MIN_SQUAD 人、≥ 2 名门将、可排出合法首发）。 */
+export function sellerSquadError(
+  team: Pick<AITeam, 'players' | 'lineup'>,
+  player: Player,
+  depth?: AIDepth,
+  game?: Partial<Pick<GameState, 'season' | 'world'>>,
+  incomingSwaps?: readonly Player[],
+): string | null {
+  if (isTsubasaPlayer(player)) return '足球小将联动球员不允许出售'
+  if (player.loan) return `${player.name} 当前为租借加盟球员，该俱乐部无权出售`
+  const seasonIdx = game?.world?.seasonIndex ?? game?.season?.index
+  if (seasonIdx !== undefined && isRetiringThisSeason(seasonIdx, player)) return retiringLockReason(player)
+  const rest = team.players.filter((item) => item.id !== player.id)
+  const hasSwaps = Boolean(incomingSwaps && incomingSwaps.length > 0)
+  const nextPlayers = hasSwaps ? [...rest, ...incomingSwaps!] : rest
+  if (nextPlayers.length < AI_MIN_SQUAD) {
+    return hasSwaps
+      ? `互换后对方阵容仍不足 ${AI_MIN_SQUAD} 人，不再放人`
+      : `对方阵容只剩 ${team.players.length} 人，不再放人（可附带同位置球员互换）`
+  }
+  if (player.positions.GK > 0 && nextPlayers.filter((item) => item.positions.GK > 0).length < 2) {
+    return hasSwaps ? '互换门将后对方门将仍不足 2 人，不放门将' : '对方门将不够，不放门将（可用门将互换）'
+  }
+  const d = depth ?? analyzeAIDepth(team)
+  if (hasSwaps || !d.expendable.has(player.id)) {
+    const repaired = repairLineup(nextPlayers, team.lineup)
+    if (!validateLineup(nextPlayers, repaired.lineup).valid) return '卖掉后对方无法组成合法首发，暂不可谈'
+  }
+  return null
 }
 
 /** 确定性放人进度（0–1）：达到俱乐部心理底价 `asking` 即 100% 放行至个人条款阶段（废除随机抽签）。 */
@@ -426,8 +563,75 @@ export type AIBuyCheckOptions = {
   emergency?: boolean
   /** 玩家接受待回复 AI 报价时允许透支当日 3 人限额（顺延次日扣减），仅检查总/半程名额。 */
   ignoreDaily?: boolean
+  /** 消耗“卖一补一”紧急补员名额（不增加当日普通买人计数，避免透支次日买人额度）。 */
+  useReplacementCredit?: boolean
 }
 export type AIBuyQuotaOptions = AIBuyCheckOptions
+
+export function aiSaleReplacementCreditsOf(
+  state: Pick<AIClubState, 'saleReplacementCredits'> | undefined,
+  season: number,
+): number {
+  const entry = state?.saleReplacementCredits
+  if (!entry || entry.season !== season) return 0
+  return Math.max(0, Math.min(AI_MAX_SALE_REPLACEMENT_CREDITS, Math.floor(entry.credits || 0)))
+}
+
+export function grantAISaleReplacementCredit(
+  state: AIClubState,
+  season: number,
+  count = 1,
+): number {
+  const add = Math.max(0, Math.floor(count))
+  const current = aiSaleReplacementCreditsOf(state, season)
+  const next = Math.min(AI_MAX_SALE_REPLACEMENT_CREDITS, current + add)
+  if (next > 0) state.saleReplacementCredits = { season, credits: next }
+  else delete state.saleReplacementCredits
+  return next
+}
+
+export function consumeAISaleReplacementCredit(
+  state: AIClubState,
+  season: number,
+  count = 1,
+): boolean {
+  const need = Math.max(1, Math.floor(count))
+  const current = aiSaleReplacementCreditsOf(state, season)
+  if (current < need) return false
+  const next = current - need
+  if (next > 0) state.saleReplacementCredits = { season, credits: next }
+  else delete state.saleReplacementCredits
+  return true
+}
+
+export function aiStarterSalesOf(
+  state: Pick<AIClubState, 'starterSales'> | undefined,
+  season: number,
+  day: number,
+): { seasonCount: number; dayCount: number } {
+  const entry = state?.starterSales
+  if (!entry || entry.season !== season) return { seasonCount: 0, dayCount: 0 }
+  return {
+    seasonCount: Math.max(0, Math.floor(entry.seasonCount || 0)),
+    dayCount: entry.day === day ? Math.max(0, Math.floor(entry.dayCount || 0)) : 0,
+  }
+}
+
+export function recordAIStarterSale(
+  state: AIClubState,
+  season: number,
+  day: number,
+): { seasonCount: number; dayCount: number } {
+  const current = aiStarterSalesOf(state, season, day)
+  const next = {
+    season,
+    seasonCount: current.seasonCount + 1,
+    day,
+    dayCount: current.dayCount + 1,
+  }
+  state.starterSales = next
+  return { seasonCount: next.seasonCount, dayCount: next.dayCount }
+}
 
 /** 当前赛季在指定轮次允许使用的普通额度（S5 起前半程第 1–18 轮为上半程上限 − 2；第 19 轮释放至 10；第 20 轮起开放下半程至 20）。 */
 export function aiSeasonBuyLimitForRound(season: number, round?: number): number {
@@ -485,6 +689,8 @@ export function noteAIBuy(
 ): void {
   const half = aiBuyHalfOf(options?.round ?? 1)
   const day = options?.day ?? aiBuyDayOf()
+  const usedReplacement = options?.useReplacementCredit ? consumeAISaleReplacementCredit(state, season, 1) : false
+  if (usedReplacement) return
   const seasonUsed = aiBuysUsed(state, season)
   const halfUsed = aiHalfBuysUsed(state, season, half)
   const dayUsed = aiDayBuysUsed(state, day, season)

@@ -1,4 +1,4 @@
-import { division2ZoneCount, divisionHonorFor, divisionLeaders, hasDualD1, promotionSpotCount, worldDivisionLabel, worldTierLabel } from '../../game/world.ts'
+import { CONFERENCE_REBALANCE_START_SEASON, division2ZoneCount, divisionHonorFor, divisionLeaders, hasDualD1, promotionSpotCount, worldDivisionLabel, worldTierLabel } from '../../game/world.ts'
 import { d1PromotionRuleDescription, postseasonScheduleInfo, promotionCupRuleDescription } from '../league-zones.ts'
 import { latestPlayedRound } from '../../game/standings-history.ts'
 import { leaderPanels } from '../leaderboard.ts'
@@ -292,6 +292,7 @@ export function renderWorld(): string {
               : `<li>${icon('flag', 13)}精英联赛为单区时，前 3 名直升冠军联赛；冠军联赛后 3 名降入精英联赛。</li>
                  <li>${icon('flag', 13)}精英联赛后三降入先锋联赛。${promoSpots === 6 ? '（下赛季起精英联赛扩编为群英 / 豪强双区，本季先锋升 6 队）' : ''}</li>`}
             <li>${icon('flag', 13)}${esc(promotionCupRuleDescription(d2Count, promoSpots, 'short', promoSchedule))}</li>
+            ${world.seasonIndex >= CONFERENCE_REBALANCE_START_SEASON ? `<li>${icon('flag', 13)}每赛季开赛前，同级别多赛区（${dualD1 ? '精英双区、先锋各区' : '先锋各区'}）会按球队 CA 排序并蛇形平均重新分组。</li>` : ''}
           </ul>
           ${playoff?.d1Playoff
             ? (() => {

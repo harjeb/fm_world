@@ -161,23 +161,43 @@ describe('槽位 5 档行动偏好校验与持久化', () => {
 })
 
 describe('比赛引擎决策生效（射门/盘带/传球/传中/前插 + 门将出球与出击）', () => {
-  it('前锋面对门线未出击门将且后方有空位队友时，拉高射门欲望直接起脚而不回传', () => {
+  it('禁区内前锋面对门线未出击门将与空位队友时，拉高射门欲望直接起脚而不盲目增加禁区外远射', () => {
     const scenario = (shoot: -2 | 0 | 2) => {
       const { pes, m, team, opp } = setupDecisionMatch()
       const shooter = team.players.find((q) => q.role === 'ST')!
       const receiver = team.players.find((q) => q.role === 'CM')!
-      // 禁区前沿 21.5m 处，一名后卫位于中路射门锥内且前方稍有协防压缩带球空间（默认倾向安全回传后方中场），远角空当明确，门将站门线不出击
-      shooter.pos = { x: 31.0, y: 0.5 }
-      receiver.pos = { x: 21.0, y: -6.0 }
-      opp.players[1].pos = { x: 38.0, y: 1.6 }
-      opp.players[2].pos = { x: 32.8, y: -1.8 }
+      // 禁区内 13.1m 处，一名后卫位于中路射门锥内、另一名压缩外侧带球空间，左侧有空位包抄队友，门将站门线不出击
+      shooter.pos = { x: 39.4, y: 2.0 }
+      receiver.pos = { x: 38.9, y: -5.5 }
+      opp.players[1].pos = { x: 43.4, y: 1.5 }
+      opp.players[2].pos = { x: 40.9, y: 3.4 }
       opp.players[0].pos = { x: 51.0, y: 0 }
       if (shoot !== 0) shooter.prefs = { shoot }
       Object.assign(m.ball, { ...shooter.pos, owner: shooter.pid, frozen: false })
       return decideOnBall(pes, shooter.pid)
     }
+    expect(scenario(-2)?.type).toBe('pass')
     expect(scenario(0)?.type).toBe('pass')
     expect(scenario(2)?.type).toBe('shot')
+
+    // 禁区外 21.5m 受阻时，shoot=+2 与远射解耦，不盲目远射；远射倾向由 longShot 控制
+    const { pes, m, team, opp } = setupDecisionMatch()
+    const shooter = team.players.find((q) => q.role === 'ST')!
+    const receiver = team.players.find((q) => q.role === 'CM')!
+    shooter.pos = { x: 31.0, y: 0.5 }
+    receiver.pos = { x: 21.0, y: -6.0 }
+    opp.players[1].pos = { x: 38.0, y: 1.6 }
+    opp.players[2].pos = { x: 32.8, y: -1.8 }
+    opp.players[0].pos = { x: 51.0, y: 0 }
+    shooter.prefs = { shoot: 2 }
+    Object.assign(m.ball, { ...shooter.pos, owner: shooter.pid, frozen: false })
+    const shootValue = (p: PesPlayer) => (m as unknown as {
+      shootValue(p: PesPlayer, press: number, opps: PesPlayer[]): number
+    }).shootValue(p, 0.1, opp.players)
+    const outsideBase = shootValue(shooter)
+    expect(decideOnBall(pes, shooter.pid)?.type).not.toBe('shot')
+    shooter.prefs = { longShot: 2 }
+    expect(shootValue(shooter)).toBeGreaterThan(outsideBase * 1.5)
   })
 
   it('盘带突破、传球冒险度、传中倾向与前插进攻滑块均在引擎对应决策函数生效', () => {

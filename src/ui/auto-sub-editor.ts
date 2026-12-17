@@ -1,6 +1,7 @@
 import {
   POSITIONS,
   type AutoSubConditionRule,
+  type AutoSubDelegationMode,
   type AutoSubPlan,
   type AutoSubPreferBy,
   type AutoSubScoreState,
@@ -10,7 +11,15 @@ import {
   type PreMatchSlotRotationRule,
 } from '../game/types.ts'
 import { FORMATIONS } from '../game/data/formations.ts'
-import { AUTO_SUB_PREFER_LABELS, AUTO_SUB_SCORE_LABELS, autoSubDisplaySeconds } from '../game/match/management.ts'
+import {
+  AUTO_SUB_DELEGATION_DESC,
+  AUTO_SUB_DELEGATION_LABELS,
+  AUTO_SUB_PREFER_LABELS,
+  AUTO_SUB_SCORE_LABELS,
+  autoSubDisplaySeconds,
+  isAutoSubDelegated,
+  MAX_DELEGATION_MATCHES,
+} from '../game/match/management.ts'
 import { PRE_MATCH_DEFAULT_PRIORITY, PRE_MATCH_EXPLICIT_MIN_PROFICIENCY, PRE_MATCH_MAX_CANDIDATES } from '../game/pre-match-rotation.ts'
 import { MAX_SUBS } from '../game/squad.ts'
 import { esc, positionLabel } from './format.ts'
@@ -41,11 +50,13 @@ export type AutoSubSquadOption = {
   playerId: string
   name: string
   position: Position
+  detailedPos?: string
   staminaPct?: number
   ca?: number
   inBench?: boolean
   inStarters?: boolean
   injured?: boolean
+  unregistered?: boolean
   slotProf?: Record<string, number>
 }
 
@@ -53,6 +64,7 @@ const MINUTE_PRESETS = [0, 30, 45, 55, 60, 65, 70, 75, 80] as const
 const SCORE_STATES: readonly AutoSubScoreState[] = ['any', 'leading', 'drawing', 'trailing', 'not_leading']
 const PREFER_MODES: readonly AutoSubPreferBy[] = ['proficiency', 'stamina', 'ca']
 const TARGET_POS_ORDER: readonly Position[] = ['ST', 'W', 'CM', 'CB', 'GK']
+const RESERVE_POS_ORDER: Record<Position, number> = { GK: 0, CB: 1, CM: 2, W: 3, ST: 4 }
 const PRE_MATCH_PRIORITY_LABELS: Record<number, string> = {
   1: 'P1 最高',
   2: 'P2 较高',
@@ -119,6 +131,45 @@ function decodeConditionTarget(encoded: string): Pick<AutoSubConditionRule, 'tar
   return { targetKind: 'any' }
 }
 
+const DELEGATION_MODES: readonly AutoSubDelegationMode[] = ['half', 'main', 'stamina']
+
+/** 战术页顶部「换人托管」快捷条：支持下 N 场或一直托管，开启后接管赛前/赛中换人并屏蔽手动设置界面。 */
+export function renderAutoSubDelegationBar(plan: AutoSubPlan, disabled = false): string {
+  const dis = disabled ? 'disabled' : ''
+  const active = isAutoSubDelegated(plan)
+  const mode: AutoSubDelegationMode = plan.delegation?.mode ?? 'half'
+  const remaining = plan.delegation?.remainingMatches === undefined ? null : plan.delegation.remainingMatches
+  const scopeVal = remaining === null ? 'always' : 'count'
+  const countVal = remaining ?? 3
+  const statusTag = active
+    ? `<span class="tag good">${esc(AUTO_SUB_DELEGATION_LABELS[mode])} · ${remaining === null ? '一直托管' : `剩余 ${remaining} 场`}</span>`
+    : '<span class="tag">未开启</span>'
+  return `<section class="panel delegation-bar${active ? ' is-active' : ''}" aria-label="换人托管">
+    <div class="delegation-bar-row">
+      <label class="field-inline check-field delegation-toggle" for="lineup-delegation-enabled">
+        <input type="checkbox" id="lineup-delegation-enabled" data-as-scope="lineup" data-as-field="delegationEnabled" ${active ? 'checked' : ''} ${dis}>
+        <b>换人托管</b>
+      </label>
+      ${statusTag}
+      <label class="field-inline"><span>策略</span>
+        <select class="compact" aria-label="换人托管策略" data-as-scope="lineup" data-as-field="delegationMode" ${dis}>
+          ${DELEGATION_MODES.map((m) => `<option value="${m}" ${mode === m ? 'selected' : ''}>${AUTO_SUB_DELEGATION_LABELS[m]}</option>`).join('')}
+        </select>
+      </label>
+      <label class="field-inline"><span>范围</span>
+        <select class="compact" aria-label="换人托管范围" data-as-scope="lineup" data-as-field="delegationScope" ${dis}>
+          <option value="always" ${scopeVal === 'always' ? 'selected' : ''}>一直托管</option>
+          <option value="count" ${scopeVal === 'count' ? 'selected' : ''}>下 N 场</option>
+        </select>
+      </label>
+      ${scopeVal === 'count' ? `<label class="field-inline"><span>场次</span><input class="compact delegation-count-input" type="number" min="1" max="${MAX_DELEGATION_MATCHES}" step="1" aria-label="换人托管场次" data-as-scope="lineup" data-as-field="delegationCount" value="${countVal}" ${dis}></label>` : ''}
+    </div>
+    <p class="delegation-bar-hint">${active
+      ? `${esc(AUTO_SUB_DELEGATION_DESC[mode])} 已屏蔽手动换人设置（原有手动规则保留），修改后点「保存阵容」生效。`
+      : '开启后自动接管赛前排阵/替补全位置补位与赛中换人（严格位置熟练 ≥ 70），并屏蔽手动换人设置界面。'}</p>
+  </section>`
+}
+
 export function renderAutoSubEditor(options: {
   scope: AutoSubScope
   plan: AutoSubPlan
@@ -130,6 +181,22 @@ export function renderAutoSubEditor(options: {
 }): string {
   const { scope, plan, formationId, starters, bench, squad, disabled = false } = options
   const dis = disabled ? 'disabled' : ''
+  if (isAutoSubDelegated(plan)) {
+    const mode = plan.delegation!.mode
+    const remaining = plan.delegation!.remainingMatches
+    const durationText = remaining === null ? '一直托管' : `剩余 ${remaining} 场正式赛`
+    return `<div class="auto-sub-editor delegation-masked" data-as-editor="${scope}">
+      <div class="delegation-masked-head">
+        <span class="tag good">换人托管已启用</span>
+        <b>${esc(AUTO_SUB_DELEGATION_LABELS[mode])} · ${durationText}</b>
+      </div>
+      <p class="hint flat">${esc(AUTO_SUB_DELEGATION_DESC[mode])}</p>
+      <p class="hint flat">已屏蔽手动赛前轮换与赛中换人设置界面；你原有的手动规则已保留，关闭托管或场次结束后自动恢复。</p>
+      <div class="btn-row compact">
+        <button type="button" class="btn small ghost" data-action="auto-sub-delegation-off" data-as-scope="${scope}" ${dis}>关闭托管，恢复手动设置</button>
+      </div>
+    </div>`
+  }
   const staminaId = scope === 'lineup' ? 'auto-sub-stamina' : 'match-auto-sub-stamina'
   const injuryId = scope === 'lineup' ? 'auto-sub-injury' : 'match-auto-sub-injury'
   const activePositions = new Set<Position>(plan.staminaPositions ?? POSITIONS)
@@ -150,6 +217,12 @@ export function renderAutoSubEditor(options: {
   const preMatchSection = scope === 'lineup'
     ? (() => {
         const globalStaminaLabel = plan.preMatchStaminaBelow != null ? `${plan.preMatchStaminaBelow}%` : '关闭'
+        const poolMode: PreMatchRotationPool = plan.preMatchPool ?? 'bench'
+        const selectedReserveSet = new Set(plan.preMatchReserveIds ?? [])
+        const reserves = pmPool
+          .filter((opt) => !opt.inStarters && !opt.inBench)
+          .sort((a, b) => RESERVE_POS_ORDER[a.position] - RESERVE_POS_ORDER[b.position] || (b.ca ?? 0) - (a.ca ?? 0))
+        const isReserveActive = (id: string) => poolMode === 'squad' || (poolMode === 'selected' && selectedReserveSet.has(id))
         const slotRows = starters.map((s) => {
           const rule = pmRuleBySlot.get(s.slotId)
           const prio = rule?.priority ?? PRE_MATCH_DEFAULT_PRIORITY
@@ -176,13 +249,15 @@ export function renderAutoSubEditor(options: {
               .filter((opt) => !chosenElsewhere.has(opt.playerId) || opt.playerId === currentId)
               .map((opt) => {
                 const prof = opt.slotProf?.[s.slotId]
-                const tagText = opt.inBench ? '替' : opt.inStarters ? '首' : '队'
+                const isReserve = !opt.inBench && !opt.inStarters
+                const reserveAllowed = !isReserve || isReserveActive(opt.playerId)
+                const tagText = opt.inBench ? '替' : opt.inStarters ? '首' : (reserveAllowed ? '队' : '队·未勾')
                 const meta = [
                   prof !== undefined ? `熟${Math.round(prof)}` : positionLabel(opt.position),
                   opt.ca !== undefined ? `CA${Math.round(opt.ca)}` : '',
                   opt.staminaPct !== undefined ? `体${opt.staminaPct}%` : '',
                 ].filter(Boolean).join('·')
-                return `<option value="${esc(opt.playerId)}" ${currentId === opt.playerId ? 'selected' : ''}>${tagText}·${esc(opt.name)} (${meta})</option>`
+                return `<option value="${esc(opt.playerId)}" ${isReserve ? 'data-reserve="1"' : ''} ${currentId === opt.playerId ? 'selected' : ''}>${tagText}·${esc(opt.name)} (${meta})</option>`
               }).join('')
             return `<select class="compact pm-cand-select" aria-label="${esc(s.slotLabel)} 第${ci + 1}替补顺位" data-as-scope="lineup" data-as-pm-cand="${esc(s.slotId)}" data-cand-index="${ci}" ${dis}><option value="">顺位${ci + 1}：自动</option>${opts}</select>`
           }).join('')
@@ -207,18 +282,51 @@ export function renderAutoSubEditor(options: {
           </div>`
         }).join('')
 
+        const activeReserveCount = reserves.filter((opt) => isReserveActive(opt.playerId)).length
+        const allReserveIdsAttr = reserves.map((opt) => opt.playerId).join(',')
+        const reserveSection = reserves.length
+          ? `<div class="pm-reserve-box">
+            <div class="pm-reserve-head">
+              <span class="pm-reserve-title">
+                <b>未入选 18 人轮换白名单</b>
+                <small>${activeReserveCount}/${reserves.length} 人参与 · ${poolMode === 'squad' ? '当前全队开放，点击球员可切换为指定白名单' : '勾选后可在首发低体能/伤停时自动上场，或顶替低体能替补进入替补席'}</small>
+              </span>
+              <div class="btn-row compact">
+                <button type="button" class="btn small ghost" data-action="auto-sub-pm-reserve-preset" data-as-scope="lineup" data-preset="all" data-ids="${esc(allReserveIdsAttr)}" ${dis}>全选</button>
+                <button type="button" class="btn small ghost" data-action="auto-sub-pm-reserve-preset" data-as-scope="lineup" data-preset="none" ${dis}>清空</button>
+              </div>
+            </div>
+            <div class="pm-reserve-grid" role="group" aria-label="未入选大名单可参与自动轮换的球员">${reserves.map((opt) => {
+              const active = isReserveActive(opt.playerId)
+              const posText = opt.detailedPos ?? positionLabel(opt.position)
+              const metaParts = [
+                opt.ca !== undefined ? `CA${Math.round(opt.ca)}` : '',
+                opt.staminaPct !== undefined ? `体${opt.staminaPct}%` : '',
+                opt.injured ? '伤' : '',
+                opt.unregistered ? '未注册' : '',
+              ].filter(Boolean).join('·')
+              const tip = opt.unregistered
+                ? `${opt.name} 当前未注册联赛名单（FFP 生效联赛中不会上场，杯赛或补录后可用）`
+                : `${active ? '已允许参与' : '点击允许参与'}低体能自动轮换（可顶替疲劳首发，也可顶替疲劳替补进替补席供赛中换人）`
+              return `<button type="button" class="pm-reserve-chip ${active ? 'active' : ''}${opt.unregistered ? ' is-unreg' : ''}" data-action="auto-sub-pm-reserve-toggle" data-as-scope="lineup" data-player="${esc(opt.playerId)}" data-all-ids="${esc(allReserveIdsAttr)}" aria-pressed="${active}" title="${esc(tip)}" ${dis}><span class="pm-reserve-pos">${esc(posText)}</span><span class="pm-reserve-name">${esc(opt.name)}</span>${metaParts ? `<small class="pm-reserve-meta">${esc(metaParts)}</small>` : ''}</button>`
+            }).join('')}</div>
+          </div>`
+          : ''
+
         return `<div class="pre-match-panel">
           <div class="auto-sub-rules">
             <label class="field-inline" for="auto-sub-pre-match-stamina"><span>赛前轮换：体能低于</span><select id="auto-sub-pre-match-stamina" class="compact" data-as-scope="lineup" data-as-field="preMatchStaminaBelow" ${dis}><option value="" ${plan.preMatchStaminaBelow == null ? 'selected' : ''}>关闭</option>${Array.from({ length: 99 }, (_, i) => i + 1).map((value) => `<option value="${value}" ${plan.preMatchStaminaBelow === value ? 'selected' : ''}>${value}%</option>`).join('')}</select></label>
             <label class="field-inline"><span>选人范围</span><select class="compact" aria-label="赛前轮换可选人池" data-as-scope="lineup" data-as-field="preMatchPool" ${dis}>
-              <option value="bench" ${(plan.preMatchPool ?? 'bench') === 'bench' ? 'selected' : ''}>仅替补席</option>
-              <option value="squad" ${plan.preMatchPool === 'squad' ? 'selected' : ''}>全队合资格名单</option>
+              <option value="bench" ${poolMode === 'bench' ? 'selected' : ''}>仅替补席</option>
+              <option value="selected" ${poolMode === 'selected' ? 'selected' : ''}>替补席 + 指定未入选</option>
+              <option value="squad" ${poolMode === 'squad' ? 'selected' : ''}>全队合资格名单</option>
             </select></label>
             <label class="field-inline"><span>兜底策略</span><select class="compact" aria-label="赛前轮换兜底挑人策略" data-as-scope="lineup" data-as-field="preMatchPreferBy" ${dis}>${PREFER_MODES.map(
               (mode) => `<option value="${mode}" ${(plan.preMatchPreferBy ?? 'proficiency') === mode ? 'selected' : ''}>${AUTO_SUB_PREFER_LABELS[mode]}</option>`,
             ).join('')}</select></label>
             <label class="field-inline check-field" for="auto-sub-pre-match-injured"><input type="checkbox" id="auto-sub-pre-match-injured" data-as-scope="lineup" data-as-field="preMatchReplaceInjured" ${plan.preMatchReplaceInjured ? 'checked' : ''} ${dis}><span>伤病首发自动顶替</span></label>
           </div>
+          ${reserveSection}
           ${starters.length ? `<div class="pm-slots-bar">
             <button type="button" class="btn small ghost" data-action="auto-sub-pm-toggle" data-as-scope="lineup" aria-expanded="${pmExpanded}">
               ${pmExpanded ? '收起' : '展开'}按位置精细设置（体力阈值 · 抢人优先级 · 替补顺位）${pmRules.length ? ` · 已配 ${pmRules.length}/${starters.length}` : ''}
@@ -329,9 +437,10 @@ export function renderAutoSubEditor(options: {
         .map((value) => `<option value="${value}" ${plan.staminaBelow === value ? 'selected' : ''}>${value}%</option>`)
         .join('')}</select></label>
       <label class="field-inline"><span>最早触发</span><select class="compact" aria-label="全局体力最早触发分钟" data-as-scope="${scope}" data-as-field="staminaMinMinute" ${dis}>${minuteSelectOptions(plan.staminaMinMinute)}</select></label>
-      <label class="field-inline"><span>替补挑选</span><select class="compact" aria-label="自动换人替补挑选策略" title="无论选择哪种策略，都会先优先挑选目标位置熟练度 ≥ 70 的替补；无人达标时才按体力或综合能力回退挑选" data-as-scope="${scope}" data-as-field="preferBy" ${dis}>${PREFER_MODES.map(
+      <label class="field-inline"><span>替补挑选</span><select class="compact" aria-label="自动换人替补挑选策略" title="优先挑选目标位置熟练度 ≥ 70 的替补；右侧可切换是否严格限制熟练度 ≥ 70" data-as-scope="${scope}" data-as-field="preferBy" ${dis}>${PREFER_MODES.map(
         (mode) => `<option value="${mode}" ${(plan.preferBy ?? 'proficiency') === mode ? 'selected' : ''}>${AUTO_SUB_PREFER_LABELS[mode]}</option>`,
       ).join('')}</select></label>
+      <label class="field-inline check-field" for="${scope}-strict-prof" title="开启（默认）：体力自动换人仅派上目标位置熟练度 ≥ 70 的替补，无人达标时不跨线乱换（如不把后卫换去踢前锋）；关闭：无人达标时允许其他位置替补客串。受伤强制换人不受此限制。"><input type="checkbox" id="${scope}-strict-prof" data-as-scope="${scope}" data-as-field="strictProficiency" ${plan.strictProficiency !== false ? 'checked' : ''} ${dis}><span>严格位置熟练(≥70)</span></label>
       <label class="field-inline check-field" for="${injuryId}"><input type="checkbox" id="${injuryId}" data-as-scope="${scope}" data-as-field="onInjury" ${plan.onInjury ? 'checked' : ''} ${dis}><span>受伤自动换人</span></label>
     </div>
     <div class="auto-sub-pos-bar">
@@ -343,7 +452,7 @@ export function renderAutoSubEditor(options: {
       </div>
     </div>
     <div class="auto-sub-section-bar">
-      <span class="muted small">精细规则：按「受伤 → 定时 → 条件规则 → 全局体力」优先级依次检查（共用 ${MAX_SUBS} 次换人名额）</span>
+      <span class="muted small">精细规则：按「受伤 → 定时 → 条件规则 → 全局体力」优先级依次检查（共用 ${MAX_SUBS} 次换人名额；已设专属条件规则的球员/槽位/位置不再被全局体力规则提前截胡）</span>
       <div class="btn-row compact">
         <button type="button" class="btn small" data-action="auto-sub-cond-add" data-as-scope="${scope}" ${disabled || condRules.length >= MAX_SUBS ? 'disabled' : ''}>${icon('plus', 13)}条件换人</button>
         <button type="button" class="btn small" data-action="auto-sub-add" data-as-scope="${scope}" ${disabled || plan.timed.length >= MAX_SUBS ? 'disabled' : ''}>${icon('plus', 13)}定时换人</button>
@@ -362,6 +471,12 @@ export function applyAutoSubAction(
 ): AutoSubScope | null {
   const scope = (actionEl.dataset.asScope === 'match' ? 'match' : 'lineup') as AutoSubScope
   switch (action) {
+    case 'auto-sub-delegation-off': {
+      const plan = getDraft(scope)
+      if (!plan) return null
+      if (plan.delegation) plan.delegation.enabled = false
+      return scope
+    }
     case 'auto-sub-add': {
       const plan = getDraft(scope)
       if (!plan || plan.timed.length >= MAX_SUBS) return null
@@ -415,6 +530,61 @@ export function applyAutoSubAction(
       preMatchSlotsExpanded = !currentlyOpen
       return scope
     }
+    case 'auto-sub-pm-reserve-toggle': {
+      if (scope !== 'lineup' || (actionEl as HTMLButtonElement).disabled) return null
+      const plan = getDraft(scope)
+      const playerId = actionEl.dataset.player ?? ''
+      if (!plan || !playerId) return null
+      const allIds = (actionEl.dataset.allIds ?? '').split(',').filter(Boolean)
+      if (plan.preMatchPool === 'squad') {
+        const next = allIds.filter((id) => id !== playerId)
+        if (next.length > 0) {
+          plan.preMatchPool = 'selected'
+          plan.preMatchReserveIds = next
+        } else {
+          delete plan.preMatchReserveIds
+          delete plan.preMatchPool
+        }
+        return scope
+      }
+      const currentIds = plan.preMatchPool === 'selected' ? (plan.preMatchReserveIds ?? []) : []
+      const allowedSet = allIds.length > 0 ? new Set(allIds) : null
+      const nextSet = new Set(allowedSet ? currentIds.filter((id) => allowedSet.has(id)) : currentIds)
+      if (nextSet.has(playerId)) nextSet.delete(playerId)
+      else nextSet.add(playerId)
+      const next = [...nextSet]
+      if (next.length > 0) {
+        plan.preMatchPool = 'selected'
+        plan.preMatchReserveIds = next
+      } else {
+        delete plan.preMatchReserveIds
+        delete plan.preMatchPool
+      }
+      return scope
+    }
+    case 'auto-sub-pm-reserve-preset': {
+      if (scope !== 'lineup' || (actionEl as HTMLButtonElement).disabled) return null
+      const plan = getDraft(scope)
+      if (!plan) return null
+      const preset = actionEl.dataset.preset
+      if (preset === 'none') {
+        delete plan.preMatchReserveIds
+        delete plan.preMatchPool
+        return scope
+      }
+      if (preset === 'all') {
+        const allIds = [...new Set((actionEl.dataset.ids ?? '').split(',').filter(Boolean))]
+        if (allIds.length > 0) {
+          plan.preMatchPool = 'selected'
+          plan.preMatchReserveIds = allIds
+        } else {
+          delete plan.preMatchReserveIds
+          delete plan.preMatchPool
+        }
+        return scope
+      }
+      return null
+    }
     case 'auto-sub-pm-preset': {
       if (scope !== 'lineup') return null
       const plan = getDraft(scope)
@@ -428,7 +598,9 @@ export function applyAutoSubAction(
       }
       if (preset === 'front78' || preset === 'overnight') {
         if (preset === 'overnight') {
-          plan.preMatchPool = 'squad'
+          if (!(plan.preMatchPool === 'selected' && (plan.preMatchReserveIds?.length ?? 0) > 0)) {
+            plan.preMatchPool = 'squad'
+          }
           plan.preMatchReplaceInjured = true
           if (plan.preMatchStaminaBelow == null) plan.preMatchStaminaBelow = 68
         }
@@ -484,6 +656,49 @@ export function applyAutoSubFieldChange(
   const plan = getDraft(scope)
   if (!plan) return null
 
+  if (field === 'delegationEnabled') {
+    const enabled = (target as HTMLInputElement).checked
+    const prev = plan.delegation
+    plan.delegation = {
+      enabled,
+      mode: prev?.mode ?? 'half',
+      remainingMatches: prev ? prev.remainingMatches : null,
+    }
+    return scope
+  }
+  if (field === 'delegationMode') {
+    const val = target.value as AutoSubDelegationMode
+    if (val !== 'half' && val !== 'main' && val !== 'stamina') return null
+    const prev = plan.delegation
+    plan.delegation = {
+      enabled: prev?.enabled ?? true,
+      mode: val,
+      remainingMatches: prev ? prev.remainingMatches : null,
+    }
+    return scope
+  }
+  if (field === 'delegationScope') {
+    const prev = plan.delegation
+    const isCount = target.value === 'count'
+    plan.delegation = {
+      enabled: prev?.enabled ?? true,
+      mode: prev?.mode ?? 'half',
+      remainingMatches: isCount ? (prev?.remainingMatches ?? 3) : null,
+    }
+    return scope
+  }
+  if (field === 'delegationCount') {
+    const raw = Math.round(Number(target.value))
+    const clamped = Number.isFinite(raw) ? Math.max(1, Math.min(MAX_DELEGATION_MATCHES, raw)) : 3
+    const prev = plan.delegation
+    plan.delegation = {
+      enabled: prev?.enabled ?? true,
+      mode: prev?.mode ?? 'half',
+      remainingMatches: clamped,
+    }
+    return scope
+  }
+
   if (field === 'preMatchStaminaBelow') {
     if (target.value === '') plan.preMatchStaminaBelow = null
     else {
@@ -495,8 +710,12 @@ export function applyAutoSubFieldChange(
   }
   if (field === 'preMatchPool') {
     const val = target.value as PreMatchRotationPool
-    if (val === 'squad') plan.preMatchPool = 'squad'
-    else delete plan.preMatchPool
+    if (val === 'squad' || val === 'selected') {
+      plan.preMatchPool = val
+    } else {
+      delete plan.preMatchPool
+      delete plan.preMatchReserveIds
+    }
     return scope
   }
   if (field === 'preMatchPreferBy') {
@@ -543,6 +762,13 @@ export function applyAutoSubFieldChange(
       next[candIndex] = target.value
       r.candidateIds = next.filter(Boolean)
     })
+    // 玩家在单位置顺位主动选中某名未入选大名单球员时，自动将其纳入轮换白名单，确保所选即生效。
+    const selectedOpt = (target as HTMLSelectElement).selectedOptions?.[0]
+    if (target.value && selectedOpt?.dataset?.reserve === '1' && plan.preMatchPool !== 'squad') {
+      const merged = [...new Set([...(plan.preMatchReserveIds ?? []), target.value])]
+      plan.preMatchPool = 'selected'
+      plan.preMatchReserveIds = merged
+    }
     return scope
   }
   if (target.dataset.asPmFallback !== undefined) {
@@ -570,6 +796,11 @@ export function applyAutoSubFieldChange(
     const val = target.value as AutoSubPreferBy
     if (!val || val === 'proficiency') delete plan.preferBy
     else plan.preferBy = val
+    return scope
+  }
+  if (field === 'strictProficiency') {
+    if ((target as HTMLInputElement).checked) delete plan.strictProficiency
+    else plan.strictProficiency = false
     return scope
   }
 

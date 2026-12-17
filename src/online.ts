@@ -7,6 +7,8 @@ import type { ScoutExpeditionPosition, ScoutLevel, ScoutSource, VisibleScoutExpe
 import type { CupSeasonState } from './game/cup.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, isChatClubMentionName } from './game/chat-mentions.ts'
 import { CHAT_HISTORY_LIMIT, appendChatMessage, isValidChatMessage, type ChatMessage, type ChatShareRequest, type ChatSseMessage } from './game/chat.ts'
+import type { PollBroadcastSummary, PollClientView, PollPublicSummary, SchedulePollOptionId } from './game/poll.ts'
+import type { PlayerCareerResponse } from './game/player-performance.ts'
 import type { AITeam, Attributes, DetailedPosition, FacilityId, GameState, MatchRecord, Player, PlayerCard, PublicClubHallOfFame, SeasonTableRow, Fixture, TierId, ConferenceId, TrainingSession } from './game/types.ts'
 import type { TraceWindowMeta } from './game/pes/trace.ts'
 import type { SpectateDanmaku, SpectateInfoResponse, SpectateListResponse, SpectateStateResponse } from './game/spectate.ts'
@@ -18,9 +20,9 @@ import { dueRound } from './game/season.ts'
 import { applyTrainingCheckpoint, clearPendingTrainingSettlement, writePendingTrainingSettlement, type PendingTrainingSettlement } from './game/training-checkpoint.ts'
 
 const TOKEN_KEY = 'fm-online-token'
-const SAVE_TIMEOUT_MS = 20_000
+const SAVE_TIMEOUT_MS = 35_000
 const ACTION_TIMEOUT_MS = 25_000
-const RECOVERY_TIMEOUT_MS = 15_000
+const RECOVERY_TIMEOUT_MS = 30_000
 const TRAINING_RECOVERY_TIMEOUT_MS = 30_000
 
 /** 球队执教者：真人（human）、真人超过 3 天未上线由 AI 接管（takeover）、大模型执教的超级AI（superAi，不算真人）。 */
@@ -41,6 +43,7 @@ export const onlineState: {
   lastSync: number
   clubCoaches: ClubCoaches | null
   restartNotice: RestartNotice | null
+  poll: PollClientView | null
   updateAvailable: boolean
   serverBuildToken: string | null
 } = {
@@ -52,12 +55,13 @@ export const onlineState: {
   lastSync: 0,
   clubCoaches: null,
   restartNotice: null,
+  poll: null,
   updateAvailable: false,
   serverBuildToken: null,
 }
 
 /** 全服自由市场。只有联机时有内容；单机还是用存档里的 freeStars。 */
-export type WorldPublicPlayer = Pick<Player, 'styleImprint' | 'youthOrigin' | 'retiringSeason' | 'id' | 'name' | 'enName' | 'country' | 'era' | 'age' | 'foot' | 'height' | 'positions' | 'detailedPositions' | 'traitId' | 'skills' | 'skillTiers'> & { primaryDetailedPosition?: import('./game/types.ts').DetailedPosition; attrs: Partial<Attributes>; ca: number; baseCa?: number; contract?: { expiresSeason?: number; releaseClause?: number; relegationReleaseClause?: number } }
+export type WorldPublicPlayer = Pick<Player, 'styleImprint' | 'youthOrigin' | 'retiringSeason' | 'loan' | 'id' | 'name' | 'enName' | 'country' | 'era' | 'age' | 'foot' | 'height' | 'positions' | 'detailedPositions' | 'traitId' | 'skills' | 'skillTiers'> & { primaryDetailedPosition?: import('./game/types.ts').DetailedPosition; attrs: Partial<Attributes>; ca: number; baseCa?: number; contract?: { expiresSeason?: number; releaseClause?: number; relegationReleaseClause?: number } }
 export type AITransferOffer = {
   teamId: string
   teamName: string
@@ -65,6 +69,8 @@ export type AITransferOffer = {
   asking: number | null
   terms: ReleaseAssessment
   blocked: string | null
+  /** 仅因对方人数/门将触底而被纯现金拦下：附带合规互换球员即可谈判。 */
+  swapOnly?: boolean
   demands: NegotiationDemands
   /** 签约该球员后的每轮原始合同薪资（用于跨赛区谈判弹窗的工资帽校验）。 */
   wage?: number
@@ -267,7 +273,7 @@ export async function loadPublicConfig(): Promise<PublicConfig> {
 }
 
 type BuildTagged = { buildToken?: string }
-type AuthResponse = CoachSnapshot & BuildTagged & { token: string; user: OnlineUser; revision: number; game: GameState }
+type AuthResponse = CoachSnapshot & BuildTagged & { token: string; user: OnlineUser; revision: number; game: GameState; poll?: PollClientView | null }
 type StateResponse = CoachSnapshot & BuildTagged & { type: 'state'; revision: number; serverTime?: number; game: GameState; source?: string }
 type StateSyncResponse = CoachSnapshot & BuildTagged & { type: 'state-sync'; revision: number; serverTime?: number; source?: string }
 type StatePatchResponse = CoachSnapshot & BuildTagged & {
@@ -284,10 +290,11 @@ type StateStaleResponse = CoachSnapshot & BuildTagged & { type: 'state-stale'; r
 type AccountSseMessage = { type: 'account'; user: OnlineUser }
 type AuthRevokedSseMessage = { type: 'auth-revoked'; reason?: string }
 type RestartNoticeSseMessage = BuildTagged & { type: 'restart-notice'; notice: RestartNotice | null; serverTime?: number }
+type PollSseMessage = BuildTagged & { type: 'poll'; poll: PollClientView | PollPublicSummary | null; serverTime?: number }
 type ClubCosmeticsSseMessage = PublicClubCosmetics & { type: 'club-cosmetics'; clubId: string }
 type SpectateDanmuSseMessage = { type: 'spectate-danmaku'; matchId: string; message: SpectateDanmaku; serverTime?: number }
 type SpectateEndSseMessage = { type: 'spectate-end'; matchId: string; status: 'finished'; serverTime?: number }
-type SsePayload = ClubCosmeticsSseMessage | StateResponse | StateSyncResponse | StatePatchResponse | StateStaleResponse | MarketMessage | ChatSseMessage | AccountSseMessage | AuthRevokedSseMessage | RestartNoticeSseMessage | SpectateDanmuSseMessage | SpectateEndSseMessage
+type SsePayload = ClubCosmeticsSseMessage | StateResponse | StateSyncResponse | StatePatchResponse | StateStaleResponse | MarketMessage | ChatSseMessage | AccountSseMessage | AuthRevokedSseMessage | RestartNoticeSseMessage | PollSseMessage | SpectateDanmuSseMessage | SpectateEndSseMessage
 
 const clientId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 let token = typeof localStorage === 'undefined' ? null : localStorage.getItem(TOKEN_KEY)
@@ -654,6 +661,7 @@ type ActionPatchResult = {
   revision: number
   baseRevision?: number
   patch?: Record<string, unknown>
+  remove?: string[]
   patchComplete?: boolean
   game?: GameState
   resync?: boolean
@@ -925,6 +933,8 @@ function resetOnlineSessionBuffers(clearSynced = false): void {
   pendingBatchTraining = null
   syncedChallengeKeys.clear()
   loadedMatchRecords.clear()
+  playerCareerCache.clear()
+  playerCareerInFlight.clear()
   matchRecordRequests.clear()
 }
 
@@ -950,6 +960,7 @@ export async function logoutOnline(): Promise<void> {
   onlineState.revision = 0
   onlineState.error = ''
   onlineState.restartNotice = null
+  onlineState.poll = null
   Object.assign(marketState, { pool: [], auctions: [], log: [], version: 0 })
   clearAITransferMarket()
   Object.assign(chatState, { messages: [], unread: 0, mentionUnread: 0, mentionClubs: [], sending: false })
@@ -970,13 +981,14 @@ async function restoreSession(): Promise<GameState | null> {
   onlineState.status = 'connecting'
   notify()
   try {
-    const snapshot = await requestJson<CoachSnapshot & { user?: OnlineUser; game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, 30_000)
+    const snapshot = await requestJson<CoachSnapshot & { user?: OnlineUser; game: GameState; revision: number; poll?: PollClientView | null }>('/api/game', { cache: 'no-store' }, 30_000)
     if (!snapshot.game || !Number.isSafeInteger(snapshot.revision)) throw new Error('服务器返回的存档无效，请重试。')
     hydrateOnlineGame(snapshot.game)
     // 滚动更新期间旧服务端尚未在快照里附带账号信息。
     onlineState.user = snapshot.user ?? (await requestJson<{ user: OnlineUser }>('/api/me', undefined, ACTION_TIMEOUT_MS)).user
     applyTrainingCheckpoint(snapshot.game, onlineState.user?.id)
     onlineState.clubCoaches = snapshot.clubCoaches ?? null
+    onlineState.poll = snapshot.poll ?? null
     onlineState.revision = snapshot.revision
     noteSyncedGame(snapshot.game)
     onlineState.error = ''
@@ -1008,6 +1020,7 @@ function acceptSession(data: AuthResponse): void {
   hydrateOnlineGame(data.game)
   setToken(data.token)
   onlineState.clubCoaches = data.clubCoaches ?? null
+  onlineState.poll = data.poll ?? null
   onlineState.user = data.user
   applyTrainingCheckpoint(data.game, data.user.id)
   onlineState.revision = data.revision
@@ -1126,6 +1139,16 @@ function connectEvents(): void {
         notify()
         return
       }
+      if (parsed.type === 'poll') {
+        syncServerClock(parsed.serverTime)
+        syncServerBuild(parsed.buildToken)
+        applyIncomingPoll(parsed.poll)
+        if (onlineState.poll?.resultsVisible && !onlineState.poll.myVote && onlineState.poll.isOpen) {
+          void refreshPollOnline().catch(() => {})
+        }
+        notify()
+        return
+      }
       if (parsed.type === 'auth-revoked') {
         ++sessionEpoch
         if (saveTimer !== null) {
@@ -1144,6 +1167,7 @@ function connectEvents(): void {
         onlineState.clubCoaches = null
         onlineState.connected = false
         onlineState.revision = 0
+        onlineState.poll = null
         onlineState.error = parsed.reason || '登录状态已失效，请重新登录'
         notify()
         return
@@ -1333,6 +1357,91 @@ export async function refreshChatOnline(): Promise<void> {
   } catch {
     // 网络暂时中断时保留本地消息列表。
   }
+}
+
+function applyIncomingPoll(incoming: PollClientView | PollBroadcastSummary | PollPublicSummary | null | undefined): void {
+  if (incoming === null) {
+    onlineState.poll = null
+    return
+  }
+  if (!incoming || typeof incoming !== 'object') return
+  const current = onlineState.poll
+  if (current && current.pollId === incoming.pollId && incoming.version < current.version) return
+  if ('myVote' in incoming) {
+    onlineState.poll = incoming
+    return
+  }
+  const prevVote = current?.pollId === incoming.pollId ? current.myVote : null
+  const resultsVisible = 'resultsVisible' in incoming
+    ? (incoming.resultsVisible || Boolean(prevVote) || !incoming.isOpen)
+    : (Boolean(prevVote) || !incoming.isOpen)
+  const counts = 'resultsVisible' in incoming && !incoming.resultsVisible && current?.pollId === incoming.pollId && current.resultsVisible
+    ? current.counts
+    : incoming.counts
+  onlineState.poll = { ...incoming, counts, resultsVisible, myVote: prevVote }
+}
+
+export async function refreshPollOnline(): Promise<PollClientView | null> {
+  if (!isOnlineMode()) return null
+  const data = await requestJson<{ poll: PollClientView | null }>('/api/poll', { cache: 'no-store' }, ACTION_TIMEOUT_MS)
+  applyIncomingPoll(data.poll ?? null)
+  notify()
+  return onlineState.poll
+}
+
+export async function submitPollVoteOnline(
+  pollId: string,
+  optionId: SchedulePollOptionId,
+  comment: string,
+): Promise<{ updated: boolean; poll: PollClientView | null }> {
+  const data = await requestJson<{ ok: boolean; updated: boolean; poll: PollClientView | null }>('/api/poll/vote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pollId, optionId, comment }),
+  }, ACTION_TIMEOUT_MS)
+  applyIncomingPoll(data.poll ?? null)
+  notify()
+  return { updated: Boolean(data.updated), poll: onlineState.poll }
+}
+
+const PLAYER_CAREER_CACHE_TTL_MS = 30_000
+const playerCareerCache = new Map<string, { data: PlayerCareerResponse; fetchedAt: number }>()
+const playerCareerInFlight = new Map<string, Promise<PlayerCareerResponse | null>>()
+
+export function cachedPlayerCareer(playerId: string): PlayerCareerResponse | null {
+  return playerCareerCache.get(playerId)?.data ?? null
+}
+
+export async function fetchPlayerCareerOnline(playerId: string, force = false): Promise<PlayerCareerResponse | null> {
+  if (!isOnlineMode() || !playerId) return null
+  const cached = playerCareerCache.get(playerId)
+  if (!force && cached && Date.now() - cached.fetchedAt < PLAYER_CAREER_CACHE_TTL_MS) {
+    return cached.data
+  }
+  const existing = playerCareerInFlight.get(playerId)
+  if (existing) return existing
+  const epoch = sessionEpoch
+  const run = requestJson<PlayerCareerResponse>(
+    `/api/player/career?id=${encodeURIComponent(playerId)}`,
+    { cache: 'no-store' },
+    ACTION_TIMEOUT_MS,
+  )
+    .then((data) => {
+      if (epoch !== sessionEpoch || !data || data.playerId !== playerId) return null
+      if (playerCareerCache.size >= 120 && !playerCareerCache.has(playerId)) {
+        const oldestKey = playerCareerCache.keys().next().value
+        if (oldestKey) playerCareerCache.delete(oldestKey)
+      }
+      playerCareerCache.set(playerId, { data, fetchedAt: Date.now() })
+      notify()
+      return data
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (playerCareerInFlight.get(playerId) === run) playerCareerInFlight.delete(playerId)
+    })
+  playerCareerInFlight.set(playerId, run)
+  return run
 }
 
 export async function searchChatMentionsOnline(query: string, signal: AbortSignal): Promise<string[]> {
@@ -1789,31 +1898,26 @@ export async function fetchTransferIntelOnline(teamId: string, playerId: string)
 }
 
 export async function negotiateTransferOnline(body: Record<string, unknown>, onResult?: (res: unknown) => void): Promise<GameState> {
-  await requireSyncedOnline()
-  return submitGameAction('/api/transfer/negotiate', body, ACTION_TIMEOUT_MS, onResult)
+  return protectedGameAction('/api/transfer/negotiate', body, onResult)
 }
 
 export async function triggerReleaseClauseOnline(teamId: string, playerId: string, onResult?: (res: unknown) => void): Promise<GameState> {
-  await requireSyncedOnline()
-  return submitGameAction('/api/transfer/release-clause', { teamId, playerId }, ACTION_TIMEOUT_MS, onResult)
+  return protectedGameAction('/api/transfer/release-clause', { teamId, playerId }, onResult)
 }
 
 export async function signBosmanOnline(teamId: string, playerId: string, onResult?: (res: unknown) => void): Promise<GameState> {
-  await requireSyncedOnline()
-  return submitGameAction('/api/transfer/bosman', { teamId, playerId }, ACTION_TIMEOUT_MS, onResult)
+  return protectedGameAction('/api/transfer/bosman', { teamId, playerId }, onResult)
 }
 
 export async function offerPlayerOutOnline(
   body: { playerId: string; askingPrice?: number; quickClear?: boolean },
   onResult?: (res: unknown) => void,
 ): Promise<GameState> {
-  await requireSyncedOnline()
-  return submitGameAction('/api/transfer/offer-out', body, ACTION_TIMEOUT_MS, onResult)
+  return protectedGameAction('/api/transfer/offer-out', body, onResult)
 }
 
 export async function offerBidwarOnline(offerId: string, onResult?: (res: unknown) => void): Promise<GameState> {
-  await requireSyncedOnline()
-  return submitGameAction('/api/transfer/offer-bidwar', { offerId }, ACTION_TIMEOUT_MS, onResult)
+  return protectedGameAction('/api/transfer/offer-bidwar', { offerId }, onResult)
 }
 
 export async function counterOfferOnline(
@@ -1821,8 +1925,7 @@ export async function counterOfferOnline(
   structured: import('./game/types.ts').StructuredOffer,
   onResult?: (res: unknown) => void,
 ): Promise<GameState> {
-  await requireSyncedOnline()
-  return submitGameAction('/api/transfer/counter', { offerId, structured }, ACTION_TIMEOUT_MS, onResult)
+  return protectedGameAction('/api/transfer/counter', { offerId, structured }, onResult)
 }
 
 export async function setTransferStatusOnline(body: {
@@ -1831,14 +1934,14 @@ export async function setTransferStatusOnline(body: {
   askingPrice?: number
   autoRejectBelow?: number
 }): Promise<GameState> {
-  return onlineGameAction('/api/transfer/status', body)
+  return protectedGameAction('/api/transfer/status', body)
 }
 
 export async function resolveOfficeDialogOnline(
   choice: 'renew' | 'set-asking' | 'hard-reject',
   askingPrice?: number,
 ): Promise<GameState> {
-  return onlineGameAction('/api/transfer/office-dialog', { choice, ...(askingPrice !== undefined ? { askingPrice } : {}) })
+  return protectedGameAction('/api/transfer/office-dialog', { choice, ...(askingPrice !== undefined ? { askingPrice } : {}) })
 }
 
 export async function resolveSatisfactionDialogueOnline(body: {
@@ -1858,11 +1961,11 @@ export async function resolveSatisfactionDialogueOnline(body: {
       ? { expectedRevision: body.expectedRevision }
       : onlineState.revision > 0 ? { expectedRevision: onlineState.revision } : {}),
   }
-  return onlineGameAction('/api/satisfaction/dialogue', payload)
+  return protectedGameAction('/api/satisfaction/dialogue', payload)
 }
 
 export async function loanActionOnline(body: Record<string, unknown>): Promise<GameState> {
-  return onlineGameAction('/api/transfer/loan', body)
+  return protectedGameAction('/api/transfer/loan', body)
 }
 
 export async function proxyBidOnline(playerId: string, maxBid: number): Promise<MarketMessage & { proxyAutoOutbid?: boolean }> {
@@ -2282,12 +2385,42 @@ export async function startTrainingOnline(playerId: string, bookKeys: string[], 
 export async function prepareBatchTrainingOnline(): Promise<void> {
   const epoch = sessionEpoch
   await syncBatchTrainingOnline(epoch, () => true)
-  const current = await requestJson<{ game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, RECOVERY_TIMEOUT_MS)
+  const canReuseRevision = !deferredResync
+    && !resyncIncomplete
+    && !!syncedGame
+    && Number.isSafeInteger(onlineState.revision)
+    && onlineState.revision > 0
+  const query = new URLSearchParams({ lazyCup: '1', slim: '1' })
+  if (canReuseRevision) query.set('sinceRevision', String(onlineState.revision))
+  const path = `/api/game?${query.toString()}`
+  const fetchSnapshot = () =>
+    requestJson<{ unchanged?: boolean; game?: GameState; revision: number; clubCoaches?: ClubCoaches; poll?: PollClientView | null }>(
+      path,
+      { cache: 'no-store' },
+      TRAINING_RECOVERY_TIMEOUT_MS,
+    )
+  let current: { unchanged?: boolean; game?: GameState; revision: number; clubCoaches?: ClubCoaches; poll?: PollClientView | null }
+  try {
+    current = await fetchSnapshot()
+  } catch (error) {
+    if (!interruptedRequest(error) || epoch !== sessionEpoch || !isOnlineMode()) throw error
+    current = await fetchSnapshot()
+  }
   if (epoch !== sessionEpoch || !isOnlineMode()) throw new Error('联机会话已变化，请重新操作。')
-  if (saving || pendingGame || onlineState.error || !current.game || !Number.isSafeInteger(current.revision) || current.revision < onlineState.revision) {
+  if (saving || pendingGame || onlineState.error || !Number.isSafeInteger(current.revision) || current.revision < onlineState.revision) {
     throw new Error('培养状态正在变化，请重新确认。')
   }
+  if (current.clubCoaches) onlineState.clubCoaches = current.clubCoaches
+  if (current.poll !== undefined) applyIncomingPoll(current.poll)
+  if (current.unchanged && canReuseRevision && current.revision === onlineState.revision) {
+    onlineState.lastSync = Date.now()
+    notify()
+    return
+  }
+  if (!current.game) throw new Error('培养状态正在变化，请重新确认。')
   hydrateOnlineGame(current.game)
+  deferredResync = false
+  resyncIncomplete = false
   onlineState.revision = current.revision
   onlineState.lastSync = Date.now()
   noteSyncedGame(current.game)
@@ -2514,6 +2647,7 @@ function applyActionResultPatch(epoch: number, result: ActionPatchResult, option
     baseRevision: patchBase,
     revision: result.revision,
     patch: result.patch,
+    ...(result.remove?.length ? { remove: result.remove } : {}),
   }
   const next = applyStatePatch(syncedGame, patch, { incremental: true })
   noteSyncedGame(next)
@@ -2548,12 +2682,14 @@ function applyHttpRecovery(epoch: number, error: unknown): boolean {
     return applyRecoveredSnapshot(epoch, { game: payload.game as GameState, revision: payload.revision }, { requireClearQueue: true }) !== null
   }
   if (payload.patch && typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision)) {
+    const complete = payload.patchComplete === true
     return applyActionResultPatch(epoch, {
       revision: payload.revision,
       baseRevision: typeof payload.baseRevision === 'number' && Number.isSafeInteger(payload.baseRevision) ? payload.baseRevision : undefined,
-      patchComplete: false,
+      patchComplete: complete,
       patch: payload.patch as Record<string, unknown>,
-    }, { advance: false }) !== null
+      ...(Array.isArray(payload.remove) ? { remove: payload.remove as string[] } : {}),
+    }, { advance: complete }) !== null
   }
   return false
 }
@@ -2568,9 +2704,14 @@ async function submitGameAction(endpoint: string, body: Record<string, unknown> 
   let result: ActionPatchResult
   let nextGame: GameState | null = null
   try {
+    const actionHeaders: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (slim) actionHeaders['X-FM-Slim'] = '1'
+    if (syncedGame && !resyncIncomplete && !pendingGame && Number.isSafeInteger(onlineState.revision) && onlineState.revision >= 0) {
+      actionHeaders['X-FM-Base-Rev'] = String(onlineState.revision)
+    }
     result = await requestJson<ActionPatchResult>(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(slim ? { 'X-FM-Slim': '1' } : {}) },
+      headers: actionHeaders,
       body: JSON.stringify(typeof body === 'function' ? body() : body),
     }, timeoutMs)
     if (epoch !== sessionEpoch || !isOnlineMode()) throw new Error('联机会话已变化')

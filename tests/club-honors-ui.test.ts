@@ -8,6 +8,7 @@ import { readStoredWorld, writeStoredWorld } from './account-storage-helpers.ts'
 import { clubCupHonorsFor, seasonCupChampions } from '../src/game/season-cups.ts'
 import { createWorldGame } from '../src/game/world.ts'
 import { clubName, leagueTable, styledClubName } from '../src/ui/components.ts'
+import { renderClub } from '../src/ui/screens/club.ts'
 import { renderWorld } from '../src/ui/screens/world.ts'
 import { renderSeasonCups } from '../src/ui/season-cup-view.ts'
 import { game, setGame, ui } from '../src/ui/state.ts'
@@ -304,6 +305,71 @@ describe('俱乐部杯赛荣誉展示与世界页历届荣誉/席位调整', () 
       expect(legendActiveHtml).toContain('巴塞罗那')
       expect(renderSeasonCups(testGame, 'promotion')).not.toContain('历届冠军')
     } finally {
+      setGame(prevGame)
+    }
+  })
+
+  it('荣誉橱窗历史最佳在联机旧存档 playerFinish 为空时回退积分榜正确显示联赛与名次', () => {
+    const prevGame = game
+    const prevClubTab = ui.clubTab
+    try {
+      const testGame = createWorldGame(5151, 'north', '历史最佳测试队')
+      const makeTable = (rankIndex: number, ownId = 'player') => Array.from({ length: 20 }, (_, i) => ({
+        teamId: i === rankIndex ? ownId : `other_${i}`,
+        name: i === rankIndex ? testGame.clubName : `对手${i}`,
+        played: 38,
+        won: 20 - i,
+        drawn: 5,
+        lost: 13 + i,
+        gf: 50 - i,
+        ga: 30 + i,
+        points: (20 - i) * 3 + 5,
+      }))
+      const d2Season = {
+        ...structuredClone(testGame.season),
+        index: 1,
+        tier: 'division2' as const,
+        conference: 'north' as const,
+        finished: true,
+        champion: 'player',
+        playerFinish: null, // 模拟联机换季旧存档未写 playerFinish
+        table: makeTable(0),
+        fixtures: [],
+      }
+      const d1SeasonOld = {
+        ...structuredClone(testGame.season),
+        index: 2,
+        tier: 'division1' as const,
+        conference: 'north' as const,
+        finished: true,
+        champion: 'other_0',
+        playerFinish: null,
+        table: makeTable(6), // 第 7 名
+        fixtures: [],
+      }
+      const d1SeasonBest = {
+        ...structuredClone(testGame.season),
+        index: 3,
+        tier: 'division1' as const,
+        conference: 'south' as const,
+        finished: true,
+        champion: 'other_0',
+        playerFinish: null,
+        table: makeTable(2), // 第 3 名（同级别更优，应成为历史最佳）
+        fixtures: [],
+      }
+      testGame.season.index = 4
+      testGame.season.finished = false
+      testGame.seasonHistory = [d2Season, d1SeasonOld, d1SeasonBest]
+
+      setGame(testGame)
+      ui.clubTab = 'history'
+      const html = renderClub()
+      expect(html).toContain('历史最佳')
+      expect(html).toContain('精英联赛 · 豪强区 第 3 名')
+      expect(html).not.toContain('第 —')
+    } finally {
+      ui.clubTab = prevClubTab
       setGame(prevGame)
     }
   })

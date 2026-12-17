@@ -57,10 +57,13 @@ export type ClassicCup = {
   /** 环境排期版本；与 roundEnvironments 一起保存。 */
   environmentVersion?: number
 }
+export type ClassicCupProjectOptions = {
+  clubNameOf?: (coachId: string) => string | undefined
+}
 export type ClassicCupView = {
   seasonIndex: number; startsAt: number; enrollmentCloses: number; kickoffs: number[]; canEnroll: boolean; canEdit: boolean; registered: number
   own?: { entry: Omit<ClassicEntry, 'coachId'>; team: AITeam }; opponent?: { id: string; templateId: NationalTemplateId; lineup: Lineup }
-  table?: ClassicTable; teams: { id: string; templateId: NationalTemplateId; ai: boolean }[]
+  table?: ClassicTable; teams: { id: string; templateId: NationalTemplateId; ai: boolean; clubName?: string }[]
   standings: { group: string; rows: ReturnType<typeof sortCupTable> }[]
   /** S5 起每轮固定环境，报名截止前即可公布；旧杯赛缺省。 */
   environments?: MatchEnvironment[]
@@ -331,17 +334,27 @@ export function advanceClassicTable(cup: ClassicCup, table: ClassicTable): boole
   return true
 }
 
-export function projectClassicCup(cup: ClassicCup, coachId: string, now: number): ClassicCupView {
+export function projectClassicCup(
+  cup: ClassicCup,
+  coachId: string,
+  now: number,
+  options?: ClassicCupProjectOptions,
+): ClassicCupView {
   const own = classicEntryOf(cup, coachId)
-  const table = own && classicTableOf(cup, own.id)
-  const next = table && activeClassicFixtures(table).find(f => !f.score && (f.homeId === own.id || f.awayId === own.id))
+  const table = (own ? classicTableOf(cup, own.id) : undefined) ?? cup.tables?.[0]
+  const next = own && table ? activeClassicFixtures(table).find(f => !f.score && (f.homeId === own.id || f.awayId === own.id)) : undefined
   const opponent = next ? cup.entries[next.homeId === own!.id ? next.awayId : next.homeId] : undefined
   const sanitized = own ? (({ coachId: _hidden, ...entry }) => ({ entry, team: classicEntryTeam(own) }))(own) : undefined
+  const maxShownRound = table ? Math.max(table.round, 3) : 0
   return {
     seasonIndex: cup.seasonIndex, startsAt: cup.startsAt, enrollmentCloses: cup.enrollmentCloses, kickoffs: cup.kickoffs,
     registered: cup.seq, canEnroll: !cup.tables && now >= cup.startsAt && now < cup.enrollmentCloses, canEdit: canEdit(cup, own, now),
-    own: sanitized, table: table && { ...table, fixtures: table.fixtures.filter(f => f.round <= table.round) }, ...(opponent ? { opponent: { id: opponent.id, templateId: opponent.templateId, lineup: classicEntryTeam(opponent).lineup } } : {}),
-    teams: table?.seats.map(id => ({ id, templateId: cup.entries[id].templateId, ai: !cup.entries[id].coachId })) ?? [],
+    own: sanitized, table: table && { ...table, fixtures: table.fixtures.filter(f => f.round <= maxShownRound) }, ...(opponent ? { opponent: { id: opponent.id, templateId: opponent.templateId, lineup: classicEntryTeam(opponent).lineup } } : {}),
+    teams: table?.seats.map(id => {
+      const entry = cup.entries[id]
+      const clubName = entry.coachId ? options?.clubNameOf?.(entry.coachId) : undefined
+      return { id, templateId: entry.templateId, ai: !entry.coachId, ...(clubName ? { clubName } : {}) }
+    }) ?? [],
     standings: table ? classicStandings(cup, table) : [],
     ...(cup.roundEnvironments ? { environments: structuredClone(cup.roundEnvironments) } : {}),
   }

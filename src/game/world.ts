@@ -25,7 +25,7 @@ import { allocateNaturalSquad, neededNaturalPosition } from './natural-positions
 import { DIVISION_IDS, INITIAL_CHAMPIONS_CLUB_IDS, WORLD_CLUB_DEFS, conferenceLabel, conferenceOfDivision, divisionIdForTier, isClubPlayerLocked, pickExpandedZoneClubs, type WorldClubDef } from './data/world-clubs.ts'
 export { INITIAL_CHAMPIONS_CLUB_IDS, isClubPlayerLocked }
 import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION } from './names.ts'
-import { AI_MIN_SQUAD, FULL_SQUAD, MIN_SQUAD, autoFillLineup, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
+import { AI_TARGET_SQUAD, FULL_SQUAD, MIN_SQUAD, autoFillLineup, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
 import { applyAITacticsToLineup } from './ai-tactics.ts'
 import { inferStyleForInstructions } from './pes/tactics.ts'
 import { createAIClub, equipAICards, grantAllAISeasonShopBooks, isRealStar, mergeSignings, registerAIStar, seedAIClubs } from './ai-club.ts'
@@ -36,6 +36,7 @@ import { ensureClubShirtNumbers, ensureUniqueShirtNumbers } from './shirt-number
 import { archiveDepartingLegend } from './hall-of-fame.ts'
 import { untrainedPlayer } from './cards.ts'
 import { caCeilingOf, caOf } from './ca.ts'
+import { bestElevenRating } from './club-rating.ts'
 import { attrLimit, mainAttrsFor, playerEmbeddedCeilingBonus } from './scale.ts'
 import { derivedRng, splitSeed, hashString } from './rng.ts'
 import { simulateAIvsAIState } from './match/setup.ts'
@@ -143,23 +144,43 @@ export function createWorld(seed: number, requestedClubId?: string, startedAt = 
   return { world, playerClub, freeStars, reserveStars }
 }
 
-function buildFixtures(teamIds: string[], startedAt: number, playerId = 'player', shift = 0): Fixture[] {
-  const ids = [...teamIds]
+/**
+ * 双循环随机赛程：
+ * - 用每赛季独立种子对球队槽位做 Fisher-Yates 洗牌并随机主客极性，避免队伍不变时跨赛季赛程完全重复；
+ * - 底层采用圆桌轮转 + 次循环首轮后置，保证全部球队无 3 连主/3 连客、无背靠背连遇同一对手。
+ */
+export function buildLeagueFixtures(
+  teamIds: readonly string[],
+  startedAt: number,
+  options: { playerId?: string; shift?: number; seed: number },
+): Fixture[] {
+  const playerId = options.playerId ?? 'player'
+  const shift = options.shift ?? 0
+  const rng = derivedRng(options.seed, 'league-fixtures')
+  const order = [...teamIds]
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = rng.int(i + 1)
+    ;[order[i], order[j]] = [order[j], order[i]]
+  }
+  const flipHome = rng.chance(0.5)
   const fixtures: Fixture[] = []
-  let order = [...ids]
   const matches: { round: number; a: string; b: string }[] = []
-  const halfRounds = ids.length - 1
+  const halfRounds = order.length - 1
   for (let round = 1; round <= halfRounds; round++) {
-    for (let index = 0; index < ids.length / 2; index++) {
+    for (let index = 0; index < order.length / 2; index++) {
       const a = order[index]
-      const b = order[ids.length - 1 - index]
+      const b = order[order.length - 1 - index]
+      if (a === 'BYE' || b === 'BYE') continue
       // 固定位按轮次奇偶交替，其余配对按槽位奇偶固定，避免轮转抵消导致连续十几轮主/客场。
-      const homeFirst = index === 0 ? round % 2 === 0 : index % 2 === 1
+      const baseHomeFirst = index === 0 ? round % 2 === 0 : index % 2 === 1
+      const homeFirst = flipHome ? !baseHomeFirst : baseHomeFirst
       const homeId = homeFirst ? a : b
       const awayId = homeFirst ? b : a
       matches.push({ round, a: homeId, b: awayId })
     }
-    order = [order[0], order[order.length - 1], ...order.slice(1, order.length - 1)]
+    const last = order[order.length - 1]
+    for (let i = order.length - 1; i > 1; i--) order[i] = order[i - 1]
+    order[1] = last
   }
   // 次循环主客场对调并将第 1 轮后移至末轮，消除半程交界处的 3 连主/3 连客且不连遇同一对手。
   const second = matches.map((match) => ({
@@ -270,7 +291,15 @@ export function buildWorldDivision(
   const conference: ConferenceId | undefined = conferenceOfDivision(id)
   const clubs = world.clubs.filter((club) => divisionIdForTier(club.tier, club.conference) === id)
   const clubIds = clubs.map((club) => club.id)
-  const fixtures = buildFixtures(clubIds, startedAt, 'player', world.clockShift)
+  const divisionSeed = splitSeed(seed, `division-${id}-${index}`)
+  const canonicalIds = [...clubs]
+    .sort((a, b) => (a.squadKey ?? a.id).localeCompare(b.squadKey ?? b.id))
+    .map((club) => club.id)
+  const fixtures = buildLeagueFixtures(canonicalIds, startedAt, {
+    playerId: 'player',
+    shift: world.clockShift,
+    seed: splitSeed(divisionSeed, 'fixtures'),
+  })
   const names = new Map(clubs.map((club) => [club.id, club.name]))
   const environmentPlan = buildLeagueEnvironmentPlan({ worldSeed: seed, seasonIndex: index, divisionId: id })
   const season: SeasonState = {
@@ -281,7 +310,7 @@ export function buildWorldDivision(
     finished: false,
     champion: null,
     playerFinish: null,
-    seed: splitSeed(seed, `division-${id}-${index}`),
+    seed: divisionSeed,
     startedAt,
     gameDayMs: GAME_DAY_MS,
     roundGameDays: AVERAGE_ROUND_GAME_DAYS,
@@ -697,7 +726,7 @@ export function rolloverOwnerlessTeams(
     const prev = previousTeams[club.id]
     if (!prev?.players?.length) {
       const available = fresh.players.filter((p) => !claimedIds.has(p.id))
-      out[club.id] = buildAITeam(club, available.length >= AI_MIN_SQUAD ? available : fresh.players, allowSigning, true)
+      out[club.id] = buildAITeam(club, available.length >= AI_TARGET_SQUAD ? available : fresh.players, allowSigning, true)
       for (const p of out[club.id].players) claimedIds.add(p.id)
       continue
     }
@@ -738,7 +767,7 @@ export function rolloverOwnerlessTeams(
       if (filler.positions.GK > 0) addPlayer(filler)
     }
     for (const filler of freshRandoms) {
-      if (kept.length >= AI_MIN_SQUAD) break
+      if (kept.length >= AI_TARGET_SQUAD) break
       addPlayer(filler)
     }
     while (kept.length > 29) {
@@ -789,6 +818,8 @@ export function reconcileWorldStars(input: {
   allowUnloadedClubStars?: boolean
   /** 默认 true；设为 false 时仅同步 AI 队内现役球星归属，不向市场/储备池补回失踪球星。 */
   recoverMissing?: boolean
+  /** 若指定，新增的扩展球星（fm27 / fm_legends）会打上最早可见刷新日，等到下一次 22:30 刷新再按轮换分批挂牌。 */
+  newStarAvailableDay?: number
 }): StarReconcileResult {
   const {
     world,
@@ -799,6 +830,7 @@ export function reconcileWorldStars(input: {
     owners = {},
     allowUnloadedClubStars = false,
     recoverMissing = true,
+    newStarAvailableDay,
   } = input
   const presentKeys = new Set<string>()
   const humanStarIds = new Set<string>()
@@ -868,11 +900,12 @@ export function reconcileWorldStars(input: {
   if (recoverMissing) {
     for (const seed of PLAYER_SEEDS) {
       if (presentKeys.has(seed.id)) continue
-      const newMarketStar = seed.source === 'fm27' && !Object.hasOwn(world.starAges, seed.id)
+      const newMarketStar = (seed.source === 'fm27' || seed.source === 'fm_legends') && !Object.hasOwn(world.starAges, seed.id)
       const recovered = createPlayerFromSeed(seed)
       world.starAges[recovered.id] = recovered.age ?? 24
       if (newMarketStar) {
         // New stars use the regular listing rotation, without replacing existing market players.
+        if (newStarAvailableDay !== undefined) recovered.marketAvailableDay = newStarAvailableDay
         marketPool.push(recovered)
         marketStarCount++
       } else if (marketStarCount < 250) {
@@ -2053,6 +2086,120 @@ function seedNewExpansionStars(world: WorldState, game: GameState, created: Worl
   }
 }
 
+/** 从 S5 开始，每个赛季开赛前对同级别多赛区（精英双区 / 先锋各区）按球队 CA 排序并蛇形平均分配。 */
+export const CONFERENCE_REBALANCE_START_SEASON = 5
+
+function conferenceSortKey(conf: ConferenceId): number {
+  if (conf === 'north') return 0
+  if (conf === 'south') return 1
+  const match = /^zone(\d+)$/.exec(conf)
+  return match ? Number(match[1]) : 999
+}
+
+/**
+ * 按球队 CA 从高到低排序后，用蛇形分配（0..k-1、k-1..0 交替）平均分配到指定赛区列表，
+ * 确保同级别各区队数均衡且整体 CA 实力分布尽量一致。
+ */
+export function rebalanceTierConferences(
+  world: WorldState,
+  tier: 'division1' | 'division2',
+  conferences: readonly ConferenceId[],
+  clubRatingsById?: Readonly<Record<string, number>>,
+): boolean {
+  const uniqueConfs = [...new Set(conferences)].sort((a, b) => conferenceSortKey(a) - conferenceSortKey(b))
+  if (uniqueConfs.length < 2) return false
+  const tierClubs = world.clubs.filter((club) => club.tier === tier)
+  if (tierClubs.length < 2) return false
+  const directRating = (club: WorldClub): number | undefined => {
+    const bySquad = club.squadKey ? clubRatingsById?.[club.squadKey] : undefined
+    if (typeof bySquad === 'number' && Number.isFinite(bySquad)) return bySquad
+    const byId = clubRatingsById?.[club.id]
+    if (typeof byId === 'number' && Number.isFinite(byId)) return byId
+    return undefined
+  }
+  const known = tierClubs.map(directRating).filter((value): value is number => value !== undefined)
+  const avgKnown = known.length > 0 ? known.reduce((sum, v) => sum + v, 0) / known.length : 0
+  const effectiveRating = (club: WorldClub): number => {
+    const exact = directRating(club)
+    if (exact !== undefined) return exact
+    return avgKnown > 0 ? avgKnown * (0.85 + 0.05 * club.strength) : club.strength * 2000
+  }
+  const stableId = (club: WorldClub) => club.squadKey ?? club.id
+  const sorted = [...tierClubs].sort((a, b) =>
+    (effectiveRating(b) - effectiveRating(a))
+    || (b.strength - a.strength)
+    || stableId(a).localeCompare(stableId(b)),
+  )
+  const k = uniqueConfs.length
+  sorted.forEach((club, index) => {
+    const row = Math.floor(index / k)
+    const col = index % k
+    const slot = row % 2 === 0 ? col : (k - 1 - col)
+    club.conference = uniqueConfs[slot]
+  })
+  return true
+}
+
+/** 对当前世界中所有包含多个分区的级别（双区精英联赛 + 多区先锋联赛）执行按 CA 排序后的均衡重排。 */
+export function rebalanceWorldConferencesByCA(
+  world: WorldState,
+  clubRatingsById?: Readonly<Record<string, number>>,
+  dualD1 = hasDualD1(world),
+): boolean {
+  let changed = false
+  if (dualD1) {
+    if (rebalanceTierConferences(world, 'division1', ['north', 'south'], clubRatingsById)) changed = true
+  }
+  const d2Confs = [...new Set(
+    world.clubs
+      .filter((club) => club.tier === 'division2')
+      .map((club) => club.conference ?? 'north'),
+  )]
+  if (d2Confs.length >= 2) {
+    if (rebalanceTierConferences(world, 'division2', d2Confs, clubRatingsById)) changed = true
+  }
+  return changed
+}
+
+function collectWorldRebalanceRatings(
+  game: GameState,
+  provided?: Readonly<Record<string, number>>,
+): Record<string, number> {
+  const out: Record<string, number> = { ...(provided ?? {}) }
+  const world = game.world
+  if (!world) return out
+  const playerClub = world.clubs.find((club) => club.id === 'player')
+  if (game.roster?.length) {
+    const playerRating = bestElevenRating(game.roster, game.cards)
+    if (out.player === undefined) out.player = playerRating
+    if (playerClub?.squadKey && out[playerClub.squadKey] === undefined) out[playerClub.squadKey] = playerRating
+  }
+  for (const team of game.aiTeams ?? []) {
+    if (team?.players?.length && out[team.id] === undefined) {
+      out[team.id] = bestElevenRating(team.players)
+    }
+  }
+  for (const [id, team] of Object.entries(world.transferTeams ?? {})) {
+    if (team?.players?.length && out[id] === undefined) {
+      out[id] = bestElevenRating(team.players)
+    }
+  }
+  const missingClub = world.clubs.some((club) =>
+    (club.tier === 'division1' || club.tier === 'division2')
+    && out[club.squadKey ?? club.id] === undefined
+    && out[club.id] === undefined,
+  )
+  if (missingClub && !game.shared) {
+    const ownerless = cachedOwnerlessTeams(world, game.seed, game.aiClubs)
+    for (const [id, team] of Object.entries(ownerless)) {
+      if (team?.players?.length && out[id] === undefined) {
+        out[id] = bestElevenRating(team.players)
+      }
+    }
+  }
+  return out
+}
+
 function assignDualD1Conferences(world: WorldState, incoming: WorldClub[], fullRebalance: boolean): void {
   const allD1 = world.clubs.filter((club) => club.tier === 'division1')
   if (fullRebalance) {
@@ -2077,7 +2224,7 @@ function assignDualD1Conferences(world: WorldState, incoming: WorldClub[], fullR
   }
 }
 
-function promoteAndRelegate(game: GameState): { promoted: string[]; relegated: string[] } {
+function promoteAndRelegate(game: GameState, clubRatingsById?: Readonly<Record<string, number>>): { promoted: string[]; relegated: string[] } {
   const world = game.world!
   const current = new Map(world.clubs.map((club) => [club.id, club]))
   const resolveClub = (id: string) => current.get(id) ?? world.clubs.find((club) => club.squadKey === id)
@@ -2181,6 +2328,10 @@ function promoteAndRelegate(game: GameState): { promoted: string[]; relegated: s
         for (const c of addedD2) current.set(c.id, c)
       }
     }
+  }
+  if (world.seasonIndex + 1 >= CONFERENCE_REBALANCE_START_SEASON) {
+    rebalanceWorldConferencesByCA(world, clubRatingsById, dualNext)
+  } else if (dualNext) {
     assignDualD1Conferences(world, incomingD1, !dualNow)
   }
   const championsTop4 = champions.table.slice(0, 4).map((row) => row.teamId)
@@ -2542,7 +2693,7 @@ export function advanceWorldSeason(
   now = Date.now(),
   protectedClubs: ReadonlySet<string> = new Set(),
   fillMarket = true,
-  observer?: { onTeamsRolled?: (teams: Record<string, AITeam>) => void },
+  observer?: { onTeamsRolled?: (teams: Record<string, AITeam>) => void; clubRatingsById?: Readonly<Record<string, number>> },
 ): { ok: boolean; error?: string; survivedAITeams?: Record<string, AITeam> } {
   if (!game.world) return { ok: false, error: '世界数据不存在' }
   if (game.activeMatch || !game.season.finished) return { ok: false, error: '赛季尚未结束或比赛进行中' }
@@ -2554,8 +2705,11 @@ export function advanceWorldSeason(
   const previousBoardWages = capturePreFfpWages(game)
   const oldSeason = game.season
   const oldPlayerTier = game.world.clubs.find((club) => club.id === 'player')?.tier ?? oldSeason.tier
+  const rebalanceRatings = game.world.seasonIndex + 1 >= CONFERENCE_REBALANCE_START_SEASON
+    ? collectWorldRebalanceRatings(game, observer?.clubRatingsById)
+    : undefined
   ;(game.seasonHistory ??= []).push(game.season)
-  promoteAndRelegate(game)
+  promoteAndRelegate(game, rebalanceRatings)
   const nextPlayerTier = game.world.clubs.find((club) => club.id === 'player')?.tier ?? oldPlayerTier
   const tierRank = (tier: TierId | undefined): number => tier === 'champions' ? 3 : tier === 'division1' ? 2 : 1
   settleSatisfactionSeasonEnd(game, {
@@ -2757,19 +2911,20 @@ export function advanceSharedAccountSeason(
   nextWorld: WorldState,
   clubId: string,
   teams: Record<string, AITeam>,
-  options?: { deferWorldHydration?: boolean; deferBoardRoll?: boolean },
+  options?: { deferWorldHydration?: boolean; deferBoardRoll?: boolean; deferMissingLoanOut?: boolean },
 ): void {
   const previousDivision = divisionForClub(oldWorld, clubId)
   const oldPlayerTier = oldWorld.clubs.find((club) => club.id === clubId)?.tier ?? previousDivision.tier
   const nextPlayerTier = nextWorld.clubs.find((club) => club.id === clubId)?.tier ?? oldPlayerTier
   game.season = previousDivision
   const previousBoardWages = capturePreFfpWages(game)
-  ;(game.seasonHistory ??= []).push(previousDivision)
   const previousRank = previousDivision.playerFinish
     ?? (() => {
       const index = previousDivision.table.findIndex((row) => row.teamId === 'player')
       return index >= 0 ? index + 1 : null
     })()
+  if (previousRank !== null) previousDivision.playerFinish = previousRank
+  ;(game.seasonHistory ??= []).push(previousDivision)
   const tierRank = (tier: TierId | undefined): number => tier === 'champions' ? 3 : tier === 'division1' ? 2 : 1
   settleSatisfactionSeasonEnd(game, {
     season: previousDivision.index,
@@ -2816,6 +2971,7 @@ export function advanceSharedAccountSeason(
     aiClubs: game.aiClubs,
     world: personalWorld,
     nextTier: nextPlayerTier,
+    deferMissingLoanOut: options?.deferMissingLoanOut,
   })
   const previousCalendarStart = oldWorld.calendarStartAt ?? oldWorld.seasonStartedAt
   const nextCalendarStart = nextWorld.calendarStartAt ?? nextWorld.seasonStartedAt

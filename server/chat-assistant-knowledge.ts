@@ -10,12 +10,31 @@ import { skillEffectText, skillTierNote, traitEffectText } from '../src/game/dat
 import { SKILLS, TRAITS, skillCategory } from '../src/game/data/skills.ts'
 import { allStarKeeperTraits } from '../src/game/data/star-keepers.ts'
 import { STAR_TRAITS } from '../src/game/data/star-traits.generated.ts'
+import { FM27_STAR_TRAITS } from '../src/game/data/star-traits-fm27.generated.ts'
+import { FM_LEGEND_STAR_TRAITS } from '../src/game/data/star-traits-fm-legends.generated.ts'
 import { starTraitId, starTraitOf, starTraitText, type StarTrait } from '../src/game/data/star-traits.ts'
 import { TSUBASA_TRAITS, isExclusiveSkill } from '../src/game/data/tsubasa-specials.ts'
 import { MAIN_FIELD_ATTRS, MAIN_GK_ATTRS, isMainAttr } from '../src/game/scale.ts'
 import { ACTIVITIES } from '../src/game/training-calendar.ts'
 import type { AttrKey, BaseTraitId, Position, RouteId, SkillId, StyleId, TraitId } from '../src/game/types.ts'
 import { YOUTH_FOCUSES } from '../src/game/youth.ts'
+import {
+  FFP_CHAMPIONS_TIER1_MAX,
+  FFP_CHAMPIONS_TIER2_MAX,
+  FFP_CHAMPIONS_TIER3_MAX,
+  FFP_FREE_REG_MAX_ROUND,
+  FFP_GRACE_ROUNDS,
+  FFP_MAX_LOYAL_YOUTH_DISCOUNTS,
+  FFP_MAX_REGISTERED,
+  FFP_MAX_SEASON_DEDUCTION,
+  FFP_MIN_REGISTERED,
+  FFP_PEAK_LOOKBACK_ROUNDS,
+  FFP_SOFT_CAP,
+  FFP_START_SEASON,
+  FFP_U20_EXEMPT_MAX_AGE,
+  FFP_WINTER_REG_MAX_ROUND,
+  FFP_WINTER_REG_START_ROUND,
+} from '../src/game/ffp.ts'
 
 const SEASON_4_GATED_SKILLS = new Set<string>([
   ...SHOP_RESERVE_OUTFIELD_SKILL_IDS,
@@ -44,6 +63,16 @@ type StarTraitEntry = { id: TraitId; trait: StarTrait; key: string; shortKey?: s
 
 const ALL_STAR_TRAITS: readonly StarTraitEntry[] = [
   ...(Object.entries(STAR_TRAITS) as [TraitId, StarTrait][]).map(([id, trait]) => ({
+    id,
+    trait,
+    key: norm(trait.name),
+  })),
+  ...(Object.entries(FM27_STAR_TRAITS) as [TraitId, StarTrait][]).map(([id, trait]) => ({
+    id,
+    trait,
+    key: norm(trait.name),
+  })),
+  ...(Object.entries(FM_LEGEND_STAR_TRAITS) as [TraitId, StarTrait][]).map(([id, trait]) => ({
     id,
     trait,
     key: norm(trait.name),
@@ -100,6 +129,8 @@ const TRAIT_QUERY = /特性/u
 const ROUTE_QUERY = /球风|烙印|培养路线|路线/u
 const YOUTH_QUERY = /青训|小妖|苗子|在营/u
 const STYLE_QUERY = /风格|类型|定位|职责/u
+const FFP_QUERY = /ffp|fpp|薪资帽|工资帽|财政公平|奢侈税|超帽|压帽|减帽|罚分|违规点|注册名[单额]|u20|20岁|免名额|免额|豁免|忠臣青训|青训减免/iu
+const U20_EXEMPT_QUERY = /u20|20岁|免名额|免额|豁免|注册名[单额]/iu
 
 const MAIN_FIELD_NAMES = MAIN_FIELD_ATTRS.map(attrLabel).join('、')
 const MAIN_GK_NAMES = MAIN_GK_ATTRS.map(attrLabel).join('、')
@@ -287,6 +318,15 @@ export function publicGameplayKnowledge(question: string, seasonIndex = 1): stri
     if (YOUTH_QUERY.test(q) || matchedTraits > 0 || /哪种能力|哪些能力|重点培养/u.test(q)) {
       add(`青训可选重点培养方向：${YOUTH_FOCUS_SUMMARY}。在营按「目标位置＋重点能力」每日自动成长，正式提拔后才可进培养页刷角色卡。`)
     }
+  }
+
+  // 13. FFP 财政公平、注册薪资帽、超帽处罚与 U20 免名额（S5 起全级别联赛开放）
+  if (seasonIndex >= FFP_START_SEASON && FFP_QUERY.test(q)) {
+    add(`FFP 财政公平与注册薪资帽（全级别联赛统一实行；玩家口中的 FPP 即 FFP）：软帽为先锋联赛 ${FFP_SOFT_CAP.division2.toLocaleString()}、精英联赛 ${FFP_SOFT_CAP.division1.toLocaleString()}、冠军联赛 ${FFP_SOFT_CAP.champions.toLocaleString()}。每名注册球员的 FFP 计帽额 = 合同周薪 + CA 战力附加周薪（按近 ${FFP_PEAK_LOOKBACK_ROUNDS} 轮正式联赛与正式杯赛的滚动峰值 CA 计算，CA≤1200 附加为 0，1200 以上累进增长；临时卸载球员卡不会立刻降帽）。未注册球员不计入 FFP，也不能出战正式联赛和正式杯赛。本队连续效忠的自培青训（忠臣青训，每队最多 ${FFP_MAX_LOYAL_YOUTH_DISCOUNTS} 人）享 50% FFP 计帽减免。`)
+    if (U20_EXEMPT_QUERY.test(q) || /注册|名额/u.test(q)) {
+      add(`25 人注册名单与 U20 免名额（俗称 U20 免额）：正式联赛与正式杯赛需注册 ${FFP_MIN_REGISTERED}–${FFP_MAX_REGISTERED} 名成年球员（开季第 1–${FFP_FREE_REG_MAX_ROUND} 轮与半程冬窗第 ${FFP_WINTER_REG_START_ROUND}–${FFP_WINTER_REG_MAX_ROUND} 轮可自由调整注册名单，其余轮次锁定）。${FFP_U20_EXEMPT_MAX_AGE} 岁及以下（U20）球员与本队青训球员一样免占 ${FFP_MAX_REGISTERED} 人成年注册名额，可直接出战正式联赛与正式杯赛；但 U20 免名额球员仍会计入 FFP 总薪资帽（并非免计薪资帽）。`)
+    }
+    add(`超过 FFP 薪资帽的后果（按超帽幅度分档，在「俱乐部」页可查看当前档位与最强阵容 FFP 预估）：① 先锋/精英联赛分 1–3 档征收累进奢侈税并扣减比赛/转播分成收入（先锋减 5%/15%/30%，精英减 10%/25%/40%），不扣联赛积分、不禁引援；② 冠军联赛分 1–4 档：1 档（${FFP_SOFT_CAP.champions.toLocaleString()}–${FFP_CHAMPIONS_TIER1_MAX.toLocaleString()}）征奢侈税且收入减 15%；2 档（${FFP_CHAMPIONS_TIER1_MAX.toLocaleString()}–${FFP_CHAMPIONS_TIER2_MAX.toLocaleString()}）重度奢侈税且收入减 35%；3 档（${FFP_CHAMPIONS_TIER2_MAX.toLocaleString()}–${FFP_CHAMPIONS_TIER3_MAX.toLocaleString()}）高额奢侈税、收入减 60% 且每轮记 +1 违规点；4 档（超 ${FFP_CHAMPIONS_TIER3_MAX.toLocaleString()}）最高税率、收入减 85%、每轮记 +2 违规点并触发引援受限。冠军联赛累计每满 6 违规点扣 1 分联赛积分（单季上限扣 ${FFP_MAX_SEASON_DEDUCTION} 分），首次越线 1–2 档享 ${FFP_GRACE_ROUNDS} 轮预警宽限；欠税未清偿也会限制引援。`)
   }
 
   return facts

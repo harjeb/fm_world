@@ -47,6 +47,8 @@ export class MatchScheduler {
     private readonly persist: () => void,
     /** 开发期安全开关：完整接入和迁移验证前不主动改变生产赛程。 */
     private readonly enableSeasonCups = false,
+    /** 每场正式赛（联赛 / 赛季杯赛）公布后回调，用于实时累计全服球员跨队生涯数据。 */
+    private readonly onMatchPublished?: (record: import('../src/game/types.ts').MatchRecord) => void,
   ) { shared.matchBook ??= emptyMatchBook() }
 
   /**
@@ -283,14 +285,34 @@ export class MatchScheduler {
         for (const locked of [home, away]) {
           locked.suspended = Object.entries(discipline?.suspensions ?? {}).filter(([, ban]) => ban.matches > 0 && ban.atRound <= round.round).map(([playerId]) => playerId)
           for (const player of locked.team.players) settleCondition(player, round.kickoffAt, world.divisions[0].gameDayMs, this.shared.matchBook!.conditionAt[player.id])
+          const clubTier = locked.ffpMeta?.tier ?? world.clubs.find((club) => club.id === locked.team.id)?.tier
+          const ffpEligible = isFfpActive(world.seasonIndex, clubTier)
+            && locked.team.players.length > 25
+            && locked.ffpMeta?.ffp?.registeredIds?.length
+            ? new Set(resolveRegisteredIds(locked.team.players, locked.ffpMeta.ffp.registeredIds, locked.team.lineup, {
+              clubId: locked.team.id,
+              accountId: locked.ffpMeta?.accountId ?? locked.coachId,
+              isAI: !locked.coachId,
+            }))
+            : undefined
           if (locked.ai || locked.aiTakeover) {
             const injured = new Set(Object.entries(locked.injuries).filter(([, until]) => until > round.kickoffAt).map(([playerId]) => playerId))
             const cupAllIn = Boolean(locked.ai && !locked.aiTakeover && this.aiWantsCupCeiling(locked.team.id, cup.id))
             locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, false, cupAllIn ? 62 : undefined)
             if (cupAllIn) locked.aiCeilingChase = { cupAllIn: true }
           } else {
-            this.rotateCoached(locked, round.kickoffAt)
+            this.rotateCoached(locked, round.kickoffAt, ffpEligible)
           }
+          if (ffpEligible) {
+            const usedIds = [...locked.team.lineup.starters.map(s => s.playerId), ...locked.team.lineup.bench]
+            if (usedIds.some(id => !ffpEligible.has(id))) {
+              const registeredPool = locked.team.players.filter(p => ffpEligible.has(p.id))
+              if (registeredPool.length >= 11) {
+                locked.team.lineup = repairLineup(registeredPool, locked.team.lineup).lineup
+              }
+            }
+          }
+          delete locked.ffpMeta
           this.attachLockedChemistry(locked, round.kickoffAt, world.divisions[0].gameDayMs)
         }
         const plannedEnv = seasonCupRoundEnvironment(cup, round.round)
@@ -368,14 +390,23 @@ export class MatchScheduler {
   }
 
   private rotateCoached(locked: LockedTeam, kickoffAt: number, eligibleIds?: ReadonlySet<string>): void {
-    if (!hasPreMatchRotation(locked.autoSubs)) return
     const suspended = new Set(locked.suspended)
+    const hasSuspendedInLineup = locked.team.lineup.starters.some((s) => suspended.has(s.playerId))
+      || locked.team.lineup.bench.some((id) => suspended.has(id))
+    const canRotate = hasPreMatchRotation(locked.autoSubs)
+    if (!hasSuspendedInLineup && !canRotate) return
     const unavailable = new Set(suspended)
     for (const player of locked.team.players) {
       if (injuryUntil(locked, player, kickoffAt) !== null) unavailable.add(player.id)
     }
-    // 比赛引擎会剔除停赛球员。提前修复本场名单，避免建队时重排其他首发并丢失战术配置。
-    const lineup = repairSuspendedLineup(locked.team.players, locked.team.lineup, suspended, unavailable)
+    // 比赛引擎会剔除停赛球员。提前按选人范围与轮换白名单修复本场名单，避免建队时退回全队重排拉入未勾选球员或丢失战术配置。
+    const lineup = hasSuspendedInLineup
+      ? repairSuspendedLineup(locked.team.players, locked.team.lineup, suspended, unavailable, { plan: locked.autoSubs, eligibleIds })
+      : locked.team.lineup
+    if (!canRotate) {
+      locked.team.lineup = lineup
+      return
+    }
     const rotated = rotatePreMatch(locked.team.players, lineup, locked.autoSubs, unavailable, eligibleIds ? { eligibleIds } : undefined)
     locked.team.lineup = rotated.lineup
     locked.autoSubs = rotated.autoSubs
@@ -460,6 +491,7 @@ export class MatchScheduler {
 
   private applyEffects(job: MatchJob, result: MatchJobResult): void {
     const book = this.shared.matchBook!
+    this.onMatchPublished?.(result.record)
     recordMatchChemistry(book, result.record.playerStats, job.kickoffAt, job.gameDayMs, { prune: false })
     const ids = new Set(Object.keys(result.appearances))
     const discipline = job.competition

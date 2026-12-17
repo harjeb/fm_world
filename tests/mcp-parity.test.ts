@@ -274,4 +274,75 @@ describe('MCP 与 Agent API 完整同步校验', () => {
       await close()
     }
   })
+
+  it('S5 新增工具与参数（定位球 v2、风格烙印、满意度对话、经典国家队杯、技能书方案/批量配书、单队查询）完整透传', async () => {
+    const { client, fetchMock, close } = await connectMcp()
+    try {
+      const sampleRoutines = {
+        version: 2,
+        routines: [{
+          id: 'routine-corner-attack',
+          name: '角球进攻',
+          kind: 'corner',
+          phase: 'attack',
+          sides: {
+            left: {
+              takerOrder: ['p1'],
+              delivery: 'inswing',
+              target: 'near',
+              slots: [{ slotId: 'a1', group: 'aerial', instruction: 'near_post_run', candidateIds: ['p2'], priority: 1 }],
+            },
+            right: {
+              takerOrder: ['p1'],
+              delivery: 'outswing',
+              target: 'far',
+              slots: [{ slotId: 'a1', group: 'aerial', instruction: 'far_post_run', candidateIds: ['p2'], priority: 1 }],
+            },
+          },
+        }],
+        active: { 'corner:attack:left': 'routine-corner-attack', 'corner:attack:right': 'routine-corner-attack' },
+        penalties: { takerId: 'p9', shootoutOrder: ['p9', 'p10'] },
+      }
+      const requests = [
+        { name: 'select_style_imprint', arguments: { playerId: 'p1', imprintId: 'final-through' } },
+        { name: 'set_set_pieces', arguments: { setPieceRoutines: sampleRoutines } },
+        { name: 'set_set_pieces', arguments: { setPiecePlan: { corners: { takerId: 'p1', delivery: 'near_post' }, penalties: { takerId: 'p9', shootoutOrder: ['p9', 'p10'] } } } },
+        { name: 'set_set_pieces', arguments: { penalties: { takerId: 'p9', shootoutOrder: ['p9'] } } },
+        { name: 'set_set_pieces', arguments: { reset: true } },
+        {
+          name: 'set_lineup',
+          arguments: {
+            lineup: {
+              formationId: '4-4-2',
+              starters: [{ slotId: 'gk', playerId: 'p1' }],
+              bench: ['p2'],
+              setPieceRoutines: sampleRoutines,
+            },
+          },
+        },
+        { name: 'get_player_satisfaction', arguments: { playerId: 'p1' } },
+        { name: 'resolve_satisfaction_dialogue', arguments: { playerId: 'p1', choice: 'explain', concernId: 'c1' } },
+        { name: 'get_classic_cup', arguments: {} },
+        { name: 'classic_cup_action', arguments: { cupAction: 'enroll', templateId: 'bra' } },
+        { name: 'classic_cup_action', arguments: { cupAction: 'lineup', expected: 1, lineup: { formationId: '4-4-2', starters: [{ slotId: 'gk', playerId: 'nc5-h1-p1' }], bench: [] } } },
+        { name: 'season_event_action', arguments: { event: { action: 'classic_claim_reward', seasonIndex: 5 } } },
+        { name: 'get_world_club', arguments: { clubId: 'ai_01' } },
+        { name: 'save_training_book_preset', arguments: { name: '前锋通用', bookIds: ['lg_drill_master', 'lg_vision_master'] } },
+        { name: 'apply_training_book_preset', arguments: { playerId: 'p1', presetId: 1 } },
+        { name: 'set_batch_training_books', arguments: { playerIds: ['p1', 'p2'], bookKeys: ['lg_drill_master:rainbow'] } },
+        { name: 'set_batch_training_books', arguments: { presetId: 1 } },
+        { name: 'delete_training_book_preset', arguments: { id: 1 } },
+      ]
+
+      for (const [index, request] of requests.entries()) {
+        const res = await client.callTool(request)
+        expect(res.isError, `${request.name} failed: ${JSON.stringify(res)}`).toBeFalsy()
+        const [, init] = fetchMock.mock.calls[index] as unknown as [string, RequestInit]
+        expect(JSON.parse(String(init.body))).toEqual({ action: request.name, ...request.arguments })
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(requests.length)
+    } finally {
+      await close()
+    }
+  })
 })

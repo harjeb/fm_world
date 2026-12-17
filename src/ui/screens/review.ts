@@ -189,7 +189,7 @@ export function renderStyleImprintGains(record: MatchRecord): string {
   if (!gains?.length || !isStyleImprintMatch(record)) return ''
   const rows = gains.map(gain => {
     const { gained, detail, progress, promoted } = styleImprintGainText(gain)
-    return `<div class="row-line"><span><b>${esc(gain.name)}</b> · 《${styleImprintRoute(gain.id).name}》 ${promoted ? tag(promoted === 'rainbow' ? '晋升彩色' : '晋升金色', 'gold') : ''}<small class="muted"> +${gained} XP：${detail}｜进度 ${progress}</small></span></div>`
+    return `<div class="row-line"><span><b>${esc(gain.name)}</b> · 《${styleImprintRoute(gain.id).name}》 ${promoted ? tag(promoted === 'rainbow' ? '晋升彩色' : '晋升金色', promoted === 'rainbow' ? 'skill-rainbow' : 'gold') : ''}<small class="muted"> +${gained} XP：${detail}｜进度 ${progress}</small></span></div>`
   }).join('')
   return panel('风格烙印进度', `<div class="rows">${rows}</div>`, { flush: true })
 }

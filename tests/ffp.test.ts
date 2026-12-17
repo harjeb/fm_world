@@ -28,21 +28,27 @@ import {
 } from '../src/game/board.ts'
 import { startChallenge, startLeagueMatch } from '../src/game/season.ts'
 import { cancelListing, listPlayer, settleMarket } from '../src/game/market.ts'
-import { createAIClub, seedAIClubs, equipAICards, applyAIFfpCardBudget, advanceAIClub, evaluateAICeilingGoal, reconcileAIClubCeilingBreak, AI_PAID_TRAINING_CONFIG, AI_TITLE_PUSH_BREAKTHROUGH_CONFIG, AI_TITLE_PUSH_BOOK_CONFIG } from '../src/game/ai-club.ts'
+import { createAIClub, seedAIClubs, equipAICards, applyAIFfpCardBudget, reconcileAIFfpCardBudgets, advanceAIClub, evaluateAICeilingGoal, reconcileAIClubCeilingBreak, AI_PAID_TRAINING_CONFIG, AI_TITLE_PUSH_BREAKTHROUGH_CONFIG, AI_TITLE_PUSH_BOOK_CONFIG } from '../src/game/ai-club.ts'
 import { economyOf, projectedRoundIncome } from '../src/game/economy.ts'
 import { rosterWageBill } from '../src/game/wages.ts'
-import { consumeFfpTransferExemption, creditFfpRecycledCap, aiFfpAllowsSigning, aiFfpBudgetCap, aiSeasonTargetCapFromBalance, isAITitlePushSeason, FFP_RECYCLED_CAP_RATE } from '../src/game/ffp.ts'
+import { consumeFfpTransferExemption, creditFfpRecycledCap, aiFfpAllowsSigning, aiFfpBudgetCap, aiSeasonTargetCapFromBalance, isAITitlePushSeason, FFP_RECYCLED_CAP_RATE, previewGameFfp, previewStrongestSquadFfp } from '../src/game/ffp.ts'
 import { AI_POACH_BID_WAR_MAX_MULTIPLIER, DEFAULT_AI_POACH_MAX_MOVES } from '../src/game/transfers.ts'
 import {
   FFP_CHAMPIONS_TIER1_MAX,
+  AI_FFP_SOFT_TRIM_CA,
+  AI_FFP_ZERO_PAYROLL_CA,
   FFP_CHAMPIONS_TIER2_MAX,
   FFP_CHAMPIONS_TIER3_MAX,
   FFP_COMPLIANCE_LOCK_ROUNDS,
+  FFP_FREE_REG_MAX_ROUND,
+  FFP_WINTER_REG_START_ROUND,
+  FFP_WINTER_REG_MAX_ROUND,
   FFP_MAX_LOYAL_YOUTH_DISCOUNTS,
   FFP_MAX_REGISTERED,
   FFP_SAFETY_FLOOR,
   FFP_SOFT_CAP,
   FFP_START_SEASON,
+  FFP_U20_EXEMPT_MAX_AGE,
   autoOptimizeFfpCards,
   breakYouthLoyalty,
   caPayroll,
@@ -52,11 +58,15 @@ import {
   executeFfpComplianceReset,
   ffpCardLockError,
   ffpClubContext,
+  ffpOverviewAlert,
   ffpTransferRestrictionError,
   isFfpHomegrownExempt,
+  isFfpSlotExempt,
+  isFfpU20Exempt,
   isLoyalHomegrown,
   payFfpTaxArrears,
   recordLeagueMatchCa,
+  registrationAdjustmentWindow,
   resolveFfpRegistration,
   resolveRegisteredIds,
   rollFfpForNextSeason,
@@ -119,26 +129,51 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     expect(economyOf(d2).balance).toBeGreaterThanOrEqual(FFP_SAFETY_FLOOR.division2)
   })
 
-  it('25 人大名单注册窗口限制（开赛前与 R19–R20 冬窗）与联赛未注册上场拦截，友谊赛不受限', () => {
+  it('25 人大名单注册窗口限制（开季第 1–6 轮自由调整、第 6 轮后锁定与 R19–R20 冬窗）与联赛未注册上场拦截，友谊赛不受限', () => {
     const game = createInitialGame(503)
     game.season.index = FFP_START_SEASON
     game.season.tier = 'champions'
     if (game.world) game.world.seasonIndex = FFP_START_SEASON
+    for (const p of game.roster) p.age = 24
     while (game.roster.length < 27) {
       const clone = structuredClone(game.roster.at(-1)!)
       clone.id = `extra-${game.roster.length}`
+      clone.age = 24
       game.roster.push(clone)
     }
-    // 窗口关闭的第 10 轮不能改名单
-    game.season.round = 10
-    expect(setFfpRegistration(game, game.roster.slice(0, FFP_MAX_REGISTERED).map(p => p.id), 1000).ok).toBe(false)
-    // 开赛前自由窗口 R1（首轮未开打）可自由注册，保留 18 人大名单 + 7 人（踢出第 26 人 unregisteredId）
-    game.season.round = 1
     const matchIds = new Set([...game.lineup.starters.map(s => s.playerId), ...game.lineup.bench])
     const unregistered = game.roster.find(p => !matchIds.has(p.id))!
     const keepIds = game.roster.filter(p => p.id !== unregistered.id).slice(0, FFP_MAX_REGISTERED).map(p => p.id)
+
+    // 第 1–6 轮（即便 R1–R5 已开打，只要 R6 未结算）均可自由调整 25 人注册名单
+    game.season.round = FFP_FREE_REG_MAX_ROUND
+    for (const f of game.season.fixtures) if (f.round <= 5) f.played = true
+    expect(registrationAdjustmentWindow(game).freeWindow).toBe(true)
     expect(setFfpRegistration(game, keepIds, 2000).ok).toBe(true)
+
+    // 第 6 轮后（进入第 7 轮或 R6 已结算）锁定，常规轮次不能随意换下健康已注册球员
+    game.season.round = 7
+    expect(registrationAdjustmentWindow(game).freeWindow).toBe(false)
+    const swapOutHealthy = game.roster.filter(p => p.id !== keepIds[keepIds.length - 1]).slice(0, FFP_MAX_REGISTERED).map(p => p.id)
+    expect(setFfpRegistration(game, swapOutHealthy, 2500).ok).toBe(false)
+
+    // 半程冬窗第 19–24 轮（共 6 轮）重新开放自由调整，第 24 轮结束后（第 25 轮）再次锁定
+    game.season.round = FFP_WINTER_REG_START_ROUND
+    expect(registrationAdjustmentWindow(game).freeWindow).toBe(true)
+    game.season.round = FFP_WINTER_REG_MAX_ROUND
+    for (const f of game.season.fixtures) if (f.round <= FFP_WINTER_REG_MAX_ROUND - 1) f.played = true
+    expect(registrationAdjustmentWindow(game).freeWindow).toBe(true)
+    expect(setFfpRegistration(game, swapOutHealthy, 2600).ok).toBe(true)
+    // 换回 keepIds 并在 R24 结束后进入 R25 锁定
+    expect(setFfpRegistration(game, keepIds, 2700).ok).toBe(true)
+    for (const f of game.season.fixtures) if (f.round === FFP_WINTER_REG_MAX_ROUND) f.played = true
+    game.season.round = FFP_WINTER_REG_MAX_ROUND + 1
+    expect(registrationAdjustmentWindow(game).freeWindow).toBe(false)
+    expect(setFfpRegistration(game, swapOutHealthy, 2800).ok).toBe(false)
+
     // 若把未注册球员塞入首发大名单，正式联赛拦截、友谊赛不拦
+    game.season.round = 1
+    for (const f of game.season.fixtures) f.played = false
     game.lineup.starters[0].playerId = unregistered.id
     const matchRes = startLeagueMatch(game, 3000)
     expect(matchRes.ok).toBe(false)
@@ -188,15 +223,18 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     if (game.world) game.world.seasonIndex = FFP_START_SEASON
     const clubKey = 'player'
 
-    // 1) 构造 26 名成年非本队青训（其中第 26 名为外购 AI 青训，必须占成年名额）+ 3 名正式提拔忠臣青训 + 1 名在营临时征召 = 30 人上限
+    // 1) 构造 26 名成年（21+ 岁）非本队青训（其中第 26 名为 22 岁外购 AI 青训，必须占成年名额）+ 3 名正式提拔忠臣青训 + 1 名在营临时征召 = 30 人上限
+    for (const p of game.roster) p.age = 24
     while (game.roster.length < 26) {
       const clone = structuredClone(game.roster.at(-1)!)
       clone.id = `senior-${game.roster.length}`
       clone.name = `成年球员${game.roster.length}`
+      clone.age = 24
       delete clone.youthOrigin
       game.roster.push(clone)
     }
     const boughtYouth = game.roster[25]
+    boughtYouth.age = 22
     boughtYouth.youthOrigin = {
       club: 'AI 豪门',
       enrolledAt: 1,
@@ -206,6 +244,7 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
       continuousClubLoyalty: false,
     }
     expect(isFfpHomegrownExempt(boughtYouth, clubKey)).toBe(false)
+    expect(isFfpSlotExempt(boughtYouth, clubKey)).toBe(false)
 
     // 先保留 3 名本队正式提拔高卡忠臣 + 1 名临时征召（共 4 名本队免额青训 + 26 名成年 = 30 人）
     const promotedYouthIds: string[] = []
@@ -289,11 +328,13 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     if (game.world) game.world.seasonIndex = FFP_START_SEASON
     const clubKey = 'player'
 
-    // 初始 25 名成年 + 5 名本队忠臣青训 = 30 人（成年 <= 25），R10 窗口关闭期间全员仍自动可上场
+    // 初始 25 名成年（21+ 岁）+ 5 名本队忠臣青训 = 30 人（成年 <= 25），R10 窗口关闭期间全员仍自动可上场
+    for (const p of game.roster) p.age = 24
     for (let i = 0; i < 5; i++) {
       const y = structuredClone(game.roster[0])
       y.id = `b-list-${i}`
       y.name = `B名单新秀${i}`
+      y.age = 19
       y.contract = { clubId: clubKey, wage: 4_000, expiresSeason: 7 }
       y.youthOrigin = { club: game.clubName, enrolledAt: 1, promotedAt: 1, transferAfter: 2, originClubId: clubKey, continuousClubLoyalty: true }
       game.roster.push(y)
@@ -306,11 +347,12 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     expect(startLeagueMatch(game, 3000)).toEqual(expect.objectContaining({ ok: true }))
     delete game.activeMatch
 
-    // 再把 2 名替补青训换成成年人（变成 27 成年 + 3 青训 = 30 人，成年 > 25）：在 R1 手动仅勾选 22 名成年人，保存后保持 22 名不强行补回 25 名
+    // 再把 2 名替补青训换成 24 岁成年人（变成 27 成年 + 3 青训 = 30 人，成年 > 25）：在 R1 手动仅勾选 22 名成年人，保存后保持 22 名不强行补回 25 名
     game.roster = game.roster.filter(p => p.id !== 'b-list-0' && p.id !== 'b-list-1')
     for (let i = 0; i < 2; i++) {
       const s = structuredClone(game.roster[0])
       s.id = `adult-extra-${i}`
+      s.age = 24
       delete s.youthOrigin
       game.roster.push(s)
     }
@@ -326,6 +368,60 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     expect(afterManual.seniorIds).toHaveLength(22)
     expect(afterManual.exemptIds).toHaveLength(3)
     expect(afterManual.eligibleIds).toHaveLength(25)
+  })
+
+  it('U20（20 岁及以下）外购年轻球员同样免占 25 人成年名额，但仍计入 FFP 计帽且不享本队忠臣 50% 减免', () => {
+    const game = createInitialGame(516)
+    game.season.index = FFP_START_SEASON
+    game.season.tier = 'champions'
+    if (game.world) game.world.seasonIndex = FFP_START_SEASON
+    const clubKey = 'player'
+    for (const p of game.roster) p.age = 25
+    // 增加 4 名外购 U20（18–20 岁，无本队 youthOrigin）+ 1 名 21 岁外购 = 30 人（26 名成年 + 4 名 U20）
+    for (let i = 0; i < 4; i++) {
+      const u = structuredClone(game.roster[2])
+      u.id = `u20-star-${i}`
+      u.name = `U20新星${i}`
+      u.age = FFP_U20_EXEMPT_MAX_AGE - (i % 3)
+      delete u.youthOrigin
+      pumpRosterCa([u], 1620)
+      u.contract = { clubId: clubKey, wage: 10_000, expiresSeason: 8 }
+      game.roster.push(u)
+    }
+    const age21 = structuredClone(game.roster[3])
+    age21.id = 'adult-21'
+    age21.name = '21岁成年援'
+    age21.age = 21
+    delete age21.youthOrigin
+    game.roster.push(age21)
+
+    expect(isFfpU20Exempt(game.roster.find(p => p.id === 'u20-star-0')!)).toBe(true)
+    expect(isFfpU20Exempt(age21)).toBe(false)
+
+    const split = resolveFfpRegistration(game.roster, undefined, game.lineup, ffpClubContext(game))
+    expect(split.seniorCount).toBe(26)
+    expect(split.seniorIds).toHaveLength(25)
+    expect(split.exemptIds).toEqual(['u20-star-0', 'u20-star-1', 'u20-star-2', 'u20-star-3'])
+
+    const evalRes = evaluateClubFfp({
+      players: game.roster,
+      tier: 'champions',
+      seasonIndex: FFP_START_SEASON,
+      round: 5,
+      clubId: clubKey,
+      lineup: game.lineup,
+    })
+    const u20Row = evalRes.players.find(p => p.playerId === 'u20-star-0')!
+    expect(u20Row.registered).toBe(true)
+    expect(u20Row.homegrownExempt).toBe(true)
+    expect(u20Row.u20Exempt).toBe(true)
+    expect(u20Row.homegrownLoyaltyDiscount).toBe(false)
+    expect(u20Row.capHit).toBe(u20Row.rawCapHit)
+    expect(u20Row.capHit).toBeGreaterThan(10_000)
+
+    // U20 免额球员可直接进首发踢正式联赛
+    game.lineup.starters[0].playerId = 'u20-star-0'
+    expect(startLeagueMatch(game, 3000)).toEqual(expect.objectContaining({ ok: true }))
   })
 
   it('4 轮滑动峰值记忆防临战卸卡逃帽；紧急合规重置立清峰值并触发 6 轮换卡锁定', () => {
@@ -694,30 +790,34 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     chTierCheck.roster[0].contract!.wage = FFP_CHAMPIONS_TIER3_MAX + 100_000
     expect(evaluateClubFfp({ players: chTierCheck.roster, tier: 'champions', seasonIndex: 5, round: 12, clubId: 'player', lineup: chTierCheck.lineup }).tierLevel).toBe(4)
 
-    // 方案 A + 按上赛季末余额与累犯次数决定 AI 本季 FFP 目标档位（冲冠 2–3 档 + 累犯冷静期）
-    expect(aiSeasonTargetCapFromBalance('champions', 40_000_000)).toBe(FFP_SOFT_CAP.champions)
-    expect(aiSeasonTargetCapFromBalance('champions', 80_000_000)).toBe(950_000)
-    expect(aiSeasonTargetCapFromBalance('champions', 120_000_000)).toBe(1_400_000)
-    expect(aiSeasonTargetCapFromBalance('champions', 160_000_000)).toBe(FFP_CHAMPIONS_TIER2_MAX)
-    expect(aiSeasonTargetCapFromBalance('champions', 200_000_000)).toBe(2_150_000)
-    expect(aiSeasonTargetCapFromBalance('champions', 140_000_000, 2)).toBe(FFP_SOFT_CAP.champions) // 连续超帽 2 季且 <1.6亿进入冷静蓄力季
-    expect(aiSeasonTargetCapFromBalance('champions', 230_000_000, 2)).toBe(FFP_CHAMPIONS_TIER2_MAX)
-    expect(isAITitlePushSeason('champions', 1_400_000)).toBe(true)
-    expect(isAITitlePushSeason('champions', 950_000)).toBe(false)
-    expect(isAITitlePushSeason('division1', 480_000)).toBe(true)
-    expect(isAITitlePushSeason('division1', 420_000)).toBe(false)
-    expect(aiFfpBudgetCap('champions', 200_000_000)).toBe(2_150_000)
-    expect(aiFfpBudgetCap('division1', 10_000_000)).toBe(FFP_SOFT_CAP.division1)
-    expect(aiFfpBudgetCap('division1', 40_000_000)).toBe(420_000)
-    expect(aiFfpBudgetCap('division1', 70_000_000)).toBe(480_000)
-    expect(aiFfpBudgetCap('division1', 100_000_000)).toBe(540_000)
+    // 方案 A + 按现金余额与累犯次数决定 AI FFP 目标档位（有钱即主动升档，不再卡死 0 档）
+    expect(aiSeasonTargetCapFromBalance('champions', 8_000_000)).toBe(FFP_SOFT_CAP.champions)
+    expect(aiSeasonTargetCapFromBalance('champions', 15_000_000)).toBe(FFP_CHAMPIONS_TIER1_MAX)
+    expect(aiSeasonTargetCapFromBalance('champions', 30_000_000)).toBe(1_350_000)
+    expect(aiSeasonTargetCapFromBalance('champions', 50_000_000)).toBe(FFP_CHAMPIONS_TIER2_MAX)
+    expect(aiSeasonTargetCapFromBalance('champions', 90_000_000)).toBe(2_150_000)
+    expect(aiSeasonTargetCapFromBalance('champions', 15_000_000, 2)).toBe(FFP_SOFT_CAP.champions) // 连续超帽 2 季且余额不高时偏保守
+    expect(aiSeasonTargetCapFromBalance('champions', 110_000_000, 2)).toBe(FFP_CHAMPIONS_TIER2_MAX)
+    expect(isAITitlePushSeason('champions', 1_350_000)).toBe(true)
+    expect(isAITitlePushSeason('champions', FFP_CHAMPIONS_TIER1_MAX)).toBe(false)
+    expect(isAITitlePushSeason('division1', 520_000)).toBe(true)
+    expect(isAITitlePushSeason('division1', 450_000)).toBe(false)
+    expect(aiFfpBudgetCap('champions', 90_000_000)).toBe(2_150_000)
+    expect(aiFfpBudgetCap('division1', 5_000_000)).toBe(FFP_SOFT_CAP.division1)
+    expect(aiFfpBudgetCap('division1', 10_000_000)).toBe(450_000)
+    expect(aiFfpBudgetCap('division1', 20_000_000)).toBe(520_000)
+    expect(aiFfpBudgetCap('division1', 40_000_000)).toBe(600_000)
+    expect(aiFfpBudgetCap('division2', 6_000_000)).toBe(260_000)
+    expect(aiFfpBudgetCap('division2', 15_000_000)).toBe(340_000)
     expect(DEFAULT_AI_POACH_MAX_MOVES).toBe(10)
     expect(AI_POACH_BID_WAR_MAX_MULTIPLIER).toBeLessThanOrEqual(1.4)
 
-    // 赛季初锁定上季末余额目标后，即使盘中花掉一部分现金仍继续追赶本季目标；仅跌破急救线才回落
-    const lockedFfp = { ...createInitialFfpState(5), seasonStartBalance: 200_000_000, seasonTargetCap: 2_150_000 }
-    expect(aiFfpBudgetCap('champions', 120_000_000, lockedFfp)).toBe(2_150_000)
-    expect(aiFfpBudgetCap('champions', 15_000_000, lockedFfp)).toBe(FFP_SOFT_CAP.champions)
+    // 赛季初锁定目标后：盘中赚到钱可随时升档；仅跌破急救线才回落
+    const lockedFfp = { ...createInitialFfpState(5), seasonStartBalance: 90_000_000, seasonTargetCap: 2_150_000 }
+    expect(aiFfpBudgetCap('champions', 30_000_000, lockedFfp)).toBe(2_150_000)
+    expect(aiFfpBudgetCap('champions', 4_000_000, lockedFfp)).toBe(FFP_SOFT_CAP.champions)
+    const lowStartFfp = { ...createInitialFfpState(5), seasonStartBalance: 5_000_000, seasonTargetCap: FFP_SOFT_CAP.champions }
+    expect(aiFfpBudgetCap('champions', 30_000_000, lowStartFfp)).toBe(1_350_000)
 
     // 方案 B：4 档限制期依然禁止纯烧钱，但支持 1) 净降帽互换、2) 卖人回血 75%、3) 底薪特例补员
     const g = createWorldGame(515)
@@ -902,5 +1002,221 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
       },
     })
     expect(subbedOut).not.toContain(striker.id)
+  })
+
+  it('总览页 FFP 注册提示：开季第 1–6 轮不满足时持续提示直至第 6 轮锁定，大名单含未注册/超帽/欠税全季持续警示', () => {
+    const game = createInitialGame(533)
+    game.season.index = FFP_START_SEASON
+    game.season.tier = 'champions'
+    game.season.round = 1
+    if (game.world) game.world.seasonIndex = FFP_START_SEASON
+    // 压低属性和薪资，先把 22 名全队成年球员放到完全合规状态
+    for (const p of game.roster) {
+      p.age = 24
+      for (const k of costAttrs(p.positions.GK > 0)) p.attrs[k] = isMainAttr(k, p.positions.GK > 0) ? 700 : 10
+      p.contract = { clubId: 'player', wage: 5_000, expiresSeason: 7 }
+    }
+    const baseSeniors = game.roster.length
+    expect(ffpOverviewAlert(game)).toBeNull()
+
+    // 加入 4 名 U20 球员（成年非免额仍 ≤ 25 且未超帽），不误报
+    for (let i = 0; i < 4; i++) {
+      const u20 = structuredClone(game.roster[0])
+      u20.id = `u20_ok_${i}`
+      u20.name = `小将${i}`
+      u20.age = 19
+      game.roster.push(u20)
+    }
+    expect(ffpOverviewAlert(game)).toBeNull()
+
+    // 再加入 5 名成年非免额球员（成年非免额 > 25，产生未注册成年球员）
+    for (let i = 0; i < 5; i++) {
+      const adult = structuredClone(game.roster[0])
+      adult.id = `adult_extra_${i}`
+      adult.name = `成年外援${i}`
+      adult.age = 25
+      game.roster.push(adult)
+    }
+    // 第 1 轮与第 6 轮（未赛完）：持续提示直至第 6 轮截止
+    const r1Alert = ffpOverviewAlert(game)
+    expect(r1Alert).not.toBeNull()
+    expect(r1Alert!.severity).toBe('warn')
+    expect(r1Alert!.inOpeningWindow).toBe(true)
+    expect(r1Alert!.roundsUntilLock).toBe(FFP_FREE_REG_MAX_ROUND)
+    expect(r1Alert!.unregisteredSeniorCount).toBe(baseSeniors + 5 - FFP_MAX_REGISTERED)
+    expect(r1Alert!.title).toContain(`第 ${FFP_FREE_REG_MAX_ROUND} 轮`)
+
+    game.season.round = FFP_FREE_REG_MAX_ROUND
+    const r6Alert = ffpOverviewAlert(game)
+    expect(r6Alert).not.toBeNull()
+    expect(r6Alert!.roundsUntilLock).toBe(1)
+
+    // 第 6 轮完赛进入第 7 轮后：若薪资帽合规且 18 人名单无未注册球员，开季窗口提示自动消失
+    for (const f of game.season.fixtures) {
+      if (f.round <= FFP_FREE_REG_MAX_ROUND) f.played = true
+    }
+    game.season.round = FFP_FREE_REG_MAX_ROUND + 1
+    expect(ffpOverviewAlert(game)).toBeNull()
+
+    // 但若把一名未注册成年球员放入 18 人比赛大名单：即使过了第 6 轮依然报红警示
+    const reg = resolveFfpRegistration(game.roster, game.ffp?.registeredIds, game.lineup, ffpClubContext(game))
+    const unreg = game.roster.find(p => !reg.eligibleIds.includes(p.id))!
+    expect(unreg).toBeDefined()
+    game.ffp = ensureFfpState(game, FFP_START_SEASON)
+    game.ffp.registeredIds = [...reg.seniorIds]
+    game.lineup.bench[0] = unreg.id
+    const lineupBad = ffpOverviewAlert(game)
+    expect(lineupBad).not.toBeNull()
+    expect(lineupBad!.severity).toBe('bad')
+    expect(lineupBad!.unregisteredInLineup).toContain(unreg.name)
+
+    // 换回合规替补但把薪资拉超 FFP 软帽：继续提示超帽
+    const regBench = game.roster.find(p => reg.eligibleIds.includes(p.id) && !game.lineup.starters.some(s => s.playerId === p.id) && !game.lineup.bench.includes(p.id))!
+    game.lineup.bench[0] = regBench.id
+    const starter = game.roster.find(p => p.id === game.lineup.starters[0].playerId)!
+    starter.contract!.wage = FFP_SOFT_CAP.champions + 200_000
+    const capBad = ffpOverviewAlert(game)
+    expect(capBad).not.toBeNull()
+    expect(capBad!.tierLevel).toBeGreaterThanOrEqual(2)
+    expect(capBad!.severity).toBe('bad')
+
+    // S4 未启用 FFP 或赛季已结束均不提示
+    game.season.index = FFP_START_SEASON - 1
+    if (game.world) game.world.seasonIndex = FFP_START_SEASON - 1
+    expect(ffpOverviewAlert(game)).toBeNull()
+  })
+
+  it('AI FFP 分级柔降控帽：不再把超帽替补砍回白板，保留技能与 1200–1500 CA，并解放被锁死的板凳高卡球星', () => {
+    const g = createInitialGame(544)
+    const aiTeam = structuredClone(g.aiTeams[0])
+    aiTeam.tier = 'champions'
+    const club = { id: aiTeam.id, tier: 'champions' as const }
+    const aiState = createAIClub(club, 544)
+    aiState.economy.balance = 5_000_000 // < 10M -> 冠联 0 档目标帽 750,000
+    aiState.cupCeilingClaims = { champions: true } // 具备突破 1500 主属性上限的冠军杯奖励
+
+    // 给全队装上 1720 CA 高卡 + 技能，并把一名替补球星拉到全队最高 1830 CA（模拟马特乌斯/克洛泽）
+    const starterIds = new Set(aiTeam.lineup.starters.map(s => s.playerId))
+    const benchStar = aiTeam.players.find(p => !starterIds.has(p.id) && p.positions.GK === 0)!
+    expect(benchStar).toBeDefined()
+    for (let i = 0; i < aiTeam.players.length; i++) {
+      const p = aiTeam.players[i]
+      const gk = p.positions.GK > 0
+      const target = p.id === benchStar.id ? 1830 : (gk ? 1120 : 1720)
+      const ratio = Math.sqrt(target / 1500)
+      const attrs = { ...p.attrs }
+      for (const key of costAttrs(gk)) {
+        attrs[key] = isMainAttr(key, gk) ? Math.min(2000, Math.round(1500 * ratio)) : Math.min(40, Math.round(20 + Math.max(0, target - 1500) / 15))
+      }
+      p.contract = { clubId: aiTeam.id, wage: 4_000, expiresSeason: 7 }
+      const cardSkills = gk ? [...p.skills] : (['box_hunter', 'through_ball'] as const)
+      const cardTiers = gk ? { ...(p.skillTiers ?? {}) } : { box_hunter: 'gold' as const, through_ball: 'silver' as const }
+      aiState.cards[String(i)] = {
+        rating: caOf(attrs, gk),
+        attrs,
+        skills: [...cardSkills],
+        skillTiers: cardTiers,
+        owner: `${p.id}|${p.enName}`,
+      }
+    }
+    equipAICards(aiState, aiTeam.players, aiTeam.id)
+
+    // 1) 直接执行分级柔降控帽：全队压回 ≤ 750,000，且所有外场高卡球员至少保留 ≥ 1200 CA 与原有技能（绝不砍回 200+ 白板）
+    const { evaluation } = applyAIFfpCardBudget(aiState, club, aiTeam, FFP_START_SEASON, 13)
+    expect(evaluation!.totalCapHit).toBeLessThanOrEqual(FFP_SOFT_CAP.champions)
+    for (const p of aiTeam.players) {
+      if (p.positions.GK > 0) continue
+      expect(caOf(p.attrs, false)).toBeGreaterThanOrEqual(AI_FFP_ZERO_PAYROLL_CA - 5)
+      expect(p.skills).toContain('box_hunter')
+    }
+    // 替补席优先保留在 1500 CA 左右或按预算回填，仓库里的 1830 成品卡完整无损
+    const benchStarSlot = aiTeam.players.findIndex(p => p.id === benchStar.id)
+    expect(aiState.cards[String(benchStarSlot)].rating).toBeGreaterThan(1780)
+    const benchOutfield = aiTeam.players.filter(p => aiTeam.lineup.bench.includes(p.id) && p.positions.GK === 0)
+    expect(benchOutfield.every(p => caOf(p.attrs, false) >= AI_FFP_ZERO_PAYROLL_CA - 5)).toBe(true)
+
+    // 2) 模拟旧版遗留现场：把 benchStar 强行扒成白板卡并留在替补，验证 reconcileAIFfpCardBudgets 幂等自愈并让 benchStar 顶进首发
+    benchStar.attrs = { ...(benchStar.baseAttrs ?? benchStar.attrs) }
+    expect(caOf(benchStar.attrs, false)).toBeLessThan(600)
+    const fakeWorld = { clubs: [club as any], seasonIndex: FFP_START_SEASON }
+    const teamsMap = { [club.id]: aiTeam }
+    const aiMap = { [club.id]: aiState }
+    const healed = reconcileAIFfpCardBudgets(fakeWorld, teamsMap, aiMap, {}, 13)
+    expect(healed).toEqual([club.id])
+    expect(caOf(benchStar.attrs, false)).toBeGreaterThanOrEqual(AI_FFP_SOFT_TRIM_CA - 5)
+    expect(aiTeam.lineup.starters.some(s => s.playerId === benchStar.id)).toBe(true)
+    expect(evaluateClubFfp({ players: aiTeam.players, tier: 'champions', seasonIndex: FFP_START_SEASON, round: 13, clubId: club.id, isAI: true, ffp: aiState.ffp, lineup: aiTeam.lineup }).totalCapHit).toBeLessThanOrEqual(FFP_SOFT_CAP.champions)
+    // 幂等校验：二次调用不再重复修改
+    expect(reconcileAIFfpCardBudgets(fakeWorld, teamsMap, aiMap, {}, 13)).toEqual([])
+
+    // 3) 一旦资金充裕（30M -> 冠联 2 档 1,350,000），AI 自动升档释放仓库高卡战力，不再卡死在 0 档
+    aiState.economy.balance = 30_000_000
+    expect(reconcileAIFfpCardBudgets(fakeWorld, teamsMap, aiMap, {}, 13)).toEqual([club.id])
+    const upgradedHit = evaluateClubFfp({ players: aiTeam.players, tier: 'champions', seasonIndex: FFP_START_SEASON, round: 13, clubId: club.id, isAI: true, ffp: aiState.ffp, lineup: aiTeam.lineup }).totalCapHit
+    expect(upgradedHit).toBeGreaterThan(FFP_SOFT_CAP.champions)
+    expect(upgradedHit).toBeLessThanOrEqual(1_350_000)
+  })
+
+  it('正式杯赛与联赛同轮记录滚动峰值 CA 时保留最高值，防止杯赛穿高卡后联赛换低卡逃帽', () => {
+    const game = createInitialGame(522)
+    game.season.index = FFP_START_SEASON
+    game.season.tier = 'champions'
+    game.season.round = 11
+    const ffp = ensureFfpState(game, FFP_START_SEASON)
+    const star = game.roster.find(p => p.positions.GK === 0)!
+    const stat = [{ playerId: `home:${star.id}`, sourceId: star.id, side: 'home' as const, minutes: 90, goals: 1, assists: 0, shots: 3, saves: 0, yellow: 0, red: 0, rating: 8 }]
+
+    // 1) 杯赛穿高卡（1750 CA）登场并记入第 11 轮峰值
+    pumpRosterCa([star], 1750, 1)
+    const cupCa = Math.round(caOf(star.attrs, false) * 10) / 10
+    recordLeagueMatchCa(ffp, 11, stat, game.roster, 'home')
+    expect(ffp.recentMatchCa?.[star.id]).toEqual([{ round: 11, ca: cupCa }])
+
+    // 2) 同轮联赛前把高卡卸成低卡（900 CA）登场：不得覆盖刚记入的杯赛高 CA 峰值
+    pumpRosterCa([star], 900, 1)
+    const leagueCa = Math.round(caOf(star.attrs, false) * 10) / 10
+    expect(leagueCa).toBeLessThan(cupCa)
+    recordLeagueMatchCa(ffp, 11, stat, game.roster, 'home')
+    expect(ffp.recentMatchCa?.[star.id]).toEqual([{ round: 11, ca: cupCa }])
+
+    // 3) 评估第 11 轮 FFP 时按杯赛峰值 CA 计帽
+    const evalRes = evaluateClubFfp({ players: game.roster, tier: 'champions', seasonIndex: FFP_START_SEASON, round: 11, clubId: 'player', ffp, lineup: game.lineup })
+    const row = evalRes.players.find(p => p.playerId === star.id)!
+    expect(row.rollingPeakCa).toBe(cupCa)
+    expect(row.effectiveCa).toBe(cupCa)
+  })
+
+  it('previewStrongestSquadFfp 按仓库最高 CA 卡试算最强阵容 FFP 档位与影响，且不修改当前阵容属性', () => {
+    const game = createInitialGame(525)
+    game.season.index = FFP_START_SEASON
+    game.season.tier = 'champions'
+    game.season.round = 12
+    ensureCards(game)
+    // 当前阵容保持低配白卡（0 档），同时在仓库中为 15 名外场球员放入高 CA 成品卡
+    const outfield = game.roster.filter(p => p.positions.GK === 0).slice(0, 15)
+    const beforeCas = outfield.map(p => caOf(p.attrs, false))
+    const clonedForCards = structuredClone(outfield)
+    pumpRosterCa(clonedForCards, 1800, clonedForCards.length)
+    game.cards = clonedForCards.map((p, idx) => ({
+      id: `strong-card-${idx}`,
+      playerId: p.id,
+      serial: idx + 1,
+      name: `${p.name} 巅峰卡`,
+      attrs: { ...p.attrs },
+      positions: { ...p.positions },
+      skills: [...p.skills],
+      createdAt: Date.now(),
+    }))
+
+    const cur = previewGameFfp(game)
+    const strongest = previewStrongestSquadFfp(game)
+    expect(cur.tierLevel).toBe(0)
+    expect(strongest.upgradedRegisteredPlayers).toBe(15)
+    expect(strongest.totalCapHit).toBeGreaterThan(cur.totalCapHit)
+    expect(strongest.tierLevel).toBeGreaterThanOrEqual(2)
+    expect(strongest.impact.tierLabel).toContain(`${strongest.tierLevel} 档`)
+    expect(strongest.impact.summary).toContain('常规每轮奢侈税')
+    // 纯只读试算，不修改玩家当前装备属性
+    expect(outfield.map(p => caOf(p.attrs, false))).toEqual(beforeCas)
   })
 })

@@ -164,13 +164,13 @@ function continueAction(): string {
   // 离线存档可以手动把日历推向下一个比赛日；联机时时间由服务器统一掌控。
   if (inPostseason(game)) {
     return isOnlineMode()
-      ? `<span class="continue-wait">${icon('clock', 14)}赛后休整 · ${esc(nextSeasonCountdown(game))}</span>`
+      ? `<span class="continue-wait">${icon('clock', 14)}<span>赛后休整 · ${esc(nextSeasonCountdown(game))}</span></span>`
       : `<button class="btn primary continue" data-action="skip-postseason" title="跳过赛后休整，直接开新赛季">${icon('skip', 14)}跳至新赛季</button>`
   }
   if (game.season.finished) return `<button class="btn primary continue" data-action="next-season">${icon('play', 14)}开始下一赛季</button>`
   // 本轮已结算后仍显示下一场的固定开球倒计时，不退回“等待下一轮”。
   if (isOnlineMode()) {
-    return `<span class="continue-wait">${icon('clock', 14)}下场比赛倒计时 · ${esc(nextMatchCountdown(game, serverNow()))}</span>`
+    return `<span class="continue-wait">${icon('clock', 14)}<span>下场比赛<span class="optional">倒计时</span> · ${esc(nextMatchCountdown(game, serverNow()))}</span></span>`
   }
   const fixture = playerFixture(game)
   if (fixture && !fixture.played) {

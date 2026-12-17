@@ -22,9 +22,11 @@ import {
   UNHAPPY_ENERGY_RATE,
   UNHAPPY_HOURS,
   antiFlipCapForPlayer,
+  type ReleaseAssessment,
   type SquadStatus,
 } from '../../game/transfer-rules.ts'
 import { isHighOffer, isPlayerNotForSale } from '../../game/transfers.ts'
+import { loanInRejectionReason, loanWindowError } from '../../game/transfer-contracts-loans.ts'
 import { offerOutCooldownRemaining, playerTransferStatusOf } from '../../game/transfer-selling.ts'
 import { BOSMAN_MIN_AGE, BOSMAN_OPEN_ROUND, currentInstallmentDebt, ensureTransferLedger, maxInstallmentDebt } from '../../game/transfer-negotiation.ts'
 import { aiAcquisitionCapValue, marketValuation } from '../../game/market-valuation.ts'
@@ -51,6 +53,7 @@ import { loanBadge, youthBadge } from '../components.ts'
 import { styleImprintTableTag } from '../style-imprint-view.ts'
 import { youthTransferBlocked } from '../../game/youth.ts'
 import { isRetiringThisSeason, retiringLockReason } from '../../game/retirement.ts'
+import { lineupLockState } from '../../game/season.ts'
 import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 
 const TABS: { id: TransferTab; label: string }[] = [
@@ -200,6 +203,7 @@ function marketTab(): string {
   )
   const taxPct = Math.round(TRANSFER_SOLIDARITY_TAX_RATE * 100)
   const listedIds = new Set((market?.listings ?? []).map(item => item.player.id))
+  const lineupLocked = isOnlineMode() && lineupLockState(game, now).locked
   const sellRows = sellCandidates.map((player) => {
     const tsubasaBlocked = isTsubasaPlayer(player)
     const retiringBlocked = isRetiringThisSeason(game, player)
@@ -231,6 +235,22 @@ function marketTab(): string {
           : `<button class="btn small ${isNotForSale ? 'warn' : 'ghost'}" data-action="toggle-not-for-sale" data-player="${esc(player.id)}" title="${isNotForSale ? '当前为非卖品，AI 不会报价；点击恢复可谈' : '点击设为非卖品，屏蔽 AI 报价'}">${isNotForSale ? `${icon('lock', 11)}非卖` : '可谈'}</button>`
     const actionDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || Boolean(flipAudit.blockedReason) || !open || Boolean(game.activeMatch)
     const quickSellDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || !open || Boolean(game.activeMatch) || isFloorListed
+    const loanOutErr = loanWindowError(game)
+    const loanOutLockedReason = game.activeMatch
+      ? '比赛进行中不能外租'
+      : lineupLocked
+        ? '阵容已锁定，开赛前 30 分钟内不能外租'
+        : ''
+    const loanOutDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || Boolean(loanOutErr) || Boolean(loanOutLockedReason)
+    const loanOutTitle = tsubasaBlocked
+      ? '足球小将联动球员不允许外租'
+      : retiringBlocked
+        ? retiringLockReason(player)
+        : isLoanedIn
+          ? '租入球员不可转租'
+          : youthBlocked
+            ? '在营青年或提拔未满一周的青训球员不能外租'
+            : loanOutLockedReason || loanOutErr || '将球员外租至有需求的 AI 俱乐部（需二次确认）'
     return `<tr data-key="${esc(player.id)}">
       <td>${playerPositionBadge(player)}</td>
       ${nameCell(player)}
@@ -241,7 +261,7 @@ function marketTab(): string {
       <td class="num actions-cell">
         <button class="btn small primary" data-action="offer-player-out" data-player="${esc(player.id)}" ${actionDisabled || coolLeft > 0 ? `disabled title="${esc(coolLeft > 0 ? `推荐冷却中（余 ${countdownText(coolLeft)}）` : listTitle)}"` : 'title="向全服 AI 推销，报价将出现在「收到的报价」"'}>推给 AI</button>
         <button class="btn small" data-action="quick-sell-player" data-player="${esc(player.id)}" ${quickSellDisabled ? `disabled title="${esc(isFloorListed ? '已挂 9 折保底，等待下一轮成交' : listTitle || '当前暂不可速卖')}"` : `title="按 9 折系统保底价 ${floorAsk.toLocaleString()} 快速挂牌，下一轮成交"`}>${isFloorListed ? '已挂9折' : '9折速卖'}</button>
-        <button class="btn small ghost" data-action="loan-out-player" data-player="${esc(player.id)}" ${tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || game.activeMatch ? `disabled${retiringBlocked ? ` title="${esc(retiringLockReason(player))}"` : ''}` : ''}>外租</button>
+        <button class="btn small ghost" data-action="loan-out-player" data-player="${esc(player.id)}" ${loanOutDisabled ? `disabled title="${esc(loanOutTitle)}"` : `title="${esc(loanOutTitle)}"`}>外租</button>
       </td>
     </tr>`
   }).join('')
@@ -471,33 +491,34 @@ function aiTab(): string {
   const round = game.season.round ?? 1
   const filter: RadarQuickFilter = ui.radarFilter ?? 'all'
   const all = online
-    ? aiTransferMarket.offers.map((item) => ({ team: { id: item.teamId, name: item.teamName }, player: item.player, asking: item.asking, terms: item.terms, blocked: item.blocked, ca: item.player.ca }))
+    ? aiTransferMarket.offers.map((item) => ({ team: { id: item.teamId, name: item.teamName }, player: item.player, asking: item.asking, terms: item.terms, blocked: item.blocked, swapOnly: item.swapOnly, ca: item.player.ca }))
     : aiTransferOffers({ ...game, aiTeams: worldTransferTeams(game) }).map((item) => ({ ...item, ca: initialDisplayCA(item.player) }))
   const teams = [...new Map(all.map((item) => [item.team.id, item.team.name])).entries()]
   const search = ui.aiBuySearch.trim().toLowerCase()
   const sortKey: AiTransferSortKey = ui.aiBuySort
   const sortDir: 1 | -1 = ui.aiBuySortDir
 
-  const isBosmanOk = (p: Pick<Player, 'age'> & { contract?: { expiresSeason?: number } }) => round >= BOSMAN_OPEN_ROUND && (p.age ?? 24) >= BOSMAN_MIN_AGE && p.contract?.expiresSeason !== undefined && p.contract.expiresSeason <= seasonIdx
-  const isExpiring = (p: { contract?: { expiresSeason?: number } }) => p.contract?.expiresSeason !== undefined && p.contract.expiresSeason <= seasonIdx + 1
-  const hasClause = (p: { contract?: { releaseClause?: number; relegationReleaseClause?: number } }, tId: string, tClause?: number) => Boolean(tClause || p.contract?.releaseClause || (p.contract?.relegationReleaseClause && round <= 10 && game.world?.relegatedClubIds?.includes(tId)))
-  const isLoanable = (p: Pick<Player, 'age'>, status: SquadStatus) => status === 'fringe' || (status === 'rotation' && (p.age ?? 24) <= 23)
+  const isBosmanOk = (p: Pick<Player, 'age' | 'loan'> & { contract?: { expiresSeason?: number } }) => !p.loan && round >= BOSMAN_OPEN_ROUND && (p.age ?? 24) >= BOSMAN_MIN_AGE && p.contract?.expiresSeason !== undefined && p.contract.expiresSeason <= seasonIdx
+  const isExpiring = (p: Pick<Player, 'loan'> & { contract?: { expiresSeason?: number } }) => !p.loan && p.contract?.expiresSeason !== undefined && p.contract.expiresSeason <= seasonIdx + 1
+  const hasClause = (p: Pick<Player, 'loan'> & { contract?: { releaseClause?: number; relegationReleaseClause?: number } }, tId: string, tClause?: number) => !p.loan && Boolean(tClause || p.contract?.releaseClause || (p.contract?.relegationReleaseClause && round <= 10 && game.world?.relegatedClubIds?.includes(tId)))
+  const loanWindowErr = loanWindowError(game)
+  const isLoanable = (p: Pick<Player, 'name' | 'age' | 'loan'>, terms: ReleaseAssessment) => loanInRejectionReason({ player: p, terms }) === null
 
   const rows = all
     .filter((item) => (ui.aiBuyTeam === 'ALL' || item.team.id === ui.aiBuyTeam)
       && matchesPos(item.player, ui.aiBuyPos)
-      && (!ui.aiBuyOnlyAvailable || (item.asking !== null && !item.blocked))
+      && (!ui.aiBuyOnlyAvailable || (item.asking !== null && (!item.blocked || item.swapOnly)))
       && (filter === 'all'
         || (filter === 'ffp' && Boolean(item.terms.fireSale || (item.terms.requiredPremium ?? 1) < 0))
         || (filter === 'expiring' && isExpiring(item.player))
         || (filter === 'free-eligible' && isBosmanOk(item.player))
         || (filter === 'clause' && hasClause(item.player, item.team.id, item.terms.releaseClause))
-        || (filter === 'loanable' && isLoanable(item.player, item.terms.status)))
+        || (filter === 'loanable' && !loanWindowErr && !item.blocked && isLoanable(item.player, item.terms)))
       && (!search || [item.player.name, item.player.enName, item.player.country, item.team.name].some((value) => value?.toLowerCase().includes(search))))
     .sort((a, b) => {
       if (sortKey === 'asking') {
-        const availA = a.asking !== null && !a.blocked
-        const availB = b.asking !== null && !b.blocked
+        const availA = a.asking !== null && (!a.blocked || Boolean(a.swapOnly))
+        const availB = b.asking !== null && (!b.blocked || Boolean(b.swapOnly))
         if (availA !== availB) return availA ? -1 : 1
         if (availA && availB && a.asking !== b.asking) return (a.asking! - b.asking!) * sortDir
         return b.ca - a.ca || a.player.name.localeCompare(b.player.name, 'zh-CN')
@@ -518,26 +539,44 @@ function aiTab(): string {
   const pageSize = 20
   const pages = Math.max(1, Math.ceil(rows.length / pageSize))
   ui.aiBuyPage = Math.min(ui.aiBuyPage, pages - 1)
-  const body = rows.slice(ui.aiBuyPage * pageSize, ui.aiBuyPage * pageSize + pageSize).map(({ team, player, asking, terms, blocked, ca }) => {
+  const body = rows.slice(ui.aiBuyPage * pageSize, ui.aiBuyPage * pageSize + pageSize).map(({ team, player, asking, terms, blocked, swapOnly, ca }) => {
     const retiring = isRetiringThisSeason(game, player) || Boolean(terms.retiring)
-    const bosmanReady = !retiring && isBosmanOk(player)
-    const relClause = retiring
+    const isLoanedPlayer = Boolean(player.loan)
+    const bosmanReady = !retiring && !isLoanedPlayer && isBosmanOk(player)
+    const relClause = retiring || isLoanedPlayer
       ? undefined
       : (terms.releaseClause
         ?? (player.contract?.relegationReleaseClause && round <= 10 && game.world?.relegatedClubIds?.includes(team.id)
           ? player.contract.relegationReleaseClause
           : player.contract?.releaseClause))
-    const loanReady = !retiring && !blocked && isLoanable(player, terms.status)
+    const loanReady = !loanWindowErr && !retiring && !isLoanedPlayer && !blocked && isLoanable(player, terms)
     const fireTag = terms.fireSale ? ` ${tag('FFP特惠', 'warn')}` : ''
     const expiryText = player.contract?.expiresSeason ? `S${player.contract.expiresSeason}到期` : ''
     const contractSub = [expiryText, relClause ? `解约金 ${relClause.toLocaleString()}` : ''].filter(Boolean).join(' · ')
     const untouchable = terms.requiredPremium === null
-    const unavailableReason = retiring
-      ? (terms.reasons[0] ?? retiringLockReason(player))
-      : untouchable
-        ? terms.reasons[0] ?? '球队保护的年轻球星'
-        : blocked ?? (asking === null ? '球员数据无效' : null)
-    const label = retiring ? '本季末退役' : untouchable ? '非卖品' : isTsubasaPlayer(player) ? '不可出售' : '暂不可谈'
+    const dailyStarterCapped = untouchable && Boolean(terms.reasons[0]?.includes('单日主力限售'))
+    const canNegotiateSwapOnly = Boolean(swapOnly && !isLoanedPlayer && !retiring && !untouchable && asking !== null)
+    const unavailableReason = isLoanedPlayer
+      ? `${player.name} 当前为租借加盟球员，不可谈判转会或转租`
+      : retiring
+        ? (terms.reasons[0] ?? retiringLockReason(player))
+        : untouchable
+          ? terms.reasons[0] ?? '球队核心非卖品'
+          : canNegotiateSwapOnly
+            ? null
+            : (blocked ?? (asking === null ? '球员数据无效' : null))
+    const label = isLoanedPlayer
+      ? '租借中'
+      : retiring
+        ? '本季末退役'
+        : dailyStarterCapped
+          ? '今日限售主力'
+          : untouchable
+            ? '非卖品'
+            : isTsubasaPlayer(player)
+              ? '不可出售'
+              : '暂不可谈'
+    const swapTip = canNegotiateSwapOnly ? (blocked ?? '对方阵容触底，附带同位/升级球员互换即可谈判') : null
     const cooldowns = game.transferLedger?.negotiationCooldowns
     const coolUntil = Math.max(cooldowns?.[`club:${team.id}:${player.id}`] ?? 0, cooldowns?.[`player:${player.id}`] ?? 0)
     return `<tr data-key="${esc(player.id)}">
@@ -549,9 +588,9 @@ function aiTab(): string {
       <td>${tag(SQUAD_STATUS_LABELS[terms.status], STATUS_TONE[terms.status])}${fireTag}${contractSub ? `<small class="${relClause ? 'gold' : 'dim'} block-sub">${contractSub}</small>` : ''}</td>
       <td class="num">${coolUntil > now ? `<span class="radar-cooldown" data-radar-cooldown="${coolUntil}" title="谈判冷却剩余时间" aria-label="谈判冷却剩余时间">${icon('clock', 14)}<span data-countdown-end="${coolUntil}">${countdownText(coolUntil - now)}</span></span>` : '—'}</td>
       <td class="num dim">${terms.value.toLocaleString()}</td>
-      <td class="num"${unavailableReason ? ` title="${esc(unavailableReason)}"` : ''}>${unavailableReason || asking === null ? tag(label, retiring || untouchable ? 'bad' : 'warn') : asking.toLocaleString()}</td>
+      <td class="num"${unavailableReason ? ` title="${esc(unavailableReason)}"` : swapTip ? ` title="${esc(swapTip)}"` : ''}>${unavailableReason || asking === null ? tag(label, retiring || (untouchable && !dailyStarterCapped) ? 'bad' : 'warn') : canNegotiateSwapOnly ? `${asking.toLocaleString()}<small class="block-sub">${tag('仅限互换', 'warn')}</small>` : asking.toLocaleString()}</td>
       <td class="num actions-cell">
-        <button class="btn small primary" data-action="club-buy-ai" data-team="${esc(team.id)}" data-player="${esc(player.id)}" ${unavailableReason ? `title="${esc(unavailableReason)}"` : game.activeMatch ? 'title="比赛进行中暂不可谈判"' : ''} ${!open || unavailableReason || game.activeMatch ? 'disabled' : ''}>谈判</button>
+        <button class="btn small primary" data-action="club-buy-ai" data-team="${esc(team.id)}" data-player="${esc(player.id)}" ${unavailableReason ? `title="${esc(unavailableReason)}"` : swapTip ? `title="${esc(swapTip)}"` : game.activeMatch ? 'title="比赛进行中暂不可谈判"' : ''} ${!open || unavailableReason || game.activeMatch ? 'disabled' : ''}>${canNegotiateSwapOnly ? '互换谈' : '谈判'}</button>
         ${relClause ? `<button class="btn small" data-action="trigger-clause" data-team="${esc(team.id)}" data-player="${esc(player.id)}" ${game.activeMatch ? 'disabled' : ''}>解约金</button>` : ''}
         ${bosmanReady ? `<button class="btn small" data-action="sign-bosman" data-team="${esc(team.id)}" data-player="${esc(player.id)}" ${game.activeMatch ? 'disabled' : ''}>0费预签</button>` : ''}
         ${loanReady ? `<button class="btn small ghost" data-action="loan-in-player" data-team="${esc(team.id)}" data-player="${esc(player.id)}" ${game.activeMatch ? 'disabled' : ''}>租入</button>` : ''}

@@ -98,9 +98,11 @@ describe('S4 → S5 工资帽', () => {
 
   it('首次锁阵后的默认注册不会随换人漂移，冬窗可用草稿试算换人后的占帽', () => {
     const game = clubWithPayroll(800_000)
+    for (const p of game.roster) p.age = 24
     while (game.roster.length < 26) {
       const player = structuredClone(game.roster[1])
       player.id = 'reserve-' + game.roster.length
+      player.age = 24
       game.roster.push(player)
     }
     const locked = previewGameFfp(game)
@@ -111,7 +113,7 @@ describe('S4 → S5 工资帽', () => {
     settleGameRoundFfp(game, 1, { evaluationOverride: locked })
     expect(previewGameFfp(game).registeredIds).not.toContain(excluded)
     const draft = locked.seniorRegisteredIds.map(id => id === bench ? excluded : id)
-    game.season.round = 2
+    game.season.round = 7
     expect(setFfpRegistration(game, draft).ok).toBe(false)
     game.season.round = 19
     economyOf(game).lastIncomeRound = 19

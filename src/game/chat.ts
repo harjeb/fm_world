@@ -624,12 +624,18 @@ export function buildChatSharedBestXI(
 }
 
 /** 只允许分享本队球员；客户端提交筛选条件，不能提交统计数值。 */
-export function buildChatSharedPerformance(game: GameState, playerId: string, period: PerformancePeriod, competition: PerformanceCompetition): ChatSharedPerformance | null {
+export function buildChatSharedPerformance(
+  game: GameState,
+  playerId: string,
+  period: PerformancePeriod,
+  competition: PerformanceCompetition,
+  totalsOverride?: PerformanceTotals,
+): ChatSharedPerformance | null {
   const player = game.roster.find(item => item.id === playerId)
   if (!player) return null
   return {
     kind: 'performance', playerId: player.id, playerName: player.name, isGk: (player.positions.GK ?? 0) > 0,
-    period, competition, seasonIndex: game.season.index, totals: aggregatePerformance(game, player.id, period, competition),
+    period, competition, seasonIndex: game.season.index, totals: totalsOverride ?? aggregatePerformance(game, player.id, period, competition),
   }
 }
 

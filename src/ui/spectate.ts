@@ -334,7 +334,7 @@ export function spectateCoachLabel(team: SpectateTeam): string {
 }
 
 function scoreboard(broadcast: SpectateBroadcast, state: typeof spectateStore.state, playback: SpectatePlaybackSnapshot | null): string {
-  return `<div class="scoreboard spectate-scoreboard">
+  return `<div class="scoreboard pitch-scoreboard spectate-scoreboard">
     <div class="score-team home${spectateSuperAi(broadcast.home) ? ' is-super-ai' : ''}"><span class="spectate-crest" style="background:${esc(broadcast.home.color)}"></span><div class="score-team-text">${spectateTeamName(broadcast.home)}<small>${spectateCoachLabel(broadcast.home)}</small></div></div>
     <div class="score-main" data-spectate-score-main>${spectateScoreMainInner(broadcast, state, playback)}
     </div>
@@ -458,7 +458,6 @@ export function renderSpectate(): string {
     </form>`
   return `<div class="match-shell spectate-shell" data-spectate-shell="${esc(`${broadcast.matchId}|${broadcast.status}|${displayedFinished ? 1 : 0}`)}" style="--home:${esc(broadcast.home.color)};--away:${esc(broadcast.away.color)}">
     ${head}
-    ${scoreboard(broadcast, state, playback)}
     <div class="spectate-live-meta">
       <span class="tag ${displayedFinished ? '' : 'good'}">${displayedFinished ? '已终场' : '直播中'}</span>
       <span class="muted small">开球 ${esc(kickoffTimeLabel(broadcast.kickoffAt))} · 比分/解说跟随 2D 播放进度</span>
@@ -467,7 +466,10 @@ export function renderSpectate(): string {
     </div>
     <div class="match-grid spectate-grid">
       <div class="match-main">
-        <div class="pitch-wrap spectate-pitch-wrap"><canvas id="pitch" width="1200" height="768"></canvas><div class="spectate-danmaku-layer" data-spectate-danmaku-layer data-morph-skip aria-hidden="true"></div></div>
+        <div class="pitch-stage">
+          ${scoreboard(broadcast, state, playback)}
+          <div class="pitch-wrap spectate-pitch-wrap"><canvas id="pitch" width="1200" height="768"></canvas><div class="spectate-danmaku-layer" data-spectate-danmaku-layer data-morph-skip aria-hidden="true"></div></div>
+        </div>
         ${composer}
         ${danmakuHistory()}
       </div>

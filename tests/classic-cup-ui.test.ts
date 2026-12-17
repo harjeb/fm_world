@@ -102,4 +102,34 @@ describe('02 经典国家队杯 · 界面渲染', () => {
     expect(html).toContain('意大利 · 4-4-2')
     expect(html).toContain('改选此队')
   })
+
+  it('未报名玩家在报名截止后也能看到赛程、积分榜与对阵图，且赛程中玩家国家队带绿头像并提示世界球队名', () => {
+    const cup = uiGame.classicCup!
+    // 只有其他教练报名，本地教练未报名
+    expect(applyClassicCupAction(cup, 'remote-coach-1', { action: 'enroll', templateId: 'bra' }, now).ok).toBe(true)
+    closeClassicCupEnrollment(cup, cup.enrollmentCloses)
+    uiGame.clubName = '本地俱乐部'
+    const html = renderClassicCup()
+    expect(html).toContain('未报名 · 观赛赛程')
+    expect(html).toContain('本轮与历史对阵')
+    expect(html).toContain('小组赛第 1 轮')
+    expect(html).toContain('小组赛第 2 轮')
+    expect(html).toContain('小组赛第 3 轮')
+    expect(html).toContain('A–H 组积分榜')
+    expect(html).toContain('淘汰赛对阵图')
+    expect(html).toContain('class="human-mark classic-human-mark"')
+    expect(html).toContain('data-tip-title="巴西 · 真实玩家"')
+    expect(html).not.toContain('下轮对手 · 公开情报')
+
+    // 报名本人后，绿头像提示中展示玩家自己的世界球队名
+    const cup2 = createClassicCup({ index: 5, startedAt, clockShift: 0 }, uiGame.seed)
+    uiGame.classicCup = cup2
+    uiGame.clubName = '星辰联队'
+    expect(applyClassicCupAction(cup2, LOCAL_CLASSIC_COACH, { action: 'enroll', templateId: 'esp' }, now).ok).toBe(true)
+    closeClassicCupEnrollment(cup2, cup2.enrollmentCloses)
+    const ownHtml = renderClassicCup()
+    expect(ownHtml).toContain('data-tip-title="西班牙 · 真实玩家"')
+    expect(ownHtml).toContain('data-tip="世界球队：星辰联队"')
+    expect(ownHtml).toContain('data-tip-tone="good"')
+  })
 })

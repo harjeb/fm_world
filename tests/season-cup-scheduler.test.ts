@@ -134,4 +134,76 @@ describe('赛季杯赛任务调度', () => {
     scheduler.refresh(dates.at(-1)! + 600_000)
     expect(JSON.stringify({ cups: world.seasonCups, book: shared.matchBook, aiClubs })).toBe(before)
   }, 120_000)
+
+  it('S5+ 正式杯赛锁阵遵守 FFP 25 人注册名单：自动剔除未注册成年首发并清理 ffpMeta', async () => {
+    const start = Date.UTC(2026, 10, 9, 12)
+    const world = createOwnerlessWorld(23, start).world
+    world.seasonIndex = 5
+    const teams = buildOwnerlessTeams(world, 23)
+    for (const division of world.divisions) for (const fixture of division.fixtures) if (fixture.round <= 6) {
+      fixture.played = true; fixture.score = { home: 1, away: 0 }
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-season-cup-ffp-'))
+    dirs.push(dir)
+    const queue = new MatchQueue(dir, { intervalMs: 0, compute: async job => result(job) })
+    queues.push(queue)
+    const shared = { seed: 23, world, teams, matchBook: emptyMatchBook() }
+    const scheduler = new MatchScheduler(queue, shared, id => ({ team: structuredClone(teams[id]), injuries: {}, suspended: [], medical: 1, ai: true }), () => {}, true)
+    scheduler.refresh(kickoffAtForRound(start, 6) + 600_000)
+    const cups = world.seasonCups!.cups
+    const date = Math.min(...cups.map(cup => cup.dates[0]))
+    const first = cups.flatMap(cup => cup.rounds[0].kickoffAt === date ? cup.rounds[0].fixtures : [])
+    const targetFixture = first[0]
+    const clubId = targetFixture.homeId
+    const team = teams[clubId]
+    // 扩充到 26 名成年球员，并故意把原首发第 2 人排除出 FFP 注册名单
+    while (team.players.length < 26) {
+      const clone = structuredClone(team.players[team.players.length - 1])
+      clone.id = `${clubId}-extra-${team.players.length}`
+      clone.age = 24
+      delete clone.youthOrigin
+      team.players.push(clone)
+    }
+    for (const p of team.players) {
+      p.age = 24
+      delete p.youthOrigin
+    }
+    const unregisteredId = team.lineup.starters[1].playerId
+    const registeredIds = team.players.map(p => p.id).filter(id => id !== unregisteredId).slice(0, 25)
+    expect(registeredIds).not.toContain(unregisteredId)
+
+    queue.entries.clear()
+    for (const division of world.divisions) for (const fixture of division.fixtures) if (fixture.kickoffAt! < date) {
+      fixture.played = true; fixture.score = { home: 1, away: 0 }
+    }
+    const clubTier = world.clubs.find(c => c.id === clubId)!.tier
+    const ffpScheduler = new MatchScheduler(
+      queue,
+      shared,
+      id => {
+        const cloned = structuredClone(teams[id])
+        if (id === clubId) {
+          return {
+            team: cloned,
+            injuries: {},
+            suspended: [],
+            medical: 1,
+            coachId: 'coach-1',
+            ffpMeta: { tier: clubTier, accountId: 'coach-1', ffp: { seasonIndex: 5, registeredIds, history: [] } as any },
+          }
+        }
+        return { team: cloned, injuries: {}, suspended: [], medical: 1, ai: true }
+      },
+      () => {},
+      true,
+    )
+    ffpScheduler.refresh(date - 30 * 60_000)
+    const count = [...queue.entries.values()].filter(entry => entry.status === 'queued').length
+    for (let i = 0; i < count; i++) await queue.pump(date - 30 * 60_000)
+    const jobId = seasonCupJobId(world.seasonIndex, targetFixture.cupId, targetFixture.id)
+    const lockedHome = queue.read(jobId).input.home
+    const usedIds = [...lockedHome.team.lineup.starters.map(s => s.playerId), ...lockedHome.team.lineup.bench]
+    expect(usedIds).not.toContain(unregisteredId)
+    expect(lockedHome.ffpMeta).toBeUndefined()
+  })
 })

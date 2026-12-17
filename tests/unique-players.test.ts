@@ -74,7 +74,7 @@ describe('同一个人只出现一次', () => {
     const game = createWorldGame(9, previewD2Clubs(9)[5].id)
     expect(game.roster.filter((player) => player.era !== 'random')).toHaveLength(0)
     expect(game.world!.clubs.reduce((sum, club) => sum + club.starPlayerIds.length, 0)).toBe(100)
-    expect(game.freeStars).toHaveLength(450)
+    expect(game.freeStars).toHaveLength(750)
     expect(game.reserveStars).toHaveLength(150)
   })
 
@@ -95,7 +95,7 @@ describe('同一个人只出现一次', () => {
     const team = { ...game.aiTeams[0], id: donor.id, starPlayerIds: [...donor.starPlayerIds], players: [...game.aiTeams[0].players] }
     const star = game.freeStars[0]
     star.id = donor.starPlayerIds[0]
-    star.age = 24
+    star.age = 34
     team.players[2] = star
     game.aiTeams[0] = team
     game.freeStars = game.freeStars.slice(1)

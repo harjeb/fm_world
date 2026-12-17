@@ -3,6 +3,7 @@ import { ATTR_META } from './attributes.ts'
 import { TRAITS, type BaseTraitId } from './skills.ts'
 import { STAR_TRAITS } from './star-traits.generated.ts'
 import { FM27_STAR_TRAITS } from './star-traits-fm27.generated.ts'
+import { FM_LEGEND_STAR_TRAITS } from './star-traits-fm-legends.generated.ts'
 import { starKeeperProfile, starKeeperTrait } from './star-keepers.ts'
 import { TSUBASA_TRAITS, type TsubasaTraitId } from './tsubasa-specials.ts'
 
@@ -131,7 +132,7 @@ export function starTraitId(seedId: string): TraitId {
 
 export function starTraitOf(id: TraitId): StarTrait | undefined {
   // New keeper identities use new trait IDs; old snapshots keep their original mechanics.
-  return starKeeperTrait(id) ?? STAR_TRAITS[id] ?? FM27_STAR_TRAITS[id] ?? TSUBASA_TRAITS[id as TsubasaTraitId]
+  return starKeeperTrait(id) ?? STAR_TRAITS[id] ?? FM27_STAR_TRAITS[id] ?? FM_LEGEND_STAR_TRAITS[id] ?? TSUBASA_TRAITS[id as TsubasaTraitId]
 }
 
 export function traitNameOf(id: TraitId): string {

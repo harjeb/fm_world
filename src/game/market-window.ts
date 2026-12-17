@@ -26,9 +26,13 @@ export function marketDayOfMonth(game: MarketClockAnchor, now = Date.now()): num
 
 export function isOnMarketToday(
   game: MarketClockAnchor,
-  player: Pick<Player, 'id' | 'starKey' | 'releasedToMarket'>,
+  player: Pick<Player, 'id' | 'starKey' | 'releasedToMarket' | 'marketAvailableDay'>,
   now = Date.now(),
 ): boolean {
+  if (player.marketAvailableDay !== undefined) {
+    const shift = game.season?.clockShift ?? game.world?.clockShift ?? 0
+    if (freeMarketDayIndex(now + shift) < player.marketAvailableDay) return false
+  }
   if (player.releasedToMarket) return true
   const days = starMarketDays(player)
   if (!days) return true

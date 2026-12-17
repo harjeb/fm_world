@@ -5,7 +5,8 @@ import { DETAILED_POSITIONS, DETAILED_TO_POSITION } from '../src/game/detailed-p
 import { emptyAutoSubs, sanitizeAutoSubPlan, validateAutoSubPlan, validateLiveAutoSubPlan } from '../src/game/match/management.ts'
 import { teamInputFromLineup } from '../src/game/match/setup.ts'
 import { MatchEngine } from '../src/game/match/engine.ts'
-import { hasPreMatchRotation, rotatePreMatch } from '../src/game/pre-match-rotation.ts'
+import { hasPreMatchRotation, repairSuspendedLineup, rotatePreMatch, rotationRosterPoolForPlan } from '../src/game/pre-match-rotation.ts'
+import { autoAssignLineup } from '../src/game/squad.ts'
 import type { AutoSubPlan, Player, Position } from '../src/game/types.ts'
 
 function fixture() {
@@ -255,5 +256,138 @@ describe('赛前体能轮换', () => {
       ],
     })
     expect(sanitized.preMatchSlotRules).toBeUndefined()
+  })
+
+  it('指定未入选 18 人白名单（preMatchPool=selected）：仅勾选人选可顶替疲劳首发并补位低体能替补席，未勾选人选绝不上场', () => {
+    const f = fixture()
+    const [outA, outB] = f.field
+    const posA = f.position(outA.slotId)
+    const posB = f.position(outB.slotId)
+    const starterSet = new Set(f.lineup.starters.map(s => s.playerId))
+    const benchSet = new Set(f.lineup.bench)
+    const reserves = f.roster.filter(p => !starterSet.has(p.id) && !benchSet.has(p.id))
+    expect(reserves.length).toBeGreaterThanOrEqual(3)
+    const [allowed1, allowed2, excluded] = reserves
+
+    // 首发 outA 体能低，替补席 0 号位外场替补低体能；未入选 3 人中 excluded 熟练度最高但未勾选，allowed1/allowed2 已勾选
+    f.byId(outA.playerId).condition = 50
+    f.makeBench(0, posB, 45, 90)
+
+    for (const p of [allowed1, allowed2, excluded]) {
+      p.positions = { GK: 0, CB: 0, W: 0, CM: 0, ST: 0, [posA]: 88, [posB]: 88 }
+      p.detailedPositions = Object.fromEntries(DETAILED_POSITIONS.map(d => [d, p.positions[DETAILED_TO_POSITION[d]]]))
+      p.condition = 96
+    }
+    excluded.positions[posA] = 99
+    excluded.positions[posB] = 99
+    for (const d of DETAILED_POSITIONS) excluded.detailedPositions![d] = excluded.positions[DETAILED_TO_POSITION[d]]
+    allowed1.positions[posA] = 94
+    for (const d of DETAILED_POSITIONS) allowed1.detailedPositions![d] = allowed1.positions[DETAILED_TO_POSITION[d]]
+
+    const planSelected: AutoSubPlan = {
+      ...emptyAutoSubs(),
+      preMatchStaminaBelow: 65,
+      preMatchPool: 'selected',
+      preMatchReserveIds: [allowed1.id, allowed2.id],
+    }
+    expect(validateAutoSubPlan(f.roster, f.lineup, planSelected)).toEqual([])
+    const res = rotatePreMatch(f.roster, f.lineup, planSelected)
+    // 1) 首发由已勾选的 allowed1 顶替，绝不选熟练度 99 但未勾选的 excluded
+    expect(res.changes).toEqual([{ outId: outA.playerId, inId: allowed1.id, slotId: outA.slotId }])
+    // 2) 替补席上的低体能成员由剩下的已勾选 allowed2 自动补位，供赛中自动换人使用；excluded 仍不进 18 人
+    expect(res.benchChanges.some(c => c.inId === allowed2.id)).toBe(true)
+    expect(res.lineup.bench).toContain(allowed2.id)
+    expect(res.lineup.starters.some(s => s.playerId === excluded.id)).toBe(false)
+    expect(res.lineup.bench).not.toContain(excluded.id)
+    expect(new Set([...res.lineup.starters.map(s => s.playerId), ...res.lineup.bench]).size).toBe(res.lineup.starters.length + res.lineup.bench.length)
+
+    // 3) FFP 未注册球员即使在 preMatchReserveIds 中也不会被拉入
+    const eligibleWithoutAllowed1 = new Set(f.roster.filter(p => p.id !== allowed1.id).map(p => p.id))
+    const resFfp = rotatePreMatch(f.roster, f.lineup, planSelected, new Set(), { eligibleIds: eligibleWithoutAllowed1 })
+    expect(resFfp.changes).toEqual([{ outId: outA.playerId, inId: allowed2.id, slotId: outA.slotId }])
+    expect(resFfp.lineup.bench).not.toContain(allowed1.id)
+
+    // 4) 校验与离队清理
+    expect(validateAutoSubPlan(f.roster, f.lineup, { ...planSelected, preMatchReserveIds: ['ghost-id'] })).not.toEqual([])
+    expect(validateAutoSubPlan(f.roster, f.lineup, { ...planSelected, preMatchReserveIds: [allowed1.id, allowed1.id] })).not.toEqual([])
+    const sanitizedEmpty = sanitizeAutoSubPlan(
+      f.roster.filter(p => p.id !== allowed1.id && p.id !== allowed2.id),
+      f.lineup,
+      planSelected,
+    )
+    expect(sanitizedEmpty.preMatchReserveIds).toBeUndefined()
+    expect(sanitizedEmpty.preMatchPool).toBeUndefined()
+  })
+
+  it('严防未勾选未入选球员越权上场：拦截残留单槽位 candidateIds、停赛补位与自动填充轮换池', () => {
+    const f = fixture()
+    const [outA] = f.field
+    const posA = f.position(outA.slotId)
+    const starterSet = new Set(f.lineup.starters.map(s => s.playerId))
+    const benchSet = new Set(f.lineup.bench)
+    const reserves = f.roster.filter(p => !starterSet.has(p.id) && !benchSet.has(p.id))
+    expect(reserves.length).toBeGreaterThanOrEqual(2)
+    const [allowedRes, excludedYouth] = reserves
+
+    // 把 excludedYouth 设成满体能 100、位置熟练 100（模拟未勾选的满体低 CA 青训）；allowedRes 设为已勾选的 90% 体力球员
+    excludedYouth.condition = 100
+    excludedYouth.positions = { GK: 0, CB: 0, W: 0, CM: 0, ST: 0, [posA]: 100 }
+    excludedYouth.detailedPositions = Object.fromEntries(DETAILED_POSITIONS.map(d => [d, excludedYouth.positions[DETAILED_TO_POSITION[d]]]))
+    allowedRes.condition = 90
+    allowedRes.positions = { GK: 0, CB: 0, W: 0, CM: 0, ST: 0, [posA]: 90 }
+    allowedRes.detailedPositions = Object.fromEntries(DETAILED_POSITIONS.map(d => [d, allowedRes.positions[DETAILED_TO_POSITION[d]]]))
+    f.byId(outA.playerId).condition = 45
+
+    // 1) 单槽位残留了未勾选未入选球员 candidateIds：rotatePreMatch 必须拦截，只能从替补或已勾选白名单挑人
+    const planStaleCand: AutoSubPlan = {
+      ...emptyAutoSubs(),
+      preMatchStaminaBelow: 65,
+      preMatchPool: 'selected',
+      preMatchReserveIds: [allowedRes.id],
+      preMatchSlotRules: [{ slotId: outA.slotId, candidateIds: [excludedYouth.id, allowedRes.id], allowFallback: false }],
+    }
+    const resCand = rotatePreMatch(f.roster, f.lineup, planStaleCand)
+    expect(resCand.changes).toEqual([{ outId: outA.playerId, inId: allowedRes.id, slotId: outA.slotId }])
+    expect(resCand.lineup.starters.some(s => s.playerId === excludedYouth.id)).toBe(false)
+
+    // 切回仅替补席模式时，即使 candidateIds 残留未入选球员也绝不拉入
+    const planBenchOnly: AutoSubPlan = {
+      ...emptyAutoSubs(),
+      preMatchStaminaBelow: 65,
+      preMatchSlotRules: [{ slotId: outA.slotId, candidateIds: [excludedYouth.id], allowFallback: false }],
+    }
+    expect(rotatePreMatch(f.roster, f.lineup, planBenchOnly).changes).toEqual([])
+
+    // 2) 停赛补位 repairSuspendedLineup：替补席外场球员熟练度 65 (< 80) 时，仍优先选替补席或已勾选白名单 allowedRes，绝不抓未勾选的 excludedYouth
+    const susp = new Set([outA.playerId])
+    const benchOutfield = f.makeBench(0, posA, 85, 65)
+    const repairedSelected = repairSuspendedLineup(f.roster, f.lineup, susp, susp, { plan: planStaleCand })
+    expect(repairedSelected.starters.find(s => s.slotId === outA.slotId)?.playerId).toBe(allowedRes.id)
+    expect(repairedSelected.starters.some(s => s.playerId === excludedYouth.id)).toBe(false)
+
+    const repairedBench = repairSuspendedLineup(f.roster, f.lineup, susp, susp, { plan: emptyAutoSubs() })
+    expect(repairedBench.starters.find(s => s.slotId === outA.slotId)?.playerId).toBe(benchOutfield.id)
+    expect(repairedBench.starters.some(s => s.playerId === excludedYouth.id)).toBe(false)
+
+    // 3) 战术页自动填充（部分轮换 / 全部轮换）：rotationRosterPoolForPlan 必须屏蔽未勾选的满体 excludedYouth
+    for (const s of f.lineup.starters) f.byId(s.playerId).condition = 60
+    for (const bid of f.lineup.bench) f.byId(bid).condition = 85
+    const ctx = { condition: (p: typeof excludedYouth) => p.condition ?? 100, minutes: () => 0 }
+    for (const mode of ['half', 'full'] as const) {
+      const { pool, scope, fellBack } = rotationRosterPoolForPlan(f.roster, f.lineup, planStaleCand)
+      expect(scope).toBe('selected')
+      expect(fellBack).toBe(false)
+      expect(pool.some(p => p.id === excludedYouth.id)).toBe(false)
+      expect(pool.some(p => p.id === allowedRes.id)).toBe(true)
+      const assigned = autoAssignLineup(pool, f.lineup.formationId, f.lineup.tactics, f.lineup, mode, ctx)
+      expect(assigned.starters.some(s => s.playerId === excludedYouth.id)).toBe(false)
+      expect(assigned.bench).not.toContain(excludedYouth.id)
+    }
+
+    // 默认仅替补席（未勾选任何未入选）时，自动填充轮换也严格留在当前 18 人内，不拉入任何未入选
+    const benchPool = rotationRosterPoolForPlan(f.roster, f.lineup, emptyAutoSubs())
+    expect(benchPool.scope).toBe('bench')
+    expect(benchPool.fellBack).toBe(false)
+    expect(benchPool.pool.every(p => starterSet.has(p.id) || benchSet.has(p.id))).toBe(true)
   })
 })

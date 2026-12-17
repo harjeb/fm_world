@@ -220,6 +220,8 @@ export interface PesPlayer {
   /** simV2：最近一次传球给自己的人 pid 与时刻（抑制无意义乒乓球回传）。 */
   lastPasser?: number
   lastPassAt?: number
+  /** boxFinishing：当前控球在进攻禁区内的连续调整带球次数（瞬态，无规则或交出球权时清零）。 */
+  boxCarryCount?: number
 }
 
 export interface PesTeam {
@@ -440,6 +442,14 @@ export interface PesRules {
   rebalanceV2?: boolean
   /** Wait for assigned players to move into position. Absent in legacy snapshots. */
   setPieceSetupTime?: boolean
+  /**
+   * 禁区内终端终结优化（修复禁区内保守回传、过度盘带与重复惩罚）：
+   * 启用射门距离分区曲线、方向性防守威胁、多射线射门线路与无意义回传抑制。
+   * 旧比赛快照缺省时保持原行为。
+   */
+  boxFinishing?: boolean
+  /** 允许有空间的禁区持球者继续接近球门，并按个人射门偏好选择短距离做球。 */
+  boxFinishingV2?: boolean
 }
 
 export const NATIVE_RULES: PesRules = { fatigue: 'native', fatiguePerMeter: 2.0e-4, cross: false, offside: true, penalties: false }
@@ -468,6 +478,8 @@ export const GAME_RULES: PesRules = {
   normalShotGoalBase: 0.22,
   rebalanceV2: true,
   setPieceSetupTime: true,
+  boxFinishing: true,
+  boxFinishingV2: true,
 }
 
 /** 刚开出的定位球 / 重开球：发球人按对应规则强制出球（不能违例直接带球）。 */

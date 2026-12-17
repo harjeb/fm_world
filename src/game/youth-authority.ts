@@ -1,5 +1,5 @@
 import type { GameState, Player } from './types.ts'
-import { isYouthTrainee, youthTransferBlocked } from './youth.ts'
+import { isYouthTrainee, syncYouthCeilings, youthTransferBlocked } from './youth.ts'
 import { MIN_SQUAD, validateLineup } from './squad.ts'
 
 /** Ordinary browser saves cannot mint, promote, retrain or rewrite an academy player. */
@@ -44,6 +44,7 @@ export function preserveYouthState(previous: GameState, incoming: GameState, now
     player.basePositions = { ...original.basePositions }
     player.baseDetailedPositions = { ...original.baseDetailedPositions }
     player.basePersonality = { ...original.basePersonality }
+    syncYouthCeilings(player, (player.basePositions?.GK ?? player.positions.GK) > 0)
     if (!player.equippedCardId && player.version === 0) {
       player.attrs = { ...original.baseAttrs }
       player.positions = { ...original.basePositions }

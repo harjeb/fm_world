@@ -53,7 +53,7 @@ it('联机活动走独立报名和锁阵队列，赛后只写参赛者战报，�
       return (await response.json() as { cup: ClassicCupView }).cup
     }
     const load = async (token: string) => (await (await request(token, '/api/game')).json() as { game: GameState }).game
-    const alice = await register('classic_probe_1', 'd2n_01'), bob = await register('classic_probe_2', 'd2n_02')
+    const alice = await register('classic_probe_1', 'd2n_01'), bob = await register('classic_probe_2', 'd2n_02'), charlie = await register('classic_probe_3', 'd2n_03')
     await event(alice, { action: 'enroll', templateId: 'bra', roster: [{ id: 'tampered' }], condition: 999 })
     await event(bob, { action: 'enroll', templateId: 'bra' })
     const before = await event(alice)
@@ -75,7 +75,25 @@ it('联机活动走独立报名和锁阵队列，赛后只写参赛者战报，�
     const locked = await event(alice)
     expect(locked.canEdit).toBe(false)
     expect(locked.table!.seats).toHaveLength(32)
+    expect(locked.table!.fixtures).toHaveLength(48)
     expect(locked.table!.fixtures.every(f => !f.score)).toBe(true)
+    const aliceClubName = main.clubName
+    const bobClubName = (await load(bob)).clubName
+    const humanTeams = locked.teams.filter(team => !team.ai)
+    expect(humanTeams).toHaveLength(2)
+    expect(humanTeams.map(team => team.clubName).sort()).toEqual([aliceClubName, bobClubName].sort())
+    expect(locked.teams.filter(team => team.ai).every(team => team.clubName === undefined)).toBe(true)
+
+    // 未报名玩家 charlie 在报名截止后也能看到公开赛程、积分榜与玩家世界球队名
+    const spectator = await event(charlie)
+    expect(spectator.own).toBeUndefined()
+    expect(spectator.opponent).toBeUndefined()
+    expect(spectator.canEnroll).toBe(false)
+    expect(spectator.canEdit).toBe(false)
+    expect(spectator.table!.seats).toHaveLength(32)
+    expect(spectator.table!.fixtures).toHaveLength(48)
+    expect(spectator.standings).toHaveLength(8)
+    expect(spectator.teams.filter(team => !team.ai).map(team => team.clubName).sort()).toEqual([aliceClubName, bobClubName].sort())
     expect((await load(alice)).activeMatch).toBeUndefined()
     clock = eventAt
     const live = (await load(alice)).activeMatch

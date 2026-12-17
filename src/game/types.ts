@@ -498,6 +498,8 @@ export type Player = {
   unhappy?: { until: number; reason: string }
   /** 自由市场当天补进来的随机球员（第几个游戏日）；第二天没人买就销毁，签下后清掉。 */
   marketDay?: number
+  /** 自由市场最早允许挂牌与球探发现的刷新日编号（freeMarketDayIndex）；未到该刷新日前对玩家和 AI 均不可见，签下后清掉。 */
+  marketAvailableDay?: number
   /** 解约球员持续公开可签，不使用随机球星挂牌日。 */
   releasedToMarket?: true
   /** 本段效力期的动态身价战绩起点（毫秒，排除离队重签前旧比赛）；不设则计入全部可用正式赛。 */
@@ -1002,7 +1004,16 @@ export type Tactics = {
 export type MatchMentality = 'attack' | 'balanced' | 'defend'
 export type AutoSubScoreState = 'any' | 'leading' | 'drawing' | 'trailing' | 'not_leading'
 export type AutoSubPreferBy = 'proficiency' | 'stamina' | 'ca'
-export type PreMatchRotationPool = 'bench' | 'squad'
+export type AutoSubDelegationMode = 'half' | 'main' | 'stamina'
+export type AutoSubDelegation = {
+  /** 是否开启换人托管（开启后接管赛前与赛中自动换人，并屏蔽手动换人设置界面）。 */
+  enabled: boolean
+  /** 托管策略：'half' 部分轮换 | 'main' 主力优先 | 'stamina' 体力优先。 */
+  mode: AutoSubDelegationMode
+  /** 剩余托管正式赛场次：null 表示一直托管，正整数表示下 N 场，每完赛 1 场自动减 1，归 0 后自动关闭。 */
+  remainingMatches: number | null
+}
+export type PreMatchRotationPool = 'bench' | 'selected' | 'squad'
 export type PreMatchSlotRotationRule = {
   /** 对应阵型中的首发槽位 ID（如 gk / lb / lcb / rcb / rb / cm1 / st 等）。 */
   slotId: string
@@ -1032,8 +1043,10 @@ export type AutoSubPlan = {
   preMatchStaminaBelow?: number | null
   /** 赛前轮换是否自动顶替带伤首发（缺省 false 兼容旧档）。 */
   preMatchReplaceInjured?: boolean
-  /** 赛前轮换自动兜底挑人池：'bench' 仅替补席（默认）；'squad' 允许从全队合资格注册大名单挑人。 */
+  /** 赛前轮换自动兜底挑人池：'bench' 仅替补席（默认）；'selected' 替补席 + 指定未入选白名单；'squad' 全队合资格注册大名单。 */
   preMatchPool?: PreMatchRotationPool
+  /** preMatchPool 为 'selected' 时，允许参与低体能/伤停轮换（顶替首发或补入替补席）的未入选大名单球员 ID 列表。 */
+  preMatchReserveIds?: string[]
   /** 赛前轮换兜底挑人排序策略（缺省 'proficiency'）。 */
   preMatchPreferBy?: AutoSubPreferBy
   /** 按首发槽位独立配置的赛前轮换规则（体能阈值/锁定、抢人优先级、1→N 替补候选顺位）。 */
@@ -1044,8 +1057,12 @@ export type AutoSubPlan = {
   staminaMinMinute?: number
   /** 自动挑选替补时的排序偏好（缺省 'proficiency'）。 */
   preferBy?: AutoSubPreferBy
+  /** 体力自动换人是否严格要求替补目标位置熟练度 ≥ 70（缺省 true；关闭后无人达标时允许跨位置客串，受伤强制换人不受此限制）。 */
+  strictProficiency?: boolean
   /** 按体力 + 指定位置/槽位/球员/比分触发的智能换人规则（最多 5 条）。 */
   conditionRules?: AutoSubConditionRule[]
+  /** 顶部换人托管：开启后按所选策略接管赛前与赛中自动换人，并屏蔽手动换人设置界面。 */
+  delegation?: AutoSubDelegation
   onInjury: boolean
 }
 
@@ -2476,6 +2493,18 @@ export type AIClubState = {
   transferLedger?: TransferLedger
   /** S5 AI 被触发解约金/卖出核心后的定向补强窗口。 */
   replacementNeeds?: Array<{ position: string; season: number; untilRound: number }>
+  /** 被真人买走球员后发放的应急补位额度（不受每日 3 人普通限额卡死，仅用于补位与恢复目标编制）。 */
+  saleReplacementCredits?: {
+    season: number
+    credits: number
+  }
+  /** 近期被真人买走主力的计数（用于主力流失阶梯加价与单日主力限售防挖空）。 */
+  starterSales?: {
+    season: number
+    seasonCount: number
+    day: number
+    dayCount: number
+  }
   /** S5 AI FFP 超帽/拮据主动挂牌清洗球员 ID。 */
   fireSalePlayerIds?: string[]
   /** S5 AI 花钱加练与冲冠 CA 专项突破投资账本（按赛季重置，用于限制单季上限）。 */

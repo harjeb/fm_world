@@ -85,5 +85,21 @@ it('确认后原子终止服务器全队未完成培养，防止过期确认误�
   expect((await post('/api/training/start', { playerId: a, bookKeys: [], points: 0, baseRevision: saved.revision })).status).toBe(200)
   // 迟到的旧取消请求不能把刚开的一轮删除。
   expect((await post(endpoint, { sessions: fresh, baseRevision: state.revision })).status).toBe(409)
-  expect((await get()).game.training[a].completed).toBe(false)
+  const latest = await get()
+  expect(latest.game.training[a].completed).toBe(false)
+
+  // 批量培养准备页按 sinceRevision + lazyCup=1&slim=1 核对：版本一致时仅返回轻量 unchanged，变动时返回瘦身快照。
+  const unchangedRes = await fetch(`${base}/api/game?lazyCup=1&slim=1&sinceRevision=${latest.revision}`, { headers })
+  expect(unchangedRes.status).toBe(200)
+  const unchangedBody = await unchangedRes.json() as { unchanged?: boolean; game?: GameState; revision: number }
+  expect(unchangedBody.unchanged).toBe(true)
+  expect(unchangedBody.revision).toBe(latest.revision)
+  expect(unchangedBody.game).toBeUndefined()
+
+  const staleRes = await fetch(`${base}/api/game?lazyCup=1&slim=1&sinceRevision=${saved.revision}`, { headers })
+  expect(staleRes.status).toBe(200)
+  const staleBody = await staleRes.json() as { unchanged?: boolean; game?: GameState; revision: number }
+  expect(staleBody.unchanged).toBeUndefined()
+  expect(staleBody.revision).toBe(latest.revision)
+  expect(staleBody.game?.training[a]?.completed).toBe(false)
 }, 120_000)

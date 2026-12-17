@@ -43,8 +43,9 @@ import { formOf, recentAnalysis, squadForm, type PlayerForm } from '../../game/f
 import { injuryUntil } from '../../game/injury.ts'
 import { lineupAgeAnalysis } from '../../game/age-profile.ts'
 import { lineupMatchup } from '../../game/lineup-matchup.ts'
-import { emptyAutoSubs, validateAutoSubPlan } from '../../game/match/management.ts'
+import { emptyAutoSubs, sanitizeAutoSubPlan, validateAutoSubPlan } from '../../game/match/management.ts'
 import { LINEUP_LOCK_MS, PLAYER_TEAM_ID, lineupLockState, matchdayCountdown, playerFixture, teamName } from '../../game/season.ts'
+import { FFP_START_SEASON, ffpClubContext, resolveRegisteredIds } from '../../game/ffp.ts'
 import { isOnlineMode } from '../../online.ts'
 import { loanBadge, youthBadge } from '../components.ts'
 import {
@@ -85,7 +86,8 @@ import { worldDivisionLabel } from '../../game/world.ts'
 import { FIT_STOPS, RATING_STOPS, boardMarkings, boardSpot, boardSpotFromPercent, boardZoneHeatmapSvg, caHeat, cardSelect, clampSpot, clubLook, detailedPositionBadge, distinctKit, fitHeat, formBars, heatLegend, icon, injuryLabel, displayDetailedPosition, meter, pageHead, panel, pick, pitchCodeBadge, playerPositionBadge, playerPositionLabel, posBadge, primaryPosition, proficiencyHeatTier, tag } from '../components.ts'
 import { esc, lineupStyleLabel, pct, pitchPositionClass, playerCA, positionLabel, shortName } from '../format.ts'
 import { morph } from '../morph.ts'
-import { renderAutoSubEditor } from '../auto-sub-editor.ts'
+import { renderAutoSubDelegationBar, renderAutoSubEditor } from '../auto-sub-editor.ts'
+import { isAutoSubDelegated } from '../../game/match/management.ts'
 import { bindFmTacticalPlanHandlers, renderFmTacticalPlanPanel } from '../tactical-plan-editor.ts'
 import { bindSetPiecePageHandlers, renderSetPiecePage, renderSetPieceSummary } from '../set-piece-page.ts'
 import { ensureSetPieceRoutines } from '../../game/set-piece-routines.ts'
@@ -617,6 +619,13 @@ function autoSubPanel(draft: Lineup, onlineLock = false): string {
   })
   const starterIds = new Set(draft.starters.map((s) => s.playerId))
   const benchIds = new Set(draft.bench)
+  const now = isOnlineMode() ? serverNow() : Date.now()
+  const seasonIdx = game.world?.seasonIndex ?? game.season.index
+  const ffpEligibleIds = seasonIdx >= FFP_START_SEASON
+    && game.roster.length > 25
+    && (game.season.tier === 'champions' || game.season.tier === 'division1')
+    ? new Set(resolveRegisteredIds(game.roster, game.ffp?.registeredIds, draft, ffpClubContext(game)))
+    : null
   const squad = game.roster.map((player) => {
     const slotProf: Record<string, number> = {}
     for (const slot of formation?.slots ?? []) {
@@ -626,19 +635,22 @@ function autoSubPanel(draft: Lineup, onlineLock = false): string {
       playerId: player.id,
       name: player.name,
       position: primaryPosition(player),
+      detailedPos: displayDetailedPosition(player),
       staminaPct: Math.round(player.condition ?? 100),
       ca: Math.round(playerCA(player)),
       inBench: benchIds.has(player.id),
       inStarters: starterIds.has(player.id),
+      injured: injuryUntil(game, player, now) !== null,
+      unregistered: ffpEligibleIds !== null && !ffpEligibleIds.has(player.id),
       slotProf,
     }
   })
   const ruleCount = autoSubs.timed.length + (autoSubs.conditionRules?.length ?? 0) + (autoSubs.preMatchSlotRules?.length ?? 0)
   return panel('自动换人设置', `
     ${renderAutoSubEditor({ scope: 'lineup', plan: autoSubs, formationId: draft.formationId, starters, bench, squad, disabled: onlineLock })}
-    <p class="hint">赛前轮换独立于场内自动换人：联机在赛前 30 分钟锁定阵容，按预计开球体能判断，只有体能低于阈值才轮换（也可开启「伤病首发自动顶替」并按每个位置单独设置体能阈值、抢人优先级与 1→5 替补顺位，选人范围可扩至全队合资格注册名单）。只从健康、未停赛、位置熟练且体力达标的替补中挑选；不消耗场内换人次数，只影响本场，不覆盖保存的阵容。针对指定球员的赛中规则可能因轮换在本场失效。适用于联赛及正式杯赛；挑战赛满体能，不会触发。</p>
+    <p class="hint">赛前轮换独立于场内自动换人：联机在赛前 30 分钟锁定阵容，按预计开球体能判断，只有体能低于阈值才轮换（也可开启「伤病首发自动顶替」、勾选未入选 18 人大名单中允许参与低体能轮换的白名单球员，并按每个位置单独设置体能阈值、抢人优先级与 1→5 替补顺位）。勾选的未入选球员不仅能在首发疲劳/伤停时自动顶替上场，还能自动替换替补席中的低体能或伤停成员，保障连续夜场（如 02:00 / 06:00 / 10:00）在赛中自动换人时同样体力充沛。只从健康、未停赛、位置熟练且体力达标的替补中挑选；不消耗场内换人次数，只影响本场，不覆盖保存的阵容。针对指定球员的赛中规则可能因轮换在本场失效。适用于联赛及正式杯赛；挑战赛满体能，不会触发。</p>
     <p class="hint">修改后请点击顶部「保存阵容」生效；比赛进行中也可在「教练调整」里随时修改本场设置。手动与自动共用 ${MAX_SUBS} 次换人名额，按受伤、定时、条件规则、全局体力顺序处理。受伤与未指定替补的体力规则会先优先挑选该位置熟练度 ≥ 70 且未受伤的替补，无人达标时才退而从其余学过该位置的替补中按所选策略挑选；体力触发还要求替补体力不低于阈值，避免刚换上又立即被换下。红牌停赛 2 场，累计 3 张黄牌停赛 1 场。伤病跟着球员走，换卡不变；恢复前带伤比赛能力下降 30%，不影响精力和培养。</p>
-  `, { aside: `<span class="muted small">${ruleCount ? `已配 ${ruleCount} 条规则` : '支持按位置/体力智能换人'}</span>` })
+  `, { aside: `<span class="muted small">${isAutoSubDelegated(autoSubs) ? '已由顶部换人托管接管' : ruleCount ? `已配 ${ruleCount} 条规则` : '支持按位置/体力智能换人'}</span>` })
 }
 
 /* ---------- 战术预设 ---------- */
@@ -827,9 +839,16 @@ function applyPresetById(id: string): void {
     return
   }
   let result = setLineup(game, next, game.autoSubs ?? emptyAutoSubs())
+  let sanitizedSubs = false
   let clearedSubs = false
   if (!result.ok) {
-    // 自动换人规则可能指向不在新阵容里的球员：清空规则再试一次。
+    // 优先仅清理与新阵容/阵型冲突的单条换人规则，保留选人范围、未入选轮换白名单与体力阈值设置。
+    const cleaned = sanitizeAutoSubPlan(game.roster, next, game.autoSubs)
+    result = setLineup(game, next, cleaned)
+    sanitizedSubs = result.ok
+  }
+  if (!result.ok) {
+    // 兜底：若仍不合法才清空规则再试一次。
     result = setLineup(game, next, emptyAutoSubs())
     clearedSubs = result.ok
   }
@@ -840,7 +859,13 @@ function applyPresetById(id: string): void {
   ui.lineupDraft = structuredClone(game.lineup)
   ui.autoSubsDraft = structuredClone(game.autoSubs ?? emptyAutoSubs())
   ui.lineupSlot = null
-  announceLineup(clearedSubs ? `已应用战术“${preset.name}”，原自动换人规则与新阵容冲突，已清空。` : `已应用战术“${preset.name}”。`)
+  announceLineup(
+    clearedSubs
+      ? `已应用战术“${preset.name}”，原自动换人规则与新阵容冲突，已清空。`
+      : sanitizedSubs
+        ? `已应用战术“${preset.name}”，已自动清理与新阵型冲突的单条规则（已保留轮换白名单与体能设置）。`
+        : `已应用战术“${preset.name}”。`,
+  )
 }
 
 /** 仅套用预设里的阵型、自定义摆位、职责与十二项指令，不要求原首发全员仍在队。 */
@@ -1501,6 +1526,7 @@ export function renderLineup(): string {
       actions: `<button type="button" class="btn ghost" data-action="chat-share-lineup" title="把已保存的首发十一人晒到全服聊天">${icon('chat', 13)}晒首发</button><button type="button" class="btn ghost" data-action="chat-share-tactics" title="把已保存的战术方案分享到全服聊天（其他教练可一键导入）">${icon('tactics', 13)}晒战术</button><select id="lineup-auto-mode" class="auto-mode" aria-label="自动填充方式" ${onlineLock ? 'disabled' : ''}><option value="best" ${ui.lineupAutoMode === 'best' ? 'selected' : ''}>最强阵容（CA·熟练度）</option><option value="half" ${ui.lineupAutoMode === 'half' ? 'selected' : ''}>部分轮换（体能优先）</option><option value="full" ${ui.lineupAutoMode === 'full' ? 'selected' : ''}>全部轮换（体能优先）</option></select><button class="btn" data-action="lineup-auto" ${onlineLock ? 'disabled' : ''}>自动填充</button><button class="btn primary" data-action="lineup-save" ${onlineLock ? 'disabled' : ''}>${icon('check', 14)}保存阵容</button>`,
     })}
     ${subTabs}
+    ${renderAutoSubDelegationBar(ui.autoSubsDraft ?? game.autoSubs ?? emptyAutoSubs(), onlineLock)}
     ${lockBanner}
     <div class="tactics">
       <div class="tac-main">

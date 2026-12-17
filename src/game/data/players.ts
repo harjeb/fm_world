@@ -8,10 +8,12 @@ import { caCeilingOf, caOf } from '../ca.ts'
 import { attrLimit, attrMax, attrStorage, HIDDEN_ATTR_MAX, isMainAttr, mainAttrsFor } from '../scale.ts'
 import { CEILING_JITTER, ceilingRoom, normalizeCeilings, profileFromWeights } from './attr-profile.ts'
 import { fmProfileFor } from './fm-profiles.generated.ts'
+import { fmLegendProfileFor } from './fm-legend-profiles.generated.ts'
 import { curatedProfileFor } from './profiles-curated.ts'
 import { canLearnSkill, TRAITS } from './skills.ts'
 import { EXTRA_SEEDS } from './extra-stars.ts'
 import { FM27_STARS } from './fm27-stars.ts'
+import { FM_LEGEND_STARS } from './fm-legend-stars.ts'
 import { deriveAppearanceId } from '../appearance.ts'
 
 export type PlayerSeed = {
@@ -25,7 +27,7 @@ export type PlayerSeed = {
   style: StyleId
   foot: Foot
   height: number
-  source?: 'fm27'
+  source?: 'fm27' | 'fm_legends'
 }
 
 export type SeedTuple = [
@@ -424,22 +426,27 @@ function makeAttributes(seed: PlayerSeed, rng: () => number): { attrs: Attribute
   for (const key of ALL_ATTRIBUTES) {
     weights[key] = !isGk && (GK_ATTRIBUTES as readonly string[]).includes(key) ? 0 : styleWeight(seed.style, key, isGk)
   }
-  // 有 FM 导入的画像就用真实的强弱分布；其次是用手工画像（导出表里查无此人的老将/漏掉的人）；
-  // 都没有才由风格推导。三者都不消耗随机源。
-  const profile = fmProfileFor(seed.enName) ?? curatedProfileFor(seed.enName) ?? profileFromWeights(weights)
+  // 有 FM 导入的画像就用真实的强弱分布；其次是用传奇库 FM 画像或手工画像；
+  // 都没有才由风格推导。都不消耗随机源。
+  const profile = fmProfileFor(seed.enName) ?? fmLegendProfileFor(seed.enName) ?? curatedProfileFor(seed.enName) ?? profileFromWeights(weights)
+  const fmLegend = seed.source === 'fm_legends'
   for (const key of ALL_ATTRIBUTES) {
     if (!isGk && (GK_ATTRIBUTES as readonly string[]).includes(key)) {
       attrs[key] = 0
       ceilings[key] = 0
       continue
     }
-    const weight = styleWeight(seed.style, key, isGk)
+    const baseWeight = styleWeight(seed.style, key, isGk)
+    const profileWeight = profile[key]
+    const weight = fmLegend && profileWeight !== undefined ? 0.10 + 0.90 * Math.pow(profileWeight, 4.5) : baseWeight
     const base = isGk ? 34 + seed.tier * 3.2 : 31 + seed.tier * 4.4
     const span = isGk ? 24 : 27
     let value = base + weight * span + noise(rng, 3.5)
-    const heightFactor = (seed.height - 182) / 20
-    if (key === 'strength' || key === 'heading') value += heightFactor * 2.5
-    if (key === 'acceleration' || key === 'agility' || key === 'speed') value -= heightFactor * 1.8
+    if (!fmLegend) {
+      const heightFactor = (seed.height - 182) / 20
+      if (key === 'strength' || key === 'heading') value += heightFactor * 2.5
+      if (key === 'acceleration' || key === 'agility' || key === 'speed') value -= heightFactor * 1.8
+    }
     if (key === 'composure') value += (seed.tier - 3) * 1.5
     const rating = clampRating(value)
     attrs[key] = storeAttr(key, rating, isGk)
@@ -574,7 +581,9 @@ export function createPlayerFromSeed(seed: PlayerSeed): Player {
   // CA is quadratic, so square-root scaling preserves the player's attribute profile.
   const startingCa = seed.era === 'random'
     ? randomStartingCa(initialCa)
-    : Math.max(203, Math.min(297, 85 + initialCa * 0.3))
+    : seed.source === 'fm_legends'
+      ? Math.max(203, Math.min(288, 85 + initialCa * 0.285))
+      : Math.max(203, Math.min(297, 85 + initialCa * 0.3))
   const startScale = Math.sqrt(startingCa / initialCa)
   for (const key of ALL_ATTRIBUTES) attrs[key] = Math.round(attrs[key] * startScale * 10) / 10
   // 缩放后重新对齐上限，保证「上限不低于当前属性」这个不变量始终成立。
@@ -683,6 +692,10 @@ export const PLAYER_SEEDS: PlayerSeed[] = [
   ...FM27_STARS.map(({ id, name, enName, country, tier, positions, style, foot, height }): PlayerSeed => ({
     id, name, enName, country, era: '2020s', tier, pos: DETAILED_TO_POSITION[positions[0]], style, foot, height,
     source: 'fm27',
+  })),
+  ...FM_LEGEND_STARS.map(({ id, name, enName, country, era, tier, positions, style, foot, height }): PlayerSeed => ({
+    id, name, enName, country, era, tier, pos: DETAILED_TO_POSITION[positions[0]], style, foot, height,
+    source: 'fm_legends',
   })),
 ]
 

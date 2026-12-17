@@ -9,11 +9,11 @@ import type { GameState, MarketReport, Player } from './types.ts'
 
 /**
  * S5 联机自由球员市场：
- * - 自由球星采用 20 分钟限时竞拍（最后 2 分钟顺延 2 分钟），取消 2% 跟价手续费并支持代理最高价自动跟价；
+ * - 自由球星采用 60 分钟限时竞拍（最后 10 分钟顺延 10 分钟），取消 2% 跟价手续费并支持代理最高价自动跟价；
  * - 普通自由球员可在无进行中竞拍时按身价底价即时直签入队。
  */
-export const AUCTION_DURATION_MS = 20 * 60_000
-export const AUCTION_EXTEND_MS = 2 * 60_000
+export const AUCTION_DURATION_MS = 60 * 60_000
+export const AUCTION_EXTEND_MS = 10 * 60_000
 /** S5 起取消 2% 沉没跟价手续费。 */
 export const AUCTION_RAISE_FEE_RATE = 0
 export const AUCTION_RAISE_FEE_MIN = 0
@@ -24,12 +24,14 @@ const LOG_SIZE = 30
 export const AI_BID_PREFIX = 'ai:'
 export const isAIBid = (accountId: string): boolean => accountId.startsWith(AI_BID_PREFIX)
 export const aiClubIdOf = (accountId: string): string | null => (isAIBid(accountId) ? accountId.slice(AI_BID_PREFIX.length) : null)
-/** 同一支电脑球队对同一个人最多抬几次；S5 起适度放宽至 4–5 口以形成合理拉锯，避免无限抬价。 */
+/** 同一支电脑球队对同一个人最多抬几次；S5 起按余额分级放宽（4/6/8 口）以防豪门在多人竞拍时过早出局，同时避免无限抬价。 */
 export const AI_MAX_BIDS = 2
 
 export function aiMaxBidsForSeason(seasonIndex?: number, balance = 0): number {
   if ((seasonIndex ?? 1) < FFP_START_SEASON) return AI_MAX_BIDS
-  return balance >= 120_000_000 ? 5 : 4
+  if (balance >= 80_000_000) return 8
+  if (balance >= 25_000_000) return 6
+  return 4
 }
 
 export type AuctionBid = { accountId: string; club: string; amount: number; at: number; maxBid?: number }
@@ -64,7 +66,7 @@ export function auctionRaiseFee(_amount: number): number {
   return 0
 }
 
-/** 跟价：记下这口价；最后 2 分钟以内跟价，倒计时重新回到 2 分钟；若前领跑者设有代理最高封顶，自动替其跟防。 */
+/** 跟价：记下这口价；最后 10 分钟以内跟价，倒计时重新回到 10 分钟；若前领跑者设有代理最高封顶，自动替其跟防。 */
 function raise(auction: Auction, bid: AuctionBid): void {
   auction.bids.push(bid)
   auction.endsAt = Math.max(auction.endsAt, bid.at + AUCTION_EXTEND_MS)
@@ -237,7 +239,7 @@ export function directSignRegularFreeAgent(market: FreeMarket, game: GameState, 
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player })
   if (ffpErr) return { ok: false, error: ffpErr }
   if (isRetiringThisSeason(game, player)) return { ok: false, error: retiringLockReason(player) }
-  if (player.starKey || isTsubasaPlayer(player)) return { ok: false, error: '自由球星需通过 20 分钟竞拍公平签约，不可直签' }
+  if (player.starKey || isTsubasaPlayer(player)) return { ok: false, error: '自由球星需通过 60 分钟竞拍公平签约，不可直签' }
   if (market.auctions.some((item) => item.playerId === playerId)) return { ok: false, error: '该球员正在竞拍中，请参与竞价' }
   if (game.roster.some((item) => item.id === playerId)) return { ok: false, error: '他已经在你的阵容里' }
   const amount = basePlayerMarketValue(player)

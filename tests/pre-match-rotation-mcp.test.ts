@@ -20,7 +20,8 @@ describe('赛前轮换 MCP', () => {
         onInjury: false,
         preMatchStaminaBelow: 75,
         preMatchReplaceInjured: true,
-        preMatchPool: 'squad' as const,
+        preMatchPool: 'selected' as const,
+        preMatchReserveIds: ['p10', 'p11'],
         preMatchPreferBy: 'ca' as const,
         preMatchSlotRules: [{ slotId: 'st', staminaBelow: 80, priority: 1, candidateIds: ['p1', 'p2'], allowFallback: false }],
       }

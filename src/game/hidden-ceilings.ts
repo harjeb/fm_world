@@ -8,6 +8,7 @@ import {
 } from './scale.ts'
 import { hiddenAttrCeiling, profileFromWeights, type AttrProfile } from './data/attr-profile.ts'
 import { fmProfileFor } from './data/fm-profiles.generated.ts'
+import { fmLegendProfileFor } from './data/fm-legend-profiles.generated.ts'
 import { curatedProfileFor } from './data/profiles-curated.ts'
 import { tsubasaProfileFor } from './data/peak-boss-teams.ts'
 import { explicitStyleWeights, seedById } from './data/players.ts'
@@ -177,7 +178,7 @@ function resolveProfileForSubject(player: HiddenCeilingSubject, gk: boolean): At
   const enName = seed?.enName ?? player.enName
   const style = seed?.style ?? player.style
   if (enName) {
-    const fm = fmProfileFor(enName)
+    const fm = fmProfileFor(enName) ?? fmLegendProfileFor(enName)
     if (fm) return fm
     const curated = curatedProfileFor(enName)
     if (curated) {

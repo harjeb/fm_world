@@ -10,8 +10,9 @@ export function prepareClassicSide(entry: ClassicEntry, round: number) {
   let autoSubs = entry.autoSubs
   if (entry.coachId) {
     const unavailable = new Set([...injured, ...suspended])
-    const repaired = repairSuspendedLineup(team.players, team.lineup, suspended, unavailable)
-    const prepared = rotatePreMatch(team.players, repaired, autoSubs ?? { ...emptyAutoSubs(), staminaBelow: 45, onInjury: true }, unavailable)
+    const effectivePlan = autoSubs ?? { ...emptyAutoSubs(), staminaBelow: 45, onInjury: true }
+    const repaired = repairSuspendedLineup(team.players, team.lineup, suspended, unavailable, { plan: effectivePlan })
+    const prepared = rotatePreMatch(team.players, repaired, effectivePlan, unavailable)
     team.lineup = prepared.lineup
     autoSubs = prepared.autoSubs
   }

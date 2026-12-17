@@ -1,5 +1,6 @@
 import type {
   AutoSubConditionRule,
+  AutoSubDelegationMode,
   AutoSubPlan,
   AutoSubPreferBy,
   AutoSubScoreState,
@@ -38,21 +39,98 @@ export const AUTO_SUB_PREFER_LABELS: Record<AutoSubPreferBy, string> = {
   ca: '综合能力优先',
 }
 
+export const AUTO_SUB_DELEGATION_LABELS: Record<AutoSubDelegationMode, string> = {
+  half: '部分轮换',
+  main: '主力优先',
+  stamina: '体力优先',
+}
+
+export const AUTO_SUB_DELEGATION_DESC: Record<AutoSubDelegationMode, string> = {
+  half: '赛前轮换最疲劳约一半主力并覆盖全位置替补；赛中 45\' 后体力 < 50% 按位置熟练优先换人（严格 ≥ 70）。',
+  main: '赛前按最强主力排阵并覆盖全位置替补；赛中 55\' 后体力 < 38% 按综合能力优先换人（严格 ≥ 70）。',
+  stamina: '赛前按充沛体能重排首发并覆盖全位置替补；赛中 35\' 后体力 < 58% 按充沛体力优先换人（严格 ≥ 70）。',
+}
+
+export const MAX_DELEGATION_MATCHES = 99
+const VALID_DELEGATION_MODES = new Set<string>(['half', 'main', 'stamina'])
+const VALID_DELEGATION_KEYS = new Set<string>(['enabled', 'mode', 'remainingMatches'])
+
+export function isAutoSubDelegated(plan: AutoSubPlan | undefined): boolean {
+  const d = plan?.delegation
+  return Boolean(d?.enabled && (d.remainingMatches === null || d.remainingMatches > 0))
+}
+
+/** 根据托管策略生成赛中自动换人执行计划（严格位置熟练 ≥ 70 + 受伤自动换人，屏蔽手动定时/条件规则）。 */
+export function effectiveInMatchAutoSubPlan(plan: AutoSubPlan | undefined): AutoSubPlan | undefined {
+  if (!plan) return undefined
+  if (!isAutoSubDelegated(plan)) return plan
+  const mode = plan.delegation!.mode
+  const outfield: Position[] = ['CB', 'W', 'CM', 'ST']
+  if (mode === 'main') {
+    return {
+      timed: [],
+      staminaBelow: 38,
+      staminaMinMinute: 55,
+      staminaPositions: outfield,
+      preferBy: 'ca',
+      strictProficiency: true,
+      onInjury: true,
+    }
+  }
+  if (mode === 'stamina') {
+    return {
+      timed: [],
+      staminaBelow: 58,
+      staminaMinMinute: 35,
+      staminaPositions: outfield,
+      preferBy: 'stamina',
+      strictProficiency: true,
+      onInjury: true,
+    }
+  }
+  return {
+    timed: [],
+    staminaBelow: 50,
+    staminaMinMinute: 45,
+    staminaPositions: outfield,
+    preferBy: 'proficiency',
+    strictProficiency: true,
+    onInjury: true,
+  }
+}
+
+/** 正式赛完赛后扣减 1 场托管计数；若为「一直托管」（null）则保持不变，归 0 时自动关闭托管。返回是否有变更。 */
+export function consumeAutoSubDelegation(plan: AutoSubPlan | undefined): boolean {
+  const d = plan?.delegation
+  if (!d?.enabled || d.remainingMatches === null) return false
+  if (d.remainingMatches <= 1) {
+    d.remainingMatches = 1
+    d.enabled = false
+    return true
+  }
+  d.remainingMatches -= 1
+  return true
+}
+
 const VALID_PLAN_KEYS = new Set([
   'timed',
   'staminaBelow',
   'preMatchStaminaBelow',
   'preMatchReplaceInjured',
   'preMatchPool',
+  'preMatchReserveIds',
   'preMatchPreferBy',
   'preMatchSlotRules',
   'staminaPositions',
   'staminaMinMinute',
   'preferBy',
+  'strictProficiency',
   'conditionRules',
+  'delegation',
   'onInjury',
 ])
-const VALID_PRE_MATCH_POOLS = new Set<string>(['bench', 'squad'])
+const VALID_PRE_MATCH_POOLS = new Set<string>(['bench', 'selected', 'squad'])
+const MAX_PRE_MATCH_RESERVE_IDS = 30
 const VALID_PRE_MATCH_SLOT_RULE_KEYS = new Set<string>(['slotId', 'staminaBelow', 'priority', 'candidateIds', 'allowFallback'])
 const MAX_PRE_MATCH_SLOT_RULES = 11
 const MAX_PRE_MATCH_CANDIDATES = 5
@@ -89,8 +167,15 @@ export function sanitizeAutoSubPlan(roster: Player[], lineup: Lineup, plan: Auto
       return true
     })
   }
+  const rosterIds = new Set(roster.map((p) => p.id))
+  if (next.preMatchReserveIds) {
+    next.preMatchReserveIds = [...new Set(next.preMatchReserveIds.filter((id) => rosterIds.has(id)))].slice(0, MAX_PRE_MATCH_RESERVE_IDS)
+    if (next.preMatchReserveIds.length === 0) {
+      delete next.preMatchReserveIds
+      if (next.preMatchPool === 'selected') delete next.preMatchPool
+    }
+  }
   if (next.preMatchSlotRules) {
-    const rosterIds = new Set(roster.map((p) => p.id))
     const seenSlots = new Set<string>()
     next.preMatchSlotRules = next.preMatchSlotRules
       .filter((r) => {
@@ -164,6 +249,22 @@ function validateSharedPlanFields(p: Record<string, unknown>, errors: string[]):
   if (p.preferBy !== undefined && (typeof p.preferBy !== 'string' || !VALID_PREFER_BY.has(p.preferBy))) {
     errors.push('替补选择策略无效')
   }
+  if (p.strictProficiency !== undefined && typeof p.strictProficiency !== 'boolean') {
+    errors.push('strictProficiency 必须是布尔值')
+  }
+  if (p.delegation !== undefined) {
+    if (!p.delegation || typeof p.delegation !== 'object' || Array.isArray(p.delegation)) {
+      errors.push('换人托管配置格式错误')
+    } else {
+      const d = p.delegation as Record<string, unknown>
+      if (Object.keys(d).some((k) => !VALID_DELEGATION_KEYS.has(k))) errors.push('换人托管存在未知字段')
+      if (typeof d.enabled !== 'boolean') errors.push('换人托管开关必须是布尔值')
+      if (typeof d.mode !== 'string' || !VALID_DELEGATION_MODES.has(d.mode)) errors.push('换人托管模式无效')
+      if (d.remainingMatches !== null && (typeof d.remainingMatches !== 'number' || !Number.isInteger(d.remainingMatches) || d.remainingMatches < 1 || d.remainingMatches > MAX_DELEGATION_MATCHES)) {
+        errors.push(`托管场次必须为 null（一直）或 1-${MAX_DELEGATION_MATCHES} 的整数`)
+      }
+    }
+  }
 }
 
 export function validateAutoSubPlan(roster: Player[], lineup: Lineup, plan: unknown): string[] {
@@ -234,13 +335,38 @@ export function validateAutoSubPlan(roster: Player[], lineup: Lineup, plan: unkn
         }
       }
     }
+    const rosterIds = new Set(roster.map((x) => x.id))
+    if (p.preMatchReserveIds !== undefined) {
+      validatePreMatchReserveIds(p.preMatchReserveIds, rosterIds, errors)
+    }
     if (p.preMatchSlotRules !== undefined) {
-      validatePreMatchSlotRules(p.preMatchSlotRules, new Set((FORMATIONS[lineup.formationId]?.slots ?? []).map((s) => s.id)), new Set(roster.map((x) => x.id)), errors)
+      validatePreMatchSlotRules(p.preMatchSlotRules, new Set((FORMATIONS[lineup.formationId]?.slots ?? []).map((s) => s.id)), rosterIds, errors)
     }
   } catch {
     errors.push('换人计划或阵容格式错误')
   }
   return errors
+}
+
+function validatePreMatchReserveIds(
+  raw: unknown,
+  rosterIds: ReadonlySet<string> | null,
+  errors: string[],
+): void {
+  if (!Array.isArray(raw)) {
+    errors.push('赛前指定未入选轮换名单必须是数组')
+    return
+  }
+  if (raw.length > MAX_PRE_MATCH_RESERVE_IDS) {
+    errors.push(`赛前指定未入选轮换名单最多 ${MAX_PRE_MATCH_RESERVE_IDS} 人`)
+  }
+  const seen = new Set<string>()
+  for (const id of raw) {
+    if (typeof id !== 'string' || !id) errors.push('赛前指定轮换球员 ID 无效')
+    else if (seen.has(id)) errors.push('赛前指定轮换名单不能包含重复球员')
+    else if (rosterIds && !rosterIds.has(id)) errors.push('赛前指定轮换球员不在当前一线队名单中')
+    else seen.add(id)
+  }
 }
 
 function validatePreMatchSlotRules(
@@ -367,6 +493,9 @@ export function validateLiveAutoSubPlan(team: MatchTeamState, plan: unknown): st
         }
       }
     }
+    if (p.preMatchReserveIds !== undefined) {
+      validatePreMatchReserveIds(p.preMatchReserveIds, null, errors)
+    }
     if (p.preMatchSlotRules !== undefined) {
       validatePreMatchSlotRules(p.preMatchSlotRules, slotIds, null, errors)
     }
@@ -412,9 +541,11 @@ function pickBestBench(
   out: MatchPlayerState,
   minStaminaPct: number | null,
   preferBy: AutoSubPreferBy = 'proficiency',
+  allowOutOfPositionFallback = false,
 ): MatchPlayerState | undefined {
   const proficiency = (p: MatchPlayerState) => out.detailedPosition ? detailedPositionValue(p, out.detailedPosition) : p.positions[out.position]
-  // 不论按位置熟练、充沛体力还是综合能力挑选，都先优先满足目标位置熟练度 ≥ 70；仅在无人达标时才回退其余位置 > 0 候选，按所选策略比较体力/CA。
+  // 不论按位置熟练、充沛体力还是综合能力挑选，都先优先满足目标位置熟练度 ≥ 70；
+  // 体力自动换人不允许跨线乱塞（无人 ≥ 70 时宁可不换，避免把后卫换去踢前锋），仅受伤强制换人时才回退其余位置 > 0 候选。
   const eligible = bench.filter(
     (p) =>
       !p.injured
@@ -422,7 +553,8 @@ function pickBestBench(
       && (minStaminaPct === null || (p.stamina / Math.max(1, p.maxStamina)) * 100 >= minStaminaPct),
   )
   const qualified = eligible.filter((p) => proficiency(p) >= AUTO_SUB_MIN_PROFICIENCY)
-  const candidates = qualified.length > 0 ? qualified : eligible
+  const candidates = qualified.length > 0 ? qualified : allowOutOfPositionFallback ? eligible : []
+  if (candidates.length === 0) return undefined
   candidates.sort((a, b) => {
     if (preferBy === 'stamina') {
       const diff = b.stamina / Math.max(1, b.maxStamina) - a.stamina / Math.max(1, a.maxStamina)
@@ -449,16 +581,17 @@ export function executeTeamAutoSubs(options: {
   substitute: (outId: string, inId: string, reason: 'injury' | 'timed' | 'stamina') => boolean
 }): void {
   const { team, clockSeconds, durationSeconds, scoreDiff, availableBench, substitute } = options
-  const plan = team.autoSubs
+  const plan = effectiveInMatchAutoSubPlan(team.autoSubs)
   if (!plan) return
   const displayMinute = durationSeconds > 0 ? (clockSeconds / durationSeconds) * 90 : 0
   const preferBy = plan.preferBy ?? 'proficiency'
+  const allowOutOfPositionFallback = plan.strictProficiency === false
 
-  // 1. 受伤自动换人
+  // 1. 受伤自动换人（必须换下伤员，无人 ≥ 70 时允许兜底客串）
   if (plan.onInjury) {
     for (const out of team.players.filter((p) => p.onPitch && p.injured).sort((a, b) => a.stamina / a.maxStamina - b.stamina / b.maxStamina)) {
       if (team.subsUsed >= MAX_SUBS) break
-      const incoming = pickBestBench(availableBench(), out, null, preferBy)
+      const incoming = pickBestBench(availableBench(), out, null, preferBy, true)
       if (incoming) substitute(out.id, incoming.id, 'injury')
     }
   }
@@ -494,20 +627,28 @@ export function executeTeamAutoSubs(options: {
           ? availableBench().find(
               (b) => b.sourceId === rule.inId && !b.injured && (b.stamina / Math.max(1, b.maxStamina)) * 100 >= rule.staminaBelow,
             )
-          : pickBestBench(availableBench(), out, rule.staminaBelow, preferBy)
+          : pickBestBench(availableBench(), out, rule.staminaBelow, preferBy, allowOutOfPositionFallback)
         if (incoming) substitute(out.id, incoming.id, 'stamina')
       }
     }
   }
 
-  // 4. 全局体力阈值换人（支持生效位置筛选与最早分钟限制）
+  // 4. 全局体力阈值换人（支持生效位置筛选与最早分钟限制；已被专属条件规则覆盖的球员/槽位/位置不再被全局规则提前截胡）
   if (plan.staminaBelow !== null && displayMinute >= (plan.staminaMinMinute ?? 0)) {
     const allowedPositions = plan.staminaPositions !== undefined ? new Set(plan.staminaPositions) : null
+    const specificRules = (plan.conditionRules ?? []).filter((r) => r.targetKind !== 'any')
     for (const out of team.players
-      .filter((p) => p.onPitch && !p.subbedOn && (!allowedPositions || allowedPositions.has(p.position)) && (p.stamina / Math.max(1, p.maxStamina)) * 100 < plan.staminaBelow!)
+      .filter(
+        (p) =>
+          p.onPitch
+          && !p.subbedOn
+          && (!allowedPositions || allowedPositions.has(p.position))
+          && !specificRules.some((rule) => matchesConditionTarget(p, rule))
+          && (p.stamina / Math.max(1, p.maxStamina)) * 100 < plan.staminaBelow!,
+      )
       .sort((a, b) => a.stamina / a.maxStamina - b.stamina / b.maxStamina)) {
       if (team.subsUsed >= MAX_SUBS) break
-      const incoming = pickBestBench(availableBench(), out, plan.staminaBelow!, preferBy)
+      const incoming = pickBestBench(availableBench(), out, plan.staminaBelow!, preferBy, allowOutOfPositionFallback)
       if (incoming) substitute(out.id, incoming.id, 'stamina')
     }
   }

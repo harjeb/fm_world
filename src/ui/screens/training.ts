@@ -32,6 +32,7 @@ import {
   BATCH_RECYCLE_PRESETS,
   BATCH_ROUND_OPTIONS,
   batchConfigFor,
+  batchGlobalTargets,
   batchRunTotals,
   eligibleBatchPlayers,
   estimateBatchPlan,
@@ -241,6 +242,14 @@ function batchSetupPanel(): string {
   const paused = ui.batchRun?.status === 'paused'
   const busy = running || paused
   const rule = ui.batchRecycleRule
+  const { targets: globalTargets } = batchGlobalTargets(players, ui.batchPlayerConfigs)
+  const sharedPoints = globalTargets.length > 0 && globalTargets.every((p) => batchConfigFor(ui.batchPlayerConfigs, p.id).points === batchConfigFor(ui.batchPlayerConfigs, globalTargets[0].id).points)
+    ? batchConfigFor(ui.batchPlayerConfigs, globalTargets[0].id).points
+    : null
+  const presets = trainingBookPresets(game)
+  const activeGlobalPresetId = presets.some((p) => p.id === ui.batchGlobalPresetId)
+    ? ui.batchGlobalPresetId
+    : (presets[0]?.id ?? null)
 
   const toolbar = `<div class="batch-toolbar">
     <div class="batch-toolbar-row">
@@ -261,6 +270,19 @@ function batchSetupPanel(): string {
         ${busy
           ? `<button type="button" class="btn ${paused ? 'primary' : ''}" data-action="${paused ? 'batch-resume' : 'batch-pause'}">${icon(paused ? 'play' : 'pause', 14)}${paused ? '继续批量培养' : '暂停批量培养'}</button>`
           : `<button type="button" class="btn primary batch-start-btn" data-action="batch-start" ${summary.estimatedRounds <= 0 ? 'disabled' : ''}>${icon('play', 14)}一键批量培养${summary.selectedCount > 0 ? `（${summary.selectedCount}人 · 约${summary.estimatedRounds}次）` : ''}</button>`}
+      </div>
+    </div>
+    <div class="batch-toolbar-row">
+      <div class="batch-btn-group">
+        <span class="muted small">统一培养点：</span>
+        <div class="seg" role="group" aria-label="一键设置培养点">
+          ${TRAINING_POINT_TIERS.map(({ points }) => `<button type="button" class="${sharedPoints === points ? 'active' : ''}" data-action="batch-global-points" data-points="${points}" title="将已选球员（未选时为全队）每轮培养点统一设为 ${points} 点">${points === 0 ? '0点' : `${points}点`}</button>`).join('')}
+        </div>
+        <span class="batch-sep" aria-hidden="true"></span>
+        <span class="muted small">统一技能书：</span>
+        <button type="button" class="btn small" data-action="batch-global-books-open" title="一次勾选多本技能书并一键套用到已选球员（未选时为全队）">一键配书</button>
+        ${presets.length ? `<select class="batch-select" data-batch-global-preset aria-label="选择批量技能书方案">${presets.map((preset) => `<option value="${preset.id}" ${preset.id === activeGlobalPresetId ? 'selected' : ''}>${esc(preset.name)} (${preset.bookIds.length}本)</option>`).join('')}</select><button type="button" class="btn small" data-action="batch-global-books-preset" ${activeGlobalPresetId === null ? 'disabled' : ''} title="将所选技能书方案一键套用到已选球员（未选时为全队）">套用方案</button>` : ''}
+        <button type="button" class="btn ghost small" data-action="batch-global-books-clear" title="清空已选球员（未选时为全队）的技能书配置">清空技能书</button>
       </div>
     </div>
     <div class="batch-toolbar-row batch-rule-row">
@@ -346,14 +368,14 @@ function batchSetupPanel(): string {
 
   return panel(
     '一键批量培养',
-    `${toolbar}${pointsNote}<div class="table-scroll"><table class="dt batch-table"><thead><tr><th class="batch-check-col"><input type="checkbox" id="batch-select-header" aria-label="全选或取消全选" ${players.length > 0 && summary.selectedCount === players.length ? 'checked' : ''}></th><th>位置</th><th>球员</th><th>精力</th><th>培养次数</th><th>培养点</th><th>技能书（单独配）</th><th>方向</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>${footerNote}`,
+    `${toolbar}${pointsNote}<div class="table-scroll"><table class="dt batch-table"><thead><tr><th class="batch-check-col"><input type="checkbox" id="batch-select-header" aria-label="全选或取消全选" ${players.length > 0 && summary.selectedCount === players.length ? 'checked' : ''}></th><th>位置</th><th>球员</th><th>精力</th><th>培养次数</th><th>培养点</th><th>技能书</th><th>方向</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>${footerNote}`,
     { flush: true, className: 'batch-panel', aside: `<span class="muted small">每轮消耗 ${TRAINING_ENERGY_COST} 精力 · 勾选后即可串行批量培养</span>` },
   )
 }
 
 const TRAINING_BOOK_TIER_LABELS = { ALL: '全部', rainbow: '彩虹', gold: '金色', silver: '银色' } as const
 
-function bookTierFilter(books: LegendBook[], selected: ReadonlySet<string>, tier: SkillTier | 'ALL', control: 'data-training-book-tier' | 'data-batch-book-tier' | 'data-preset-book-tier') {
+function bookTierFilter(books: LegendBook[], selected: ReadonlySet<string>, tier: SkillTier | 'ALL', control: 'data-training-book-tier' | 'data-batch-book-tier' | 'data-batch-global-book-tier' | 'data-preset-book-tier') {
   const visible = tier === 'ALL' ? books : books.filter(book => book.tier === tier)
   const counts = { ALL: books.length, rainbow: 0, gold: 0, silver: 0 }
   let hiddenSelected = 0
@@ -475,6 +497,63 @@ export function renderBatchBookOverlay(): string {
         <button type="button" class="btn ghost small" data-action="batch-books-clear" data-player="${esc(player.id)}" ${selected.size === 0 ? 'disabled' : ''}>清空该球员技能书</button>
         <div class="auto-modal-actions">
           <button type="button" class="btn primary" data-action="batch-books-close">${icon('check', 14)}完成</button>
+        </div>
+      </div>
+    </div>
+  </div>`
+}
+
+/** 批量培养一键配书弹窗：一次勾选技能书，一键应用到已选球员（或全队），按位置/基础池自动兼容过滤。 */
+export function renderBatchGlobalBookOverlay(): string {
+  if (!ui.batchGlobalBooksOpen) return ''
+  const players = eligibleBatchPlayers(game)
+  const { targets, usedSelection } = batchGlobalTargets(players, ui.batchPlayerConfigs)
+  const books = game.legendBooks ?? []
+  const maxBooks = maxTrainingBooks(game)
+  const validKeySet = new Set(books.map(bookKey))
+  const currentKeys = upgradeTrainingBookKeys(game, ui.batchGlobalBookKeys).filter((key) => validKeySet.has(key)).slice(0, maxBooks)
+  const selected = new Set(currentKeys)
+  const presets = trainingBookPresets(game)
+  const activePresetId = presets.some((p) => p.id === ui.batchGlobalPresetId) ? ui.batchGlobalPresetId : (presets[0]?.id ?? null)
+  const { visible, filters } = bookTierFilter(books, selected, ui.batchGlobalBookTier, 'data-batch-global-book-tier')
+
+  const rows = visible.map((book) => {
+    const key = bookKey(book)
+    const checked = selected.has(key)
+    const passive = isPassiveTrainingBook(book.id)
+    const metaText = passive
+      ? '培养期携带生效 · 不占实战技能槽'
+      : `${skillCategory(book.id) === 'auxiliary' ? '辅助技能槽' : '主技能槽'} · 要求 ${bookRequirementText(book)}`
+    return `<label class="check-field training-book-option tier-${book.tier}">
+      <input type="checkbox" data-batch-global-book-toggle="${esc(key)}" ${checked ? 'checked' : ''} ${!checked && selected.size >= maxBooks ? 'disabled' : ''}>
+      ${bookArt(book.tier, 32)}
+      <span><span class="book-option-head">${bookTitle(bookName(book.id), book.tier)}</span><small>${esc(SKILLS[book.id]?.desc ?? '')} ${esc(skillEffectText(book.id, book.tier))}</small><small class="muted">${esc(metaText)}</small></span>
+    </label>`
+  }).join('')
+
+  const empty = books.length ? `没有${TRAINING_BOOK_TIER_LABELS[ui.batchGlobalBookTier]}技能卡。`
+    : '还没有技能书（联赛掉落、传奇挑战和巅峰之路均可获得）。'
+  const targetLabel = usedSelection ? `已选 ${targets.length} 名球员` : `全队 ${targets.length} 名球员`
+  const presetStrip = presets.length
+    ? `<div class="book-preset-bar"><div class="book-preset-row"><label class="field-inline"><span>载入方案</span><select data-batch-global-preset>${presets.map((p) => `<option value="${p.id}" ${p.id === activePresetId ? 'selected' : ''}>${esc(p.name)} (${p.bookIds.length}本)</option>`).join('')}</select></label><button type="button" class="btn small" data-action="batch-global-books-load-preset" ${activePresetId === null ? 'disabled' : ''}>载入勾选</button></div></div>`
+    : ''
+
+  return `<div class="overlay" data-action="batch-global-books-close">
+    <div class="modal batch-book-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="一键批量配置技能书">
+      <button type="button" class="modal-close" data-action="batch-global-books-close" aria-label="关闭">${icon('close', 16)}</button>
+      <div class="kicker">一键批量配书 · ${selected.size} / ${maxBooks}</div>
+      <h1>统一配置技能书 <small class="muted">将应用到${targetLabel}</small></h1>
+      <p class="hint">勾选后点击「一键应用」即可批量覆盖目标球员的下一轮技能书槽（不改变进行中的培养）；门将/外场不符或已在基础技能池内的技能书会自动为对应球员跳过。</p>
+      ${presetStrip}
+      ${filters}
+      <div class="batch-book-list">
+        ${visible.length ? `<div class="check-grid">${rows}</div>` : `<p class="muted pad">${empty}</p>`}
+      </div>
+      <div class="auto-modal-foot">
+        <button type="button" class="btn ghost small" data-action="batch-global-books-draft-clear" ${selected.size === 0 ? 'disabled' : ''}>清空已选</button>
+        <div class="auto-modal-actions">
+          <button type="button" class="btn ghost" data-action="batch-global-books-close">取消</button>
+          <button type="button" class="btn primary" data-action="batch-global-books-apply" ${targets.length === 0 ? 'disabled' : ''}>${icon('check', 14)}一键应用（${targets.length}人）</button>
         </div>
       </div>
     </div>

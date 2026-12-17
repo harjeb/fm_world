@@ -25,6 +25,43 @@ export function lineupRating(players: Player[], lineup: Lineup, cards: GameState
   return total
 }
 
+/**
+ * 球队最佳十一人 CA 评分（1 名最高 CA 门将 + 10 名最高 CA 外场球员；每名球员取当前属性与库存最强卡的高值）。
+ * 用于 S5 起每个赛季开始时按真实战力重新分配同级别多赛区联赛，不受赛前临时换替补首发或卸卡影响。
+ */
+export function bestElevenRating(players: readonly Player[], cards: GameState['cards'] = []): number {
+  const bestCard = new Map<string, number>()
+  for (const card of cards ?? []) {
+    const ca = caOfBuild(card)
+    if (ca > (bestCard.get(card.playerId) ?? 0)) bestCard.set(card.playerId, ca)
+  }
+  const gkScores: number[] = []
+  const fieldScores: number[] = []
+  for (const player of players ?? []) {
+    const score = Math.max(caOfBuild(player), bestCard.get(player.id) ?? 0)
+    if (player.positions.GK > 0) gkScores.push(score)
+    else fieldScores.push(score)
+  }
+  gkScores.sort((a, b) => b - a)
+  fieldScores.sort((a, b) => b - a)
+  let total = 0
+  let picked = 0
+  if (gkScores.length > 0) {
+    total += gkScores[0]
+    picked += 1
+  }
+  const needField = Math.min(11 - picked, fieldScores.length)
+  for (let i = 0; i < needField; i++) {
+    total += fieldScores[i]
+    picked += 1
+  }
+  for (let i = 1; i < gkScores.length && picked < 11; i++) {
+    total += gkScores[i]
+    picked += 1
+  }
+  return total
+}
+
 /** 本联赛每支球队（含玩家，id 为 `player`）的一阵评分。 */
 export function clubRatings(game: Pick<GameState, 'roster' | 'lineup' | 'cards' | 'aiTeams'>): Map<string, number> {
   const ratings = new Map<string, number>()

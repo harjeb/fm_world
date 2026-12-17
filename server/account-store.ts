@@ -2,8 +2,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
-import type { GameState } from '../src/game/types.ts'
+import type { GameState, MatchRecord } from '../src/game/types.ts'
 import { CHAT_HISTORY_LIMIT, isValidChatMessage, type ChatMessage } from '../src/game/chat.ts'
+import { isOfficialPlayerStatRecord } from '../src/game/player-stats.ts'
+import {
+  accumulatePerformanceMatch,
+  emptyPerformanceTotals,
+  mergePerformanceTotals,
+  playerStatsSourceId,
+  type PerformanceTotals,
+  type PlayerCareerResponse,
+} from '../src/game/player-performance.ts'
 import {
   extractAccountColdData,
   packAccountGame,
@@ -199,7 +208,31 @@ export class AccountStore {
           created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS registration_history_ip ON registration_history(ip, created_at);
-        CREATE INDEX IF NOT EXISTS registration_history_created ON registration_history(created_at);`)
+        CREATE INDEX IF NOT EXISTS registration_history_created ON registration_history(created_at);
+        CREATE TABLE IF NOT EXISTS poll_votes (
+          poll_id TEXT NOT NULL,
+          account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+          club_name TEXT NOT NULL DEFAULT '',
+          option_id TEXT NOT NULL,
+          comment TEXT NOT NULL DEFAULT '',
+          voted_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (poll_id, account_id)
+        );
+        CREATE TABLE IF NOT EXISTS player_career_matches (
+          match_id TEXT PRIMARY KEY,
+          season_index INTEGER NOT NULL,
+          competition TEXT NOT NULL,
+          recorded_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS player_career_stats (
+          player_id TEXT NOT NULL,
+          season_index INTEGER NOT NULL,
+          competition TEXT NOT NULL,
+          stats_json TEXT NOT NULL CHECK(json_valid(stats_json)),
+          PRIMARY KEY (player_id, season_index, competition)
+        );
+        CREATE INDEX IF NOT EXISTS idx_player_career_stats_player ON player_career_stats(player_id);`)
       const columns = new Set(this.db.prepare('PRAGMA table_info(accounts)').all().map((row) => row.name as string))
       if (!columns.has('last_online_at')) this.db.exec('ALTER TABLE accounts ADD COLUMN last_online_at INTEGER')
       if (!columns.has('ai_takeover_key')) this.db.exec('ALTER TABLE accounts ADD COLUMN ai_takeover_key TEXT')
@@ -539,6 +572,199 @@ export class AccountStore {
     this.db
       .prepare('INSERT INTO registration_history (ip, account_id, created_at) VALUES (?, ?, ?)')
       .run(ip, accountId, createdAt)
+  }
+
+  /** 读取或首次锁定全服投票窗口；重启后保留首次开投时刻与截止时间，绝不重置 48 小时倒计时。 */
+  ensurePollWindow(pollId: string, now: number, durationMs: number): { startsAt: number; closesAt: number } {
+    this.assertOpen()
+    const key = `poll:${pollId}`
+    const row = this.db.prepare('SELECT value FROM metadata WHERE key = ?').get(key) as { value?: string } | undefined
+    if (typeof row?.value === 'string') {
+      try {
+        const parsed = JSON.parse(row.value) as { startsAt?: unknown; closesAt?: unknown }
+        if (
+          typeof parsed.startsAt === 'number' && Number.isFinite(parsed.startsAt)
+          && typeof parsed.closesAt === 'number' && Number.isFinite(parsed.closesAt)
+        ) {
+          return { startsAt: parsed.startsAt, closesAt: parsed.closesAt }
+        }
+      } catch {
+        // 元数据损坏时按当前时刻重新建立有效窗口。
+      }
+    }
+    const window = { startsAt: now, closesAt: now + durationMs }
+    this.db
+      .prepare('INSERT INTO metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run(key, JSON.stringify(window))
+    return window
+  }
+
+  loadPollVotes(pollId: string): Array<{
+    accountId: string
+    clubName: string
+    optionId: string
+    comment: string
+    votedAt: number
+    updatedAt: number
+  }> {
+    if (this.closed) return []
+    const rows = this.db
+      .prepare('SELECT account_id, club_name, option_id, comment, voted_at, updated_at FROM poll_votes WHERE poll_id = ? ORDER BY updated_at DESC')
+      .all(pollId) as Array<{
+        account_id: string
+        club_name: string
+        option_id: string
+        comment: string
+        voted_at: number
+        updated_at: number
+      }>
+    return rows.map((row) => ({
+      accountId: row.account_id,
+      clubName: row.club_name,
+      optionId: row.option_id,
+      comment: row.comment,
+      votedAt: row.voted_at,
+      updatedAt: row.updated_at,
+    }))
+  }
+
+  upsertPollVote(
+    pollId: string,
+    accountId: string,
+    clubName: string,
+    optionId: string,
+    comment: string,
+    at: number,
+  ): { votedAt: number; updatedAt: number } {
+    this.assertOpen()
+    this.db.prepare(`
+      INSERT INTO poll_votes (poll_id, account_id, club_name, option_id, comment, voted_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(poll_id, account_id) DO UPDATE SET
+        club_name = excluded.club_name,
+        option_id = excluded.option_id,
+        comment = excluded.comment,
+        updated_at = excluded.updated_at
+    `).run(pollId, accountId, clubName, optionId, comment, at, at)
+    const row = this.db
+      .prepare('SELECT voted_at, updated_at FROM poll_votes WHERE poll_id = ? AND account_id = ?')
+      .get(pollId, accountId) as { voted_at: number; updated_at: number }
+    return { votedAt: row.voted_at, updatedAt: row.updated_at }
+  }
+
+  hasMetadataFlag(key: string): boolean {
+    if (this.closed) return false
+    return !!this.db.prepare('SELECT 1 FROM metadata WHERE key = ?').get(key)
+  }
+
+  setMetadataFlag(key: string, value = '1'): void {
+    this.assertOpen()
+    this.db
+      .prepare('INSERT INTO metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run(key, value)
+  }
+
+  hasRecordedCareerMatch(matchId: string): boolean {
+    if (this.closed || !matchId) return false
+    return !!this.db.prepare('SELECT 1 FROM player_career_matches WHERE match_id = ?').get(matchId)
+  }
+
+  /**
+   * 将正式比赛（联赛 / 赛季杯赛）的双方全部出场球员统计增量累计进全服跨队生涯表。
+   * 按 match_id 幂等去重，重启或重复回填绝不重复计入。
+   */
+  recordOfficialMatchCareerStats(records: readonly MatchRecord[], at = Date.now()): number {
+    if (this.closed || !records.length) return 0
+    let recorded = 0
+    transaction(this.db, () => {
+      const insertMatch = this.db.prepare(
+        'INSERT OR IGNORE INTO player_career_matches (match_id, season_index, competition, recorded_at) VALUES (?, ?, ?, ?)',
+      )
+      const selectStat = this.db.prepare(
+        'SELECT stats_json FROM player_career_stats WHERE player_id = ? AND season_index = ? AND competition = ?',
+      )
+      const upsertStat = this.db.prepare(`
+        INSERT INTO player_career_stats (player_id, season_index, competition, stats_json)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(player_id, season_index, competition) DO UPDATE SET stats_json = excluded.stats_json
+      `)
+      const cache = new Map<string, PerformanceTotals>()
+      const dirty = new Map<string, { playerId: string; seasonIndex: number; competition: 'league' | 'cup'; totals: PerformanceTotals }>()
+
+      for (const record of records) {
+        if (!record?.id || !isOfficialPlayerStatRecord(record) || !Array.isArray(record.playerStats) || record.playerStats.length === 0) continue
+        const seasonIndex = Number.isSafeInteger(record.seasonIndex) && (record.seasonIndex ?? 0) > 0 ? record.seasonIndex! : 1
+        const competition: 'league' | 'cup' = record.isLeague ? 'league' : 'cup'
+        const res = insertMatch.run(record.id, seasonIndex, competition, at)
+        if (!res.changes) continue
+        recorded++
+        const seenPlayers = new Set<string>()
+        for (const stats of record.playerStats) {
+          if (!stats || typeof stats.minutes !== 'number' || !Number.isFinite(stats.minutes) || !(stats.minutes > 0)) continue
+          const playerId = playerStatsSourceId(stats)
+          if (!playerId || seenPlayers.has(playerId)) continue
+          seenPlayers.add(playerId)
+          const key = `${playerId}\0${seasonIndex}\0${competition}`
+          let totals = cache.get(key)
+          if (!totals) {
+            const row = selectStat.get(playerId, seasonIndex, competition) as { stats_json?: string } | undefined
+            if (row?.stats_json) {
+              try { totals = JSON.parse(row.stats_json) as PerformanceTotals }
+              catch { totals = emptyPerformanceTotals() }
+            } else {
+              totals = emptyPerformanceTotals()
+            }
+            cache.set(key, totals)
+          }
+          accumulatePerformanceMatch(totals, record, stats)
+          dirty.set(key, { playerId, seasonIndex, competition, totals })
+        }
+      }
+
+      for (const entry of dirty.values()) {
+        upsertStat.run(entry.playerId, entry.seasonIndex, entry.competition, JSON.stringify(entry.totals))
+      }
+    })
+    return recorded
+  }
+
+  /** 读取单名球员的全服跨队本赛季与生涯统计（按联赛 / 赛季杯赛 / 全部正式赛汇总）。 */
+  loadPlayerCareer(playerId: string, currentSeasonIndex: number): PlayerCareerResponse {
+    let seasonLeague = emptyPerformanceTotals()
+    let seasonCup = emptyPerformanceTotals()
+    let careerLeague = emptyPerformanceTotals()
+    let careerCup = emptyPerformanceTotals()
+    if (!this.closed && playerId) {
+      const rows = this.db
+        .prepare('SELECT season_index, competition, stats_json FROM player_career_stats WHERE player_id = ?')
+        .all(playerId) as Array<{ season_index: number; competition: string; stats_json: string }>
+      for (const row of rows) {
+        let parsed: PerformanceTotals
+        try { parsed = JSON.parse(row.stats_json) as PerformanceTotals }
+        catch { continue }
+        if (row.competition === 'league') {
+          careerLeague = mergePerformanceTotals(careerLeague, parsed)
+          if (row.season_index === currentSeasonIndex) seasonLeague = mergePerformanceTotals(seasonLeague, parsed)
+        } else if (row.competition === 'cup') {
+          careerCup = mergePerformanceTotals(careerCup, parsed)
+          if (row.season_index === currentSeasonIndex) seasonCup = mergePerformanceTotals(seasonCup, parsed)
+        }
+      }
+    }
+    return {
+      playerId,
+      seasonIndex: currentSeasonIndex,
+      season: {
+        all: mergePerformanceTotals(seasonLeague, seasonCup),
+        league: seasonLeague,
+        cup: seasonCup,
+      },
+      career: {
+        all: mergePerformanceTotals(careerLeague, careerCup),
+        league: careerLeague,
+        cup: careerCup,
+      },
+    }
   }
 
   /** SQLite 是交接的提交点；若随后更新 world.json 前宕机，启动时按此表修复归属。 */

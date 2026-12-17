@@ -1,6 +1,7 @@
 import type { DetailedPosition, LegacyDetailedPosition } from '../types.ts'
 import { LEGACY_TO_PITCH_POSITION } from '../pitch-zones.ts'
 import { FM27_STARS } from './fm27-stars.ts'
+import { FM_LEGEND_STARS } from './fm-legend-stars.ts'
 
 /** Curated primary + principal secondary roles (PES 13 positions).
  * Keys use the dataset's English names (including controlled abbreviated aliases), never a random name match.
@@ -93,6 +94,7 @@ export const NATURAL_STAR_POSITIONS_V1: Readonly<Record<string, readonly Detaile
 export const NATURAL_STAR_POSITIONS: Readonly<Record<string, readonly DetailedPosition[]>> = {
   ...NATURAL_STAR_POSITIONS_V1,
   ...Object.fromEntries(FM27_STARS.map(star => [star.enName, star.positions])),
+  ...Object.fromEntries(FM_LEGEND_STARS.map(star => [star.enName, star.positions])),
   'Gianluca Zambrotta': ['RB', 'LB', 'RMF', 'LMF'],
   'Philipp Lahm': ['RB', 'LB', 'DMF', 'RMF', 'LMF'],
   'João Cancelo': ['RB', 'LB', 'RMF', 'LMF'],

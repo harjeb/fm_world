@@ -11,8 +11,12 @@ import type { LegendBook } from '../src/game/types.ts'
 import {
   advanceBatchRoundTick,
   affordableRoundsForPlayer,
+  applyBatchGlobalPoints,
+  applyBatchTrainingBookPreset,
+  applyBatchTrainingBooks,
   BATCH_ROUND_DURATION_MS,
   BATCH_TICK_MS,
+  batchGlobalTargets,
   batchRunTotals,
   buildPendingSettleUploadSnapshot,
   cancelUnfinishedTraining,
@@ -31,7 +35,8 @@ import {
   unfinishedTrainingSnapshot,
   type BatchPlayerConfig,
 } from '../src/game/batch-training.ts'
-import { renderBatchBookOverlay, renderBatchProgressBar, renderBatchStartConfirm, renderTraining } from '../src/ui/screens/training.ts'
+import { storeTrainingBookPreset } from '../src/game/training-book-presets.ts'
+import { renderBatchBookOverlay, renderBatchGlobalBookOverlay, renderBatchProgressBar, renderBatchStartConfirm, renderTraining } from '../src/ui/screens/training.ts'
 import { game, setGame, ui } from '../src/ui/state.ts'
 
 describe('串行批量培养核心逻辑', () => {
@@ -648,5 +653,125 @@ describe('批量培养界面渲染', () => {
     const upload = buildPendingSettleUploadSnapshot(g, { playerId: p1.id, sessionStub: stub })
     expect(upload.training[p1.id]).toEqual(stub)
     expect(g.training[p1.id]).toBeUndefined()
+  })
+
+  it('批量培养一键设置培养点与技能书：仅作用于已选球员（未选时作用于全队），自动跳过不适用技能书并支持套用方案与 UI 渲染', () => {
+    const prevGame = game
+    const prevTab = ui.trainingTab
+    const prevConfigs = ui.batchPlayerConfigs
+    const prevOpen = ui.batchGlobalBooksOpen
+    const prevKeys = ui.batchGlobalBookKeys
+    const prevTier = ui.batchGlobalBookTier
+    const prevPresetId = ui.batchGlobalPresetId
+    try {
+      const g = createWorldGame(2099)
+      g.legendBooks = [
+        { id: 'lg_drill_master', tier: 'rainbow' },
+        { id: 'lg_physical_gift', tier: 'gold' },
+      ]
+      const eligible = eligibleBatchPlayers(g)
+      const gk = eligible.find((p) => p.positions.GK > 0)!
+      const fieldPlayers = eligible.filter((p) => p.positions.GK === 0)
+      const f1 = fieldPlayers[0]
+      const f2 = fieldPlayers[1]
+      expect(gk).toBeTruthy()
+      expect(f1).toBeTruthy()
+      expect(f2).toBeTruthy()
+
+      // 1. 未勾选任何球员时：一键培养点作用于全队可制卡球员
+      const allPoints = applyBatchGlobalPoints({}, eligible, 20)
+      expect(allPoints.usedSelection).toBe(false)
+      expect(allPoints.points).toBe(20)
+      expect(allPoints.targetIds.length).toBe(eligible.length)
+      expect(allPoints.configs[gk.id]?.points).toBe(20)
+      expect(allPoints.configs[f1.id]?.points).toBe(20)
+
+      // 2. 勾选部分球员时：一键培养点与目标选择器仅作用于已选球员
+      const partialConfigs: Record<string, BatchPlayerConfig> = {
+        ...allPoints.configs,
+        [gk.id]: { selected: true, rounds: 1, points: 20 },
+        [f1.id]: { selected: true, rounds: 2, points: 20 },
+      }
+      const selPoints = applyBatchGlobalPoints(partialConfigs, eligible, 30)
+      expect(selPoints.usedSelection).toBe(true)
+      expect(selPoints.points).toBe(30)
+      expect(selPoints.targetIds).toEqual(expect.arrayContaining([gk.id, f1.id]))
+      expect(selPoints.targetIds.length).toBe(2)
+      expect(selPoints.configs[gk.id].points).toBe(30)
+      expect(selPoints.configs[f1.id].points).toBe(30)
+      expect(selPoints.configs[f2.id].points).toBe(20)
+
+      const { targets, usedSelection } = batchGlobalTargets(eligible, selPoints.configs)
+      expect(usedSelection).toBe(true)
+      expect(targets.map((p) => p.id).sort()).toEqual([gk.id, f1.id].sort())
+
+      // 3. 一键配书（含旧低档 key 升级 + GK 自动跳过外场专属书 lg_physical_gift）
+      const appliedBooks = applyBatchTrainingBooks(
+        g,
+        [gk.id, f1.id],
+        ['lg_drill_master:gold', 'lg_physical_gift:gold'],
+        false,
+      )
+      expect(appliedBooks).toMatchObject({
+        ok: true,
+        updatedCount: 2,
+        partialCount: 1,
+        skippedCount: 0,
+        chosenCount: 2,
+      })
+      expect(g.trainingBooksByPlayer?.[f1.id]).toEqual(['lg_drill_master:rainbow', 'lg_physical_gift:gold'])
+      expect(g.trainingBooksByPlayer?.[gk.id]).toEqual(['lg_drill_master:rainbow'])
+
+      // 4. 一键清空技能书
+      const cleared = applyBatchTrainingBooks(g, [gk.id, f1.id], [], false)
+      expect(cleared.updatedCount).toBe(2)
+      expect(g.trainingBooksByPlayer?.[f1.id]).toEqual([])
+      expect(g.trainingBooksByPlayer?.[gk.id]).toEqual([])
+
+      // 5. 一键套用技能书方案
+      const saved = storeTrainingBookPreset(g, null, '全队通用套', ['lg_drill_master', 'lg_physical_gift'])
+      expect(saved.preset).toBeTruthy()
+      const presetRes = applyBatchTrainingBookPreset(g, [gk.id, f1.id], saved.preset!.id, false)
+      expect(presetRes.ok).toBe(true)
+      if (presetRes.ok) {
+        expect(presetRes.presetName).toBe('全队通用套')
+        expect(presetRes.updatedCount).toBe(2)
+        expect(presetRes.partialCount).toBe(1)
+        expect(presetRes.missingCount).toBe(0)
+      }
+      expect(g.trainingBooksByPlayer?.[f1.id]).toEqual(['lg_drill_master:rainbow', 'lg_physical_gift:gold'])
+      expect(g.trainingBooksByPlayer?.[gk.id]).toEqual(['lg_drill_master:rainbow'])
+
+      // 6. 渲染批量培养界面与统一配书弹窗
+      setGame(g)
+      ui.trainingTab = 'batch'
+      ui.batchPlayerConfigs = selPoints.configs
+      ui.batchGlobalPresetId = saved.preset!.id
+      const pageHtml = renderTraining()
+      expect(pageHtml).toContain('统一培养点：')
+      expect(pageHtml).toContain('data-action="batch-global-points"')
+      expect(pageHtml).toContain('统一技能书：')
+      expect(pageHtml).toContain('data-action="batch-global-books-open"')
+      expect(pageHtml).toContain('data-action="batch-global-books-preset"')
+      expect(pageHtml).toContain('data-action="batch-global-books-clear"')
+
+      ui.batchGlobalBooksOpen = true
+      ui.batchGlobalBookKeys = ['lg_drill_master:rainbow']
+      ui.batchGlobalBookTier = 'ALL'
+      const modalHtml = renderBatchGlobalBookOverlay()
+      expect(modalHtml).toContain('统一配置技能书')
+      expect(modalHtml).toContain('已选 2 名球员')
+      expect(modalHtml).toContain('data-action="batch-global-books-apply"')
+      expect(modalHtml).toContain('data-batch-global-book-toggle="lg_drill_master:rainbow"')
+      expect(modalHtml).toContain('data-action="batch-global-books-load-preset"')
+    } finally {
+      setGame(prevGame)
+      ui.trainingTab = prevTab
+      ui.batchPlayerConfigs = prevConfigs
+      ui.batchGlobalBooksOpen = prevOpen
+      ui.batchGlobalBookKeys = prevKeys
+      ui.batchGlobalBookTier = prevTier
+      ui.batchGlobalPresetId = prevPresetId
+    }
   })
 })

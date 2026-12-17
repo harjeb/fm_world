@@ -4,10 +4,10 @@ import { aiCommittedFunds, type AITransferCommitment } from './ai-transfer-commi
 import { caOf, PLAYABLE_PROFICIENCY } from './ca.ts'
 import { FORMATIONS } from './data/formations.ts'
 import { detailedPositionValue, effectiveSlotPosition } from './detailed-positions.ts'
-import { repairAIStartingLineup } from './squad.ts'
-import { AI_BUY_RESERVE_START_SEASON, aiBuyDayOf, aiBuysLeft, aiBuysUsed } from './transfer-rules.ts'
-import { summarizeAISquadStats } from './ai-club.ts'
-import type { AIClubState, AITeam, Player, SeasonState } from './types.ts'
+import { AI_TARGET_SQUAD, repairAIStartingLineup } from './squad.ts'
+import { AI_BUY_RESERVE_START_SEASON, aiBuyDayOf, aiBuysLeft, aiBuysUsed, aiSaleReplacementCreditsOf } from './transfer-rules.ts'
+import { AI_FILL_MIN_CA, primaryPosition, summarizeAISquadStats } from './ai-club.ts'
+import type { AIClubState, AITeam, Player, SeasonState, TierId } from './types.ts'
 
 export const AI_RECRUITMENT_POLICY = {
   // 每个战术槽位需要一个独立备选，包括门将；优先级按修复一套或两套阵容的覆盖率区分。
@@ -30,9 +30,10 @@ export function settledLocalRecruitmentRound(season: Pick<SeasonState, 'fixtures
 }
 
 type RecruitmentInput = {
-  team: Pick<AITeam, 'players' | 'lineup'>
+  team: Pick<AITeam, 'players' | 'lineup'> & { tier?: TierId }
   state: AIClubState
   season: number
+  tier?: TierId
   settledRound?: number
   now: number
   /** 可选自由市场交易日（用于每日 3 人限额判断，缺省按 now 计算）。 */
@@ -43,7 +44,8 @@ type RecruitmentInput = {
   commitments?: readonly AITransferCommitment[]
 }
 
-export function aiRecruitmentContext({ team, state, season, settledRound, now, buyDay, ignoreDailyLimit = false, availability, commitments = [] }: RecruitmentInput) {
+export function aiRecruitmentContext({ team, state, season, tier, settledRound, now, buyDay, ignoreDailyLimit = false, availability, commitments = [] }: RecruitmentInput) {
+  const clubTier: TierId | undefined = tier ?? team.tier
   const usesPriorities = season >= AI_BUY_RESERVE_START_SEASON
   const roundKnown = settledRound !== undefined && Number.isFinite(settledRound)
   // 旧档缺阶段时保留普通额度；缺任一账本或阶段时关闭紧急预留资格。
@@ -125,18 +127,40 @@ export function aiRecruitmentContext({ team, state, season, settledRound, now, b
   const emergencyBuysLeft = usesPriorities && roundKnown && availabilityKnown
     ? aiBuysLeft(state, season, commitments.length, { round, day, reserve: true, emergency: true, ignoreDaily: ignoreDailyLimit })
     : ordinaryBuysLeft
-  const maxBuysLeft = emergencyBuysLeft > ordinaryBuysLeft && getProjectedStarting().missing && getEmergencyStarting().missing
+  const saleCredits = aiSaleReplacementCreditsOf(state, season)
+  const effectiveRound = roundKnown ? settledRound! : (round ?? 1)
+  const activeReplacementPositions = new Set(
+    (state.replacementNeeds ?? [])
+      .filter((item) => item.season === season && item.untilRound >= Math.max(1, effectiveRound))
+      .map((item) => item.position),
+  )
+  const replacementEligible = saleCredits > 0 && (
+    projected.length < AI_TARGET_SQUAD
+    || activeReplacementPositions.size > 0
+    || getProjectedDepth().missing > 0
+  )
+  const replacementBuysLeft = replacementEligible ? Math.max(0, saleCredits - commitments.length) : 0
+  const baseMaxBuysLeft = emergencyBuysLeft > ordinaryBuysLeft && getProjectedStarting().missing && getEmergencyStarting().missing
     ? emergencyBuysLeft
     : ordinaryBuysLeft
+  const maxBuysLeft = Math.max(baseMaxBuysLeft, replacementBuysLeft)
+  const replacementMatches = (player: Player) =>
+    replacementBuysLeft > 0 && (
+      projected.length < AI_TARGET_SQUAD
+      || activeReplacementPositions.has(primaryPosition(player))
+      || (isAvailable(player, true) && getProjectedDepth().improves(player))
+    )
   const buysLeft = (player: Player) => {
-    const emergency = maxBuysLeft > ordinaryBuysLeft && fillsStarting(player) && getEmergencyStarting().improves(player)
-    return emergency ? maxBuysLeft : ordinaryBuysLeft
+    const emergency = emergencyBuysLeft > ordinaryBuysLeft && fillsStarting(player) && getEmergencyStarting().improves(player)
+    const normal = emergency ? emergencyBuysLeft : ordinaryBuysLeft
+    return replacementMatches(player) ? Math.max(normal, replacementBuysLeft) : normal
   }
+  const usesReplacementCredit = (player: Player) => replacementMatches(player)
   let cachedSquadStats: ReturnType<typeof summarizeAISquadStats> | undefined
   return {
-    team, usesPriorities, availabilityKnown, settledRoundKnown: roundKnown, settledRound: round,
+    team, tier: clubTier, usesPriorities, availabilityKnown, settledRoundKnown: roundKnown, settledRound: round,
     season, balance: state.economy.balance, seasonTargetCap: state.ffp?.seasonTargetCap,
-    current, projected, projectedIds,
+    current, projected, projectedIds, saleCredits, activeReplacementPositions,
     get projectedAvailable() { return getProjectedAvailable() },
     isAvailable,
     get currentStarting() { return getCurrentStarting() },
@@ -146,7 +170,7 @@ export function aiRecruitmentContext({ team, state, season, settledRound, now, b
     fillsStarting,
     get squadStats() { return (cachedSquadStats ??= summarizeAISquadStats(projected)) },
     commitments, committedFunds, availableBudget: state.economy.balance - committedFunds,
-    spentSlots: aiBuysUsed(state, season), ordinaryBuysLeft, maxBuysLeft, buysLeft,
+    spentSlots: aiBuysUsed(state, season), ordinaryBuysLeft, maxBuysLeft, buysLeft, usesReplacementCredit,
   }
 }
 
@@ -172,27 +196,57 @@ export function rankAIRecruitmentCandidates<T extends Candidate>(context: Recrui
       star: Boolean(player.starKey || (player.era && player.era !== 'random')),
     }]
   }) : []
+  const eliteStarCount = context.projected.filter((player) =>
+    Boolean(player.starKey || (player.era && player.era !== 'random'))
+    && caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0) >= 260,
+  ).length
+  const topFlight = context.tier === 'champions' || context.tier === 'division1'
   const ambitiousRich = context.season >= 5 && (
     (context.seasonTargetCap !== undefined && context.seasonTargetCap >= 980_000)
     || context.balance >= 80_000_000
+    || (topFlight && context.balance >= 25_000_000)
+    || (topFlight && eliteStarCount < 4 && context.balance >= 12_000_000)
   )
+  const isFinishedLowYouth = (player: Player, ca: number): boolean => {
+    if (!player.youthOrigin) return false
+    const dev = player.youthOrigin.development
+    const growingTarget = dev && dev.settledAt < dev.endsAt ? dev.targetCa : 0
+    return Math.max(ca, growingTarget) < AI_FILL_MIN_CA
+  }
+  const squadAvgBaseCa = context.projected.length
+    ? context.projected.reduce((sum, player) => sum + caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0), 0) / context.projected.length
+    : AI_FILL_MIN_CA
+  const backupMinCa = Math.min(AI_FILL_MIN_CA, Math.max(150, Math.round(squadAvgBaseCa - 45)))
   return candidates.flatMap((candidate): { candidate: T; priority?: AIRecruitmentPriority; improvement: number }[] => {
     const { player, ca } = candidate
     if (context.projectedIds.has(player.id)) return []
     if (!context.usesPriorities) return [{ candidate, improvement: ca }]
-    if (context.fillsStarting(player)) return [{ candidate, priority: 'starter', improvement: 1 }]
+    const isStar = Boolean(player.starKey || (player.era && player.era !== 'random'))
+    const matchesReplacementPos = context.activeReplacementPositions.has(primaryPosition(player))
+    const qualityScore = Math.round(ca) + (isStar ? 18 : 0) + (matchesReplacementPos ? 14 : 0)
+    if (context.fillsStarting(player)) return [{ candidate, priority: 'starter', improvement: qualityScore }]
     if (context.currentStarting.improves(player) && context.projectedStarting.missing < context.currentStarting.missing) return []
-    if (context.isAvailable(player, true) && context.depth.improves(player)) return [{ candidate, priority: 'backup', improvement: 1 }]
+    if (context.isAvailable(player, true) && context.depth.improves(player) && !isFinishedLowYouth(player, ca) && ca >= backupMinCa) {
+      return [{ candidate, priority: 'backup', improvement: qualityScore }]
+    }
     if (context.currentDepth.improves(player) && context.depth.missing < context.currentDepth.missing) return []
     if (!context.isAvailable(player)) return []
+    if ((context.projected.length < AI_TARGET_SQUAD || context.saleCredits > 0) && matchesReplacementPos && ca >= AI_FILL_MIN_CA) {
+      return [{ candidate, priority: 'backup', improvement: qualityScore }]
+    }
+    if (context.projected.length < AI_TARGET_SQUAD && context.saleCredits > 0 && ca >= AI_FILL_MIN_CA) {
+      return [{ candidate, priority: 'backup', improvement: qualityScore }]
+    }
     const matching = starters.filter(slot => (player.positions.GK > 0) === (slot.position === 'GK')
       && detailedPositionValue(player, slot.position) >= PLAYABLE_PROFICIENCY)
     const upgrade = Math.max(0, ...matching.map(slot => ca - slot.ca))
-    const isStar = Boolean(player.starKey || (player.era && player.era !== 'random'))
-    const richUpgradeOk = ambitiousRich && isStar && matching.some(slot =>
-      ca - slot.ca >= 3 || (!slot.star && ca >= slot.ca - 3) || (slot.age >= 29 && (player.age ?? 24) <= 26 && ca >= slot.ca - 3))
+    const richUpgradeOk = ambitiousRich && isStar && ca >= 235 && matching.some(slot =>
+      (ca >= 245 && ca - slot.ca >= 3)
+      || (!slot.star && ca >= slot.ca - 3)
+      || (ca >= 245 && slot.age >= 29 && (player.age ?? 24) <= 26 && ca >= slot.ca - 3))
     if (!richUpgradeOk && upgrade < Math.max(AI_RECRUITMENT_POLICY.minimumUpgradeCa, ca * AI_RECRUITMENT_POLICY.minimumUpgradeRatio)) return []
-    return [{ candidate, priority: 'upgrade', improvement: Math.max(upgrade, richUpgradeOk ? 4 : 0) }]
+    const eliteStarBonus = isStar && ca >= 260 ? Math.round((ca - 250) * 0.6) : 0
+    return [{ candidate, priority: 'upgrade', improvement: Math.max(upgrade, richUpgradeOk ? 4 : 0) + eliteStarBonus }]
   }).sort((a, b) => (a.priority && b.priority ? priorityOrder[a.priority] - priorityOrder[b.priority] : 0)
     || b.improvement - a.improvement || a.candidate.price - b.candidate.price || a.candidate.player.id.localeCompare(b.candidate.player.id))
 }

@@ -13,6 +13,7 @@ import type { AgentAvailabilityIntel, ClubEnquiryIntel } from '../game/transfer-
 import type { LegendTeamDef } from '../game/data/legend-teams.ts'
 import type { YouthGuidanceId } from '../game/youth-guidance.ts'
 import type { RoutinePhase, RoutineSide, SetPieceType } from '../game/set-piece-routines.ts'
+import type { SchedulePollOptionId } from '../game/poll.ts'
 
 /** 谈判弹窗的状态：报价和承诺放在这里，支持多阶段 FM 结构化谈判、代理最高竞价与条款商谈。 */
 export type NegotiationDraft = {
@@ -85,6 +86,8 @@ export type UIState = {
   /** 商店「属性突破书」每项当前选中的目标球员 ID（仅界面状态）。 */
   shopBreakthroughPlayerIds: Partial<Record<AttrKey, string>>
   transferTab: TransferTab
+  scoutReportPage: number
+  scoutExpeditionPage: number
   clubSearch: string
   clubPos: PositionFilter
   clubSort: FreeTransferSortKey
@@ -173,6 +176,11 @@ export type UIState = {
   /** 球员名单与批量培养共用的技能书配置弹窗。 */
   batchBookPlayerId: string | null
   batchBookTier: SkillTier | 'ALL'
+  /** 批量培养统一配书弹窗状态。 */
+  batchGlobalBooksOpen: boolean
+  batchGlobalBookKeys: string[]
+  batchGlobalBookTier: SkillTier | 'ALL'
+  batchGlobalPresetId: number | null
   trainingBookPresetId: number | null
   trainingBookPresetEditor: { id: number | null; name: string; bookIds: SkillId[]; tier: SkillTier | 'ALL' } | null
   /** 开始前确认终止的全队未完成培养；联机时记录预览版本。 */
@@ -266,6 +274,13 @@ export type UIState = {
   chatAssistantDetailMsgId: string | null
   /** 手机端底部“全部页面”导航抽屉是否打开。 */
   mobileNavOpen: boolean
+  /** 总览全服赛程投票卡片本地草稿状态（防止后台 SSE 刷新打断正在选择或输入的内容）。 */
+  pollDraftPollId: string | null
+  pollSelectedOption: SchedulePollOptionId | null
+  pollCommentDraft: string
+  pollSubmitting: boolean
+  pollError: string
+  pollCollapsed: boolean | null
   completing: boolean
   accountOpen: boolean
   accountBusy: boolean
@@ -325,6 +340,8 @@ export const ui: UIState = {
   shopYouthPlayerIds: {},
   shopBreakthroughPlayerIds: {},
   transferTab: 'market',
+  scoutReportPage: 0,
+  scoutExpeditionPage: 0,
   clubSearch: '',
   clubPos: 'ALL',
   clubSort: 'ca',
@@ -396,6 +413,10 @@ export const ui: UIState = {
   batchRecycleRule: { enabled: false, maxCa: 500 },
   batchBookPlayerId: null,
   batchBookTier: 'ALL',
+  batchGlobalBooksOpen: false,
+  batchGlobalBookKeys: [],
+  batchGlobalBookTier: 'ALL',
+  batchGlobalPresetId: null,
   trainingBookPresetId: null,
   trainingBookPresetEditor: null,
   batchStartConfirm: null,
@@ -462,6 +483,12 @@ export const ui: UIState = {
   bestXiPoster: null,
   chatAssistantDetailMsgId: null,
   mobileNavOpen: false,
+  pollDraftPollId: null,
+  pollSelectedOption: null,
+  pollCommentDraft: '',
+  pollSubmitting: false,
+  pollError: '',
+  pollCollapsed: null,
   completing: false,
   accountOpen: false,
   accountBusy: false,

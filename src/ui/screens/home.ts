@@ -1,7 +1,7 @@
 import { scoutPreview } from '../season-features.ts'
 import { pendingAchievementRewards } from '../achievement-rewards.ts'
 import { UNPAID_PERFORMANCE, economyOf, wageArrearsOf } from '../../game/economy.ts'
-import { FFP_START_SEASON, previewGameFfp } from '../../game/ffp.ts'
+import { FFP_START_SEASON, ffpOverviewAlert, previewGameFfp } from '../../game/ffp.ts'
 import { matchEdition, transferEdition, type Story } from '../../game/football-news.ts'
 import { FORMATIONS } from '../../game/data/formations.ts'
 import { PLAYER_TEAM_ID, inPostseason, nextSeasonCountdown, roundKickoffAt, shortCountdown, teamName } from '../../game/season.ts'
@@ -14,6 +14,7 @@ import { BOARD_AMBITION_META, BOARD_CHOICE_MAX_ROUND, boardEffectiveWageCap, can
 import { achievementSummary } from '../../game/achievements.ts'
 import { legendCupMetaById } from '../../game/data/legend-cup-teams.ts'
 import { isOnlineMode, onlineState, serverNow } from '../../online.ts'
+import { POLL_COMMENT_MAX_LENGTH, POLL_COMMENT_MIN_LENGTH_OTHER, formatPollCountdown, normalizePollComment, type PollClientView, type SchedulePollOptionId } from '../../game/poll.ts'
 import { assetUrl, boardMarkings, boardSpot, caHeat, clubLook, crest, distinctKit, emptyState, environmentVisualBadge, formPills, humanMark, icon, injuryLabel, leagueTable, meter, pageHead, panel, recordResult, resultPill, styledClubName, tag, teamForm, tile } from '../components.ts'
 import { isHighOffer } from '../../game/transfers.ts'
 import { countdownText, esc, kickoffTimeLabel, matchModeLabel, playerCA, pveModeLabel, seasonCupRoundLabel, shortName } from '../format.ts'
@@ -298,6 +299,16 @@ function inboxItems(): InboxItem[] {
   if (game.roster.length > SQUAD_LIMIT) {
     items.push({ tone: 'bad', icon: 'alert', title: `阵容超编 ${game.roster.length} / ${SQUAD_LIMIT}`, detail: `裁掉 ${game.roster.length - SQUAD_LIMIT} 人才能进入比赛。`, attrs: 'data-nav="transfer"' })
   }
+  const ffpAlertState = ffpOverviewAlert(game, isOnlineMode() ? onlineState.user?.id : undefined)
+  if (ffpAlertState) {
+    items.push({
+      tone: ffpAlertState.severity,
+      icon: 'alert',
+      title: ffpAlertState.inboxTitle,
+      detail: ffpAlertState.inboxDetail,
+      attrs: 'data-action="go-club" data-tab="ffp"',
+    })
+  }
   const retiring = game.roster.filter((player) => isRetiringThisSeason(game, player))
   if (retiring.length) {
     const names = retiring.slice(0, 3).map((player) => player.name).join('、')
@@ -480,6 +491,154 @@ function achievementAlert(): string {
   </section>`
 }
 
+/** FFP 注册与薪资帽异常/开季前 6 轮窗口提示：直达「俱乐部 → FFP 薪资帽」。 */
+function ffpAlert(): string {
+  const alert = ffpOverviewAlert(game, isOnlineMode() ? onlineState.user?.id : undefined)
+  if (!alert) return ''
+  const bad = alert.severity === 'bad'
+  const lineupBtn = alert.unregisteredInLineup.length > 0
+    ? `<button class="btn small" data-nav="lineup">调整阵容 ${icon('right', 12)}</button>`
+    : ''
+  const ffpBtn = `<button class="btn small ${bad ? 'danger' : 'primary'}" data-action="go-club" data-tab="ffp">前往 FFP 注册 ${icon('right', 12)}</button>`
+  return `<section class="offer-alert ${bad ? 'arrears-alert ffp-alert-bad' : 'ffp-alert-warn'}" role="${bad ? 'alert' : 'status'}">
+    <div class="offer-alert-head">${icon('alert', 18)}<b>${esc(alert.title)}</b>
+      <span class="muted">${esc(alert.detail)}</span>
+      <span class="ffp-alert-actions">${lineupBtn}${ffpBtn}</span></div>
+  </section>`
+}
+
+function schedulePollCollapseKey(pollId: string): string {
+  return `fm-poll-collapsed:${pollId}:${onlineState.user?.id ?? 'guest'}`
+}
+
+export function readPollCollapsedPreference(pollId: string): boolean {
+  if (typeof localStorage === 'undefined') return false
+  try {
+    return localStorage.getItem(schedulePollCollapseKey(pollId)) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function writePollCollapsedPreference(pollId: string, collapsed: boolean): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    if (collapsed) localStorage.setItem(schedulePollCollapseKey(pollId), '1')
+    else localStorage.removeItem(schedulePollCollapseKey(pollId))
+  } catch {
+    // 忽略浏览器隐私模式存储限制
+  }
+}
+
+export function syncPollDraftState(poll: PollClientView): { selected: SchedulePollOptionId | null; comment: string; collapsed: boolean } {
+  const draftKey = `${poll.pollId}:${onlineState.user?.id ?? 'guest'}`
+  if (ui.pollDraftPollId !== draftKey) {
+    ui.pollDraftPollId = draftKey
+    ui.pollSelectedOption = poll.myVote?.optionId ?? null
+    ui.pollCommentDraft = poll.myVote?.comment ?? ''
+    ui.pollError = ''
+    ui.pollCollapsed = poll.myVote ? readPollCollapsedPreference(poll.pollId) : false
+  }
+  const collapsed = ui.pollCollapsed ?? false
+  return {
+    selected: ui.pollSelectedOption,
+    comment: ui.pollCommentDraft,
+    collapsed,
+  }
+}
+
+/** 总览 48 小时赛程节奏调查问卷卡片（仅联机有效期内显示）。 */
+export function schedulePollCard(): string {
+  if (!isOnlineMode() || !onlineState.poll) return ''
+  const poll = onlineState.poll
+  const t = serverNow()
+  if (t >= poll.displayUntil) return ''
+  const { selected, comment, collapsed } = syncPollDraftState(poll)
+  const isOpen = poll.isOpen && t < poll.closesAt
+  const myVote = poll.myVote
+  const showResults = !isOpen || Boolean(myVote) || poll.resultsVisible
+  const remainingText = isOpen ? `剩余 ${formatPollCountdown(poll.closesAt - t)}` : '投票已截止'
+  const myOption = myVote ? poll.options.find((item) => item.id === myVote.optionId) : undefined
+
+  if (myVote && collapsed) {
+    return `<section class="offer-alert poll-card poll-collapsed" role="region" aria-label="${esc(poll.title)}" data-key="poll-${esc(poll.pollId)}-collapsed">
+      <div class="offer-alert-head poll-head">
+        ${icon('flag', 18)}
+        <b>${esc(poll.title)}</b>
+        <span class="tag good">已投票：${esc(myOption?.label ?? myVote.optionId)}</span>
+        <span class="muted">${isOpen ? `<span data-poll-countdown-end="${poll.closesAt}">${esc(remainingText)}</span>` : '已截止'} · 已有 ${poll.totalVotes} 人参与</span>
+        <button type="button" class="btn small ghost" data-action="poll-toggle-collapse">${isOpen ? '查看/修改' : '展开结果'}</button>
+      </div>
+    </section>`
+  }
+
+  const normalizedDraft = normalizePollComment(comment)
+  const needsComment = selected === 'other'
+  const commentValid = !needsComment || normalizedDraft.length >= POLL_COMMENT_MIN_LENGTH_OTHER
+  const unchanged = Boolean(
+    myVote
+    && selected === myVote.optionId
+    && normalizedDraft === (myVote.comment ?? ''),
+  )
+  const canSubmit = isOpen && !ui.pollSubmitting && selected !== null && commentValid && !unchanged
+
+  const optionsHtml = poll.options.map((opt) => {
+    const count = poll.counts[opt.id] ?? 0
+    const pct = poll.totalVotes > 0 ? Math.round((count / poll.totalVotes) * 100) : 0
+    const isPicked = selected === opt.id
+    const isMySaved = myVote?.optionId === opt.id
+    return `<button type="button" class="poll-option${isPicked ? ' is-selected' : ''}${isMySaved ? ' is-mine' : ''}" data-action="poll-select" data-poll-option="${esc(opt.id)}" aria-pressed="${isPicked}" ${isOpen ? '' : 'disabled'}>
+      <div class="poll-opt-top">
+        <span class="poll-radio" aria-hidden="true"><i></i></span>
+        <span class="poll-opt-title">${esc(opt.label)}</span>
+        ${isMySaved ? '<span class="tag good">我的选择</span>' : ''}
+        ${showResults ? `<span class="poll-opt-stat num-text">${count} 票 · ${pct}%</span>` : ''}
+      </div>
+      <p class="poll-opt-desc">${esc(opt.description)}</p>
+      ${showResults ? `<span class="poll-bar"><i style="width:${pct}%"></i></span>` : ''}
+    </button>`
+  }).join('')
+
+  const commentBox = isOpen && needsComment
+    ? `<div class="poll-comment-box" data-key="poll-comment-wrap">
+        <label class="poll-comment-label" for="poll-comment-input">
+          <span>填写您的赛程建议（必填，${POLL_COMMENT_MIN_LENGTH_OTHER}–${POLL_COMMENT_MAX_LENGTH} 字）</span>
+          <small class="muted num-text" data-poll-char-count>${normalizedDraft.length}/${POLL_COMMENT_MAX_LENGTH}</small>
+        </label>
+        <textarea id="poll-comment-input" class="poll-comment-input" rows="2" maxlength="${POLL_COMMENT_MAX_LENGTH}" placeholder="例如：希望保留 10:00 / 16:00 / 22:00 每天 3 轮，或周末加场等建议…" data-key="poll-comment-input">${esc(comment)}</textarea>
+      </div>`
+    : ''
+
+  const savedCommentPreview = myVote?.optionId === 'other' && myVote.comment
+    ? `<p class="poll-saved-note muted small">已提交的补充意见：「${esc(myVote.comment)}」</p>`
+    : ''
+
+  const submitLabel = ui.pollSubmitting
+    ? '提交中…'
+    : myVote
+      ? (unchanged ? '已提交当前选择' : '更新投票')
+      : '提交投票'
+
+  return `<section class="offer-alert poll-card${isOpen ? '' : ' is-closed'}" role="region" aria-label="${esc(poll.title)}" data-key="poll-${esc(poll.pollId)}">
+    <div class="offer-alert-head poll-head">
+      ${icon('flag', 18)}
+      <b>${esc(poll.title)}</b>
+      <span class="tag ${isOpen ? 'info' : ''}">${isOpen ? `<span data-poll-countdown-end="${poll.closesAt}">${esc(remainingText)}</span>` : '已截止'}</span>
+      <span class="muted">已有 <b class="num-text">${poll.totalVotes}</b> 位教练参与${showResults ? (myVote ? (isOpen ? ' · 可随时修改至截止' : ' · 感谢参与') : '') : ' · 投票后可查看当前结果'}</span>
+      ${myVote ? `<button type="button" class="btn small ghost" data-action="poll-toggle-collapse">收起</button>` : ''}
+    </div>
+    <p class="poll-desc muted">${esc(poll.description)}</p>
+    <div class="poll-options" role="radiogroup" aria-label="${esc(poll.title)}">${optionsHtml}</div>
+    ${commentBox}
+    ${savedCommentPreview}
+    ${ui.pollError ? `<p class="poll-error" role="alert">${esc(ui.pollError)}</p>` : ''}
+    ${isOpen ? `<div class="poll-actions">
+      <button type="button" class="btn primary small" data-action="poll-submit" ${canSubmit ? '' : 'disabled'}>${submitLabel}</button>
+      ${myVote ? '<span class="muted small">已记录您的意向，截止前修改选项后点击「更新投票」即可覆盖。</span>' : '<span class="muted small">请先点选上方任意一项，点击「提交投票」后即可查看当前实时投票结果。</span>'}
+    </div>` : '<p class="muted small">48 小时意见收集已结束，以上为本次最终统计结果。</p>'}
+  </section>`
+}
+
 export function renderHome(): string {
   const look = clubLook(PLAYER_TEAM_ID)
   return `
@@ -493,10 +652,12 @@ export function renderHome(): string {
       accent: look.color,
     })}
     ${wageArrearsAlert()}
+    ${ffpAlert()}
     ${retirementAlert()}
     ${offerAlert()}
     ${boardAlert()}
     ${achievementAlert()}
+    ${schedulePollCard()}
     <div class="dash">
       ${nextMatchPanel()}
       ${clubStatusPanel()}

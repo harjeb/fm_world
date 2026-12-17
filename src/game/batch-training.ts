@@ -1,10 +1,15 @@
-import type { GameState, Player, PlayerCard, Position, TrainingSession } from './types.ts'
+import type { GameState, LegendBook, Player, PlayerCard, Position, TrainingSession } from './types.ts'
 import { caOf } from './ca.ts'
-import { cardsOf } from './cards.ts'
+import { cardsOf, untrainedPlayer } from './cards.ts'
 import { currentEnergy } from './energy.ts'
 import { isYouthTrainee } from './youth.ts'
 import { TRAINING_ENERGY_COST, TRAINING_POINT_TIERS, trainingActionsTotal } from './training.ts'
-import { autoTrainingConfig, autoTrainingStep, trainingBookLoadout } from './actions.ts'
+import { autoTrainingConfig, autoTrainingStep, maxTrainingBooks, trainingBookLoadout } from './actions.ts'
+import { basicSkillsFor } from './data/skills.ts'
+import { bookKey, upgradeTrainingBookKeys } from './legend-books.ts'
+import { canChooseTrainingBook } from './legend-learning.ts'
+import { trainingBookPresets } from './training-book-presets.ts'
+import { saveGame } from './state.ts'
 
 /** 每培养好一名球员的一轮需要等待的串行时长（毫秒），非瞬间完成。 */
 export const BATCH_ROUND_DURATION_MS = 4000
@@ -524,6 +529,113 @@ export function createPendingSettleSessionStub(session: TrainingSession): Traini
 /** 联机模式下仅在存在进行中的本地非预模拟比赛且无待确认轮末结算时，pagehide/beforeunload 才触发全量 PUT /api/game。 */
 export function shouldFlushActiveMatchOnline(game: GameState, hasPendingBatchSettle: boolean): boolean {
   return !!(game.activeMatch && !game.activeMatch.preplayed) && !hasPendingBatchSettle
+}
+
+/** 一键为已勾选球员（若未勾选则为全部可培养球员）统一设置每轮培养点。 */
+export function applyBatchGlobalPoints(
+  configs: Record<string, BatchPlayerConfig>,
+  players: readonly Player[],
+  rawPoints: unknown,
+): { configs: Record<string, BatchPlayerConfig>; points: BatchPointsSetting; targetIds: string[]; usedSelection: boolean } {
+  const points = normalizeBatchPoints(rawPoints)
+  const hasSelected = players.some((player) => batchConfigFor(configs, player.id).selected)
+  const next: Record<string, BatchPlayerConfig> = { ...configs }
+  const targetIds: string[] = []
+  for (const player of players) {
+    const cur = batchConfigFor(next, player.id)
+    if (!hasSelected || cur.selected) {
+      next[player.id] = { ...cur, points }
+      targetIds.push(player.id)
+    }
+  }
+  return { configs: next, points, targetIds, usedSelection: hasSelected }
+}
+
+/** 返回当前一键操作（次数/培养点/技能书）的作用对象：有勾选则仅作用于已勾选球员，否则作用于全部可制卡球员。 */
+export function batchGlobalTargets(
+  players: readonly Player[],
+  configs: Record<string, BatchPlayerConfig>,
+): { targets: Player[]; usedSelection: boolean } {
+  const selected = players.filter((player) => batchConfigFor(configs, player.id).selected)
+  return selected.length > 0
+    ? { targets: selected, usedSelection: true }
+    : { targets: [...players], usedSelection: false }
+}
+
+export type BatchBookApplyResult = {
+  ok: true
+  updatedCount: number
+  partialCount: number
+  skippedCount: number
+  chosenCount: number
+}
+
+/**
+ * 一键批量配置技能书：自动按当前库存升级稀有度并按每名球员的位置/基础技能池过滤，
+ * 不适用的技能书只对该球员自动跳过，不会阻断整批配置。
+ */
+export function applyBatchTrainingBooks(
+  game: GameState,
+  playerIds: readonly string[],
+  rawKeys: readonly string[],
+  persist = true,
+): BatchBookApplyResult {
+  const maxBooks = maxTrainingBooks(game)
+  const upgraded = upgradeTrainingBookKeys(game, [...rawKeys])
+  const chosen: LegendBook[] = []
+  const seenSkillIds = new Set<string>()
+  for (const key of upgraded) {
+    const found = game.legendBooks?.find((book) => bookKey(book) === key)
+    if (!found || seenSkillIds.has(found.id)) continue
+    seenSkillIds.add(found.id)
+    chosen.push(found)
+    if (chosen.length >= maxBooks) break
+  }
+
+  const nextByPlayer: Record<string, string[]> = { ...(game.trainingBooksByPlayer ?? {}) }
+  let updatedCount = 0
+  let partialCount = 0
+  let skippedCount = 0
+  for (const playerId of playerIds) {
+    const player = game.roster.find((item) => item.id === playerId)
+    if (!player || isYouthTrainee(player)) continue
+    const base = untrainedPlayer(player)
+    const basic = new Set<string>(basicSkillsFor(base))
+    const compatible = chosen
+      .filter((book) => !basic.has(book.id) && canChooseTrainingBook(base, book).ok)
+      .slice(0, maxBooks)
+      .map(bookKey)
+    nextByPlayer[player.id] = compatible
+    updatedCount++
+    if (chosen.length > 0) {
+      if (compatible.length === 0) skippedCount++
+      else if (compatible.length < chosen.length) partialCount++
+    }
+  }
+  game.trainingBooksByPlayer = nextByPlayer
+  if (persist) saveGame(game)
+  return { ok: true, updatedCount, partialCount, skippedCount, chosenCount: chosen.length }
+}
+
+/** 一键将已保存的技能书方案批量套用到多名球员（自动跳过某球员不适用的书）。 */
+export function applyBatchTrainingBookPreset(
+  game: GameState,
+  playerIds: readonly string[],
+  presetId: number,
+  persist = true,
+): (BatchBookApplyResult & { presetName: string; missingCount: number }) | { ok: false; error: string } {
+  const preset = trainingBookPresets(game).find((item) => item.id === presetId)
+  if (!preset) return { ok: false, error: '技能书方案已不存在' }
+  const ownedKeys: string[] = []
+  let missingCount = 0
+  for (const skillId of preset.bookIds) {
+    const found = game.legendBooks?.find((book) => book.id === skillId)
+    if (found) ownedKeys.push(bookKey(found))
+    else missingCount++
+  }
+  if (!ownedKeys.length) return { ok: false, error: `方案「${preset.name}」中的技能书当前库存均缺失` }
+  const result = applyBatchTrainingBooks(game, playerIds, ownedKeys, persist)
+  return { ...result, presetName: preset.name, missingCount }
 }
 
 export async function runBatchOnlineWithRetry<T>(

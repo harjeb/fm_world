@@ -107,4 +107,73 @@ describe('赛前轮换界面', () => {
     expect(applyAutoSubAction('auto-sub-pm-preset', resetBtn, getDraft)).toBe('lineup')
     expect(draft.preMatchSlotRules).toBeUndefined()
   })
+
+  it('未入选 18 人大名单白名单勾选：支持单选切换、全选/清空、全队模式下反选与通宵托管保留白名单', () => {
+    const game = createInitialGame(12)
+    const starterIds = new Set(game.lineup.starters.map(s => s.playerId))
+    const benchIds = new Set(game.lineup.bench)
+    const reserves = game.roster.filter(p => !starterIds.has(p.id) && !benchIds.has(p.id))
+    expect(reserves.length).toBeGreaterThanOrEqual(2)
+    const [r1, r2] = reserves
+    const allIds = reserves.map(p => p.id).join(',')
+    const squad = game.roster.map(p => ({
+      playerId: p.id,
+      name: p.name,
+      position: 'CM' as const,
+      staminaPct: 95,
+      ca: 240,
+      inStarters: starterIds.has(p.id),
+      inBench: benchIds.has(p.id),
+    }))
+
+    const draft = structuredClone(game.autoSubs ?? emptyAutoSubs())
+    const getDraft = () => draft
+    const html0 = renderAutoSubEditor({ scope: 'lineup', plan: draft, formationId: game.lineup.formationId, starters: [], bench: [], squad })
+    expect(html0).toContain('未入选 18 人轮换白名单')
+    expect(html0).toContain(`0/${reserves.length} 人参与`)
+    expect(html0).toContain('value="selected"')
+
+    // 默认仅替补席状态下点击 r1 -> 自动切至 selected 并加入 r1
+    expect(applyAutoSubAction('auto-sub-pm-reserve-toggle', { dataset: { asScope: 'lineup', player: r1.id, allIds }, disabled: false } as unknown as HTMLElement, getDraft)).toBe('lineup')
+    expect(draft.preMatchPool).toBe('selected')
+    expect(draft.preMatchReserveIds).toEqual([r1.id])
+    expect(setLineup(game, structuredClone(game.lineup), draft).ok).toBe(true)
+
+    // 点击一键通宵托管时保留用户已勾选的指定白名单，不强行覆盖成全队
+    expect(applyAutoSubAction('auto-sub-pm-preset', { dataset: { asScope: 'lineup', preset: 'overnight', formation: game.lineup.formationId } } as unknown as HTMLElement, getDraft)).toBe('lineup')
+    expect(draft.preMatchPool).toBe('selected')
+    expect(draft.preMatchReserveIds).toEqual([r1.id])
+
+    // 切全队后点击 r1 -> 转为排除 r1 的指定白名单
+    draft.preMatchPool = 'squad'
+    expect(applyAutoSubAction('auto-sub-pm-reserve-toggle', { dataset: { asScope: 'lineup', player: r1.id, allIds }, disabled: false } as unknown as HTMLElement, getDraft)).toBe('lineup')
+    expect(draft.preMatchPool).toBe('selected')
+    expect(draft.preMatchReserveIds).not.toContain(r1.id)
+    expect(draft.preMatchReserveIds).toContain(r2.id)
+
+    // 全选与清空
+    expect(applyAutoSubAction('auto-sub-pm-reserve-preset', { dataset: { asScope: 'lineup', preset: 'all', ids: allIds }, disabled: false } as unknown as HTMLElement, getDraft)).toBe('lineup')
+    expect(draft.preMatchPool).toBe('selected')
+    expect(draft.preMatchReserveIds).toEqual(reserves.map(p => p.id))
+    expect(applyAutoSubAction('auto-sub-pm-reserve-preset', { dataset: { asScope: 'lineup', preset: 'none' }, disabled: false } as unknown as HTMLElement, getDraft)).toBe('lineup')
+    expect(draft.preMatchPool).toBeUndefined()
+    expect(draft.preMatchReserveIds).toBeUndefined()
+
+    // 下拉框切回仅替补席同步清空残留的 preMatchReserveIds；单位置顺位主动选中未入选球员则自动加入白名单
+    draft.preMatchPool = 'selected'
+    draft.preMatchReserveIds = [r1.id]
+    expect(applyAutoSubFieldChange({ dataset: { asScope: 'lineup', asField: 'preMatchPool' }, value: 'bench', disabled: false } as unknown as HTMLSelectElement, getDraft)).toBe('lineup')
+    expect(draft.preMatchPool).toBeUndefined()
+    expect(draft.preMatchReserveIds).toBeUndefined()
+
+    const slotId = game.lineup.starters[1].slotId
+    expect(applyAutoSubFieldChange({
+      dataset: { asScope: 'lineup', asPmCand: slotId, candIndex: '0' },
+      value: r2.id,
+      disabled: false,
+      selectedOptions: [{ dataset: { reserve: '1' } }],
+    } as unknown as HTMLSelectElement, getDraft)).toBe('lineup')
+    expect(draft.preMatchPool).toBe('selected')
+    expect(draft.preMatchReserveIds).toContain(r2.id)
+  })
 })

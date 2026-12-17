@@ -10,9 +10,15 @@ import { breakYouthLoyalty, consumeFfpTransferExemption, ffpTransferRestrictionE
 import {
   NEGOTIATION_COOLDOWN_MS,
   INSTALLMENT_DEBT_INCOME_RATIO,
+  aiBuyDayOf,
+  aiStarterSalesOf,
   aiUntouchableIds,
   applySolidarityTax,
   assessRelease,
+  grantAISaleReplacementCredit,
+  isSwapOnlySquadBlock,
+  recordAIStarterSale,
+  sellerSquadError,
   type ReleaseAssessment,
 } from './transfer-rules.ts'
 import {
@@ -162,6 +168,12 @@ export type ClubEnquiryIntel = {
   bosmanEligible: boolean
   activeReleaseClause?: number
   scouted: boolean
+  /** 各位置最低原始 CA（供联机前端精准预览球员互换能否升级对方名单）。 */
+  weakestBaseCaByPos?: Record<string, number>
+  /** 若互换命中紧缺位置免除 +45% 溢价后的心理底价。 */
+  askingWithSwapWaiver?: number | null
+  /** 仅因对方阵容人数/门将触底而被纯现金拦下：附带合规互换球员即可谈判。 */
+  swapOnly?: boolean
 }
 
 export function isClubRelegatedInWorld(game: Pick<GameState, 'world'>, clubId: string): boolean {
@@ -180,15 +192,18 @@ export function aiTermsForTarget(
   aiClub?: AIClubState,
   depth?: AIDepth,
   untouchables?: ReadonlySet<string>,
+  now = Date.now(),
 ): ReleaseAssessment {
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
   const round = game.season?.round ?? 1
   const d = depth ?? analyzeAIDepth(team)
-  const untouchableSet = untouchables ?? aiUntouchableIds(team)
+  const untouchableSet = untouchables ?? aiUntouchableIds(team, undefined, seasonIndex)
   const untouchable = untouchableSet.has(player.id)
   const fireSale = Boolean(aiClub?.fireSalePlayerIds?.includes(player.id))
   const ffpPressure = Boolean(!fireSale && (aiClub?.ffp?.history.at(-1)?.tierLevel ?? 0) >= 2)
   const clubCrisis = isClubRelegatedInWorld(game, team.id) || isClubUnderFfpCrisis(aiClub)
+  const day = aiBuyDayOf(now, game.world?.clockShift ?? game.season?.clockShift ?? 0)
+  const outflow = aiStarterSalesOf(aiClub, seasonIndex, day)
   return assessRelease({
     player,
     lineup: team.lineup,
@@ -201,6 +216,8 @@ export function aiTermsForTarget(
     clubCrisis,
     seasonIndex,
     round,
+    starterOutflowSeason: outflow.seasonCount,
+    starterOutflowDay: outflow.dayCount,
   })
 }
 
@@ -211,35 +228,61 @@ export function enquireClubTransfer(
   now = Date.now(),
 ): ClubEnquiryIntel {
   const aiClub = game.aiClubs?.[team.id]
-  const terms = aiTermsForTarget(game, team, player, aiClub)
+  const depth = analyzeAIDepth(team)
+  const terms = aiTermsForTarget(game, team, player, aiClub, depth, undefined, now)
+  const swapOnly = Boolean(
+    !player.loan
+    && terms.asking !== null
+    && sellerSquadError(team, player, depth, game) !== null
+    && isSwapOnlySquadBlock(team, player, depth, game),
+  )
   const scouted = isScoutReportReady(game, player.id, now)
   const wantedPositions = aiWantedPositions(team)
   const seasonIdx = game.world?.seasonIndex ?? game.season?.index ?? 1
   const round = game.season?.round ?? 1
+  const isLoanedPlayer = Boolean(player.loan)
   const bosmanEligible = Boolean(
-    round >= BOSMAN_OPEN_ROUND
+    !isLoanedPlayer
+    && round >= BOSMAN_OPEN_ROUND
     && (player.age ?? 24) >= BOSMAN_MIN_AGE
     && player.contract?.expiresSeason !== undefined
     && player.contract.expiresSeason <= seasonIdx,
   )
-  const relClause = player.contract?.relegationReleaseClause && round <= 10 && isClubRelegatedInWorld(game, team.id)
+  const relClause = !isLoanedPlayer && player.contract?.relegationReleaseClause && round <= 10 && isClubRelegatedInWorld(game, team.id)
     ? player.contract.relegationReleaseClause
     : undefined
-  const activeReleaseClause = relClause ?? player.contract?.releaseClause
+  const activeReleaseClause = isLoanedPlayer ? undefined : (relClause ?? player.contract?.releaseClause)
 
   let stance: ClubEnquiryIntel['stance'] = 'reluctant'
   let stanceLabel = '非主动兜售（高价/互换可谈）'
-  if (terms.asking === null) {
+  if (isLoanedPlayer) {
+    stance = 'not-for-sale'
+    stanceLabel = '租借加盟球员（不可转会/转租）'
+  } else if (terms.asking === null) {
     stance = 'not-for-sale'
     stanceLabel = terms.reasons[0] ?? '球队核心非卖品'
+  } else if (swapOnly) {
+    stance = 'reluctant'
+    stanceLabel = '仅限互换（对方阵容已触底，附带同位/升级互换球员可谈）'
   } else if (terms.fireSale || terms.status === 'fringe' || (terms.requiredPremium ?? 1) <= 0.15) {
     stance = 'for-sale'
     stanceLabel = terms.fireSale ? 'FFP 清洗 / 特惠出售中' : '欢迎报价出售'
   }
   const tol = scouted ? 0.05 : 0.15
-  const askingRange: [number, number] | null = terms.asking
+  const askingRange: [number, number] | null = !isLoanedPlayer && terms.asking
     ? [Math.round(terms.asking * (1 - tol) / 1000) * 1000, Math.round(terms.asking * (1 + tol) / 1000) * 1000]
     : null
+  const weakestBaseCaByPos: Record<string, number> = {}
+  for (const tp of team.players) {
+    const pos = primaryPosition(tp)
+    const ca = caOf(tp.baseAttrs ?? tp.attrs, tp.positions.GK > 0)
+    if (weakestBaseCaByPos[pos] === undefined || ca < weakestBaseCaByPos[pos]) {
+      weakestBaseCaByPos[pos] = ca
+    }
+  }
+  const askingWithSwapWaiver = isLoanedPlayer || terms.asking === null
+    ? null
+    : reservationPriceWithSwap(game, team, player, true, now).asking
   return {
     clubId: team.id,
     clubName: team.name,
@@ -252,6 +295,9 @@ export function enquireClubTransfer(
     bosmanEligible,
     ...(scouted && activeReleaseClause ? { activeReleaseClause } : {}),
     scouted,
+    weakestBaseCaByPos,
+    askingWithSwapWaiver,
+    ...(swapOnly ? { swapOnly: true } : {}),
   }
 }
 
@@ -272,10 +318,14 @@ export type EvaluatedStructuredOffer = {
 /** 计算组合报价在 AI 眼中的「综合等效估值」与互换校验（同时校验首付 ≥ 50% 与分期总额上限）。 */
 export function evaluateStructuredOffer(input: {
   game: GameState
-  targetTeam: AITeam
-  targetPlayer: Player
+  targetTeam?: AITeam
+  targetPlayer?: Player
   offer: StructuredOffer
   wantedPositions?: readonly string[]
+  baseTargetValue?: number
+  targetAge?: number
+  targetPrimaryPos?: string
+  weakestBaseCaByPos?: Readonly<Record<string, number>>
 }): EvaluatedStructuredOffer {
   const { game, targetTeam, targetPlayer, offer } = input
   const fail = (error: string): EvaluatedStructuredOffer => ({
@@ -312,7 +362,7 @@ export function evaluateStructuredOffer(input: {
     }
   }
 
-  const wanted = input.wantedPositions ?? aiWantedPositions(targetTeam)
+  const wanted = input.wantedPositions ?? (targetTeam ? aiWantedPositions(targetTeam) : [])
   const swapIds = [...new Set(offer.swapPlayerIds ?? [])]
   if (swapIds.length > 2) return fail('每次互换最多附带 2 名球员')
 
@@ -328,7 +378,8 @@ export function evaluateStructuredOffer(input: {
     }
   }
 
-  const baseTargetVal = basePlayerMarketValue(targetPlayer)
+  const baseTargetVal = targetPlayer ? basePlayerMarketValue(targetPlayer) : Math.max(0, Math.round(input.baseTargetValue ?? 0))
+  const targetPrimaryPos = targetPlayer ? primaryPosition(targetPlayer) : input.targetPrimaryPos
   for (const sid of swapIds) {
     const p = game.roster.find(item => item.id === sid)
     if (!p) return fail('互换球员不在本队阵容内')
@@ -338,11 +389,17 @@ export function evaluateStructuredOffer(input: {
     if (p.loan) return fail(`${p.name} 处于租借期，不可互换`)
     const pos = primaryPosition(p)
     const val = basePlayerMarketValue(p)
-    const hitsWanted = wanted.includes(pos) || pos === primaryPosition(targetPlayer)
-    const targetPosPlayers = targetTeam.players.filter(tp => primaryPosition(tp) === pos)
-    const weakestSamePos = targetPosPlayers.length ? Math.min(...targetPosPlayers.map(tp => caOf(tp.baseAttrs ?? tp.attrs, tp.positions.GK > 0))) : 0
+    const hitsWanted = wanted.includes(pos) || (targetPrimaryPos !== undefined && pos === targetPrimaryPos)
     const myBaseCa = caOf(p.baseAttrs ?? p.attrs, p.positions.GK > 0)
-    const upgradesSamePos = targetPosPlayers.length === 0 || myBaseCa > weakestSamePos + 6
+    let upgradesSamePos = true
+    if (targetTeam) {
+      const targetPosPlayers = targetTeam.players.filter(tp => primaryPosition(tp) === pos)
+      const weakestSamePos = targetPosPlayers.length ? Math.min(...targetPosPlayers.map(tp => caOf(tp.baseAttrs ?? tp.attrs, tp.positions.GK > 0))) : 0
+      upgradesSamePos = targetPosPlayers.length === 0 || myBaseCa > weakestSamePos + 6
+    } else if (input.weakestBaseCaByPos) {
+      const weakestSamePos = input.weakestBaseCaByPos[pos]
+      upgradesSamePos = weakestSamePos === undefined || myBaseCa > weakestSamePos + 6
+    }
     if (hitsWanted) {
       swapCredit += val
       swapWaivesDepthShortage = true
@@ -361,7 +418,7 @@ export function evaluateStructuredOffer(input: {
   const addOnsCredit = Math.round(appAddon * 0.75 + titleAddon * titleDiscount)
 
   const sellPct = Math.max(0, Math.min(0.25, offer.sellOnProfitPct ?? 0))
-  const targetAge = targetPlayer.age ?? 24
+  const targetAge = targetPlayer ? (targetPlayer.age ?? 24) : (input.targetAge ?? 24)
   const ageWeight = targetAge <= 24 ? 0.80 : targetAge <= 28 ? 0.40 : 0
   const sellOnCredit = Math.round(baseTargetVal * sellPct * ageWeight)
 
@@ -387,16 +444,19 @@ function reservationPriceWithSwap(
   team: AITeam,
   player: Player,
   swapWaivesDepth: boolean,
+  now = Date.now(),
 ): { asking: number | null; terms: ReleaseAssessment } {
   const aiClub = game.aiClubs?.[team.id]
   const depth = analyzeAIDepth(team)
-  const untouchables = aiUntouchableIds(team)
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
+  const untouchables = aiUntouchableIds(team, undefined, seasonIndex)
   const round = game.season?.round ?? 1
   const fireSale = Boolean(aiClub?.fireSalePlayerIds?.includes(player.id))
   const ffpPressure = Boolean(!fireSale && (aiClub?.ffp?.history.at(-1)?.tierLevel ?? 0) >= 2)
   const clubCrisis = isClubRelegatedInWorld(game, team.id) || isClubUnderFfpCrisis(aiClub)
   const untouchable = untouchables.has(player.id)
+  const day = aiBuyDayOf(now, game.world?.clockShift ?? game.season?.clockShift ?? 0)
+  const outflow = aiStarterSalesOf(aiClub, seasonIndex, day)
   const terms = assessRelease({
     player,
     lineup: team.lineup,
@@ -409,6 +469,8 @@ function reservationPriceWithSwap(
     clubCrisis,
     seasonIndex,
     round,
+    starterOutflowSeason: outflow.seasonCount,
+    starterOutflowDay: outflow.dayCount,
   })
   return { asking: terms.asking, terms }
 }
@@ -429,6 +491,7 @@ export function submitClubNegotiationRound(input: {
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player, outgoingPlayerIds: offer.swapPlayerIds })
   if (ffpErr) return fail(ffpErr)
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许出售')
+  if (player.loan) return fail(`${player.name} 当前为租借加盟球员，不可直接谈判转会`)
   if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
 
   const ledger = ensureTransferLedger(game)
@@ -449,8 +512,11 @@ export function submitClubNegotiationRound(input: {
   const budgetCheck = checkTransferBudget(game, evaluated.upfront)
   if (!budgetCheck.ok) return fail(budgetCheck.error)
 
-  const { asking, terms } = reservationPriceWithSwap(game, team, player, evaluated.swapWaivesDepthShortage)
-  if (asking === null) return fail(`${player.name} 是${team.name}的非卖品：${terms.reasons[0]}`)
+  const { asking, terms } = reservationPriceWithSwap(game, team, player, evaluated.swapWaivesDepthShortage, now)
+  if (asking === null) return fail(`${player.name} 暂不可谈：${terms.reasons[0]}`)
+
+  const squadErr = sellerSquadError(team, player, undefined, game, evaluated.acceptedSwaps)
+  if (squadErr) return fail(squadErr)
 
   if (!session) {
     session = {
@@ -558,6 +624,10 @@ export function submitPlayerContractStage(input: {
     ? evaluateStructuredOffer({ game, targetTeam: team, targetPlayer: player, offer: session.currentOffer, wantedPositions: session.wantedPositions })
     : null
   if (evaluated && !evaluated.valid) return { ok: false, error: evaluated.error ?? '互换或报价状态已变更', session }
+  if (team && evaluated && session.direction === 'buy' && !session.id.startsWith('clause-')) {
+    const squadErr = sellerSquadError(team, player, undefined, game, evaluated.acceptedSwaps)
+    if (squadErr) return { ok: false, error: squadErr, session }
+  }
 
   const value = basePlayerMarketValue(player)
   const demands = negotiationDemands(game, player)
@@ -647,6 +717,7 @@ export function submitPlayerContractStage(input: {
   const signed = untrainedPlayer(player)
   if (team) breakYouthLoyalty(signed)
   delete signed.marketDay
+  delete signed.marketAvailableDay
   delete signed.releasedToMarket
   signed.acquiredMeta = {
     acquiredFee: evaluated?.effectiveValue ?? offerCash,
@@ -707,6 +778,10 @@ export function submitPlayerContractStage(input: {
       })
     }
 
+    // 先在改动对方阵容前记录目标是否为主力，用于主力流失计数与防挖空保护。
+    const sellerTermsBeforeSale = aiTermsForTarget(game, team, player, game.aiClubs?.[team.id], undefined, undefined, now)
+    const wasKeyStarter = sellerTermsBeforeSale.status === 'key'
+
     // 卖方移除目标球员并接收互换球员与现金
     team.players = team.players.filter(item => item.id !== player.id)
     team.starPlayerIds = team.starPlayerIds.filter(id => id !== player.id)
@@ -735,7 +810,18 @@ export function submitPlayerContractStage(input: {
     if (seller) {
       seller.economy.balance += sellerProceeds
       seller.signings = seller.signings.filter(item => item.id !== player.id)
-      ;(seller.replacementNeeds ??= []).push({ position: primaryPosition(player), season: seasonIdx, untilRound: round + 2 })
+      if (seller.fireSalePlayerIds) seller.fireSalePlayerIds = seller.fireSalePlayerIds.filter(id => id !== player.id)
+      seller.replacementNeeds = [
+        ...(seller.replacementNeeds ?? []),
+        { position: primaryPosition(player), season: seasonIdx, untilRound: Math.min(38, round + 6) },
+      ].slice(-8)
+      if (evaluated.acceptedSwaps.length === 0) {
+        grantAISaleReplacementCredit(seller, seasonIdx, 1)
+      }
+      if (wasKeyStarter) {
+        const day = aiBuyDayOf(now, game.world?.clockShift ?? game.season?.clockShift ?? 0)
+        recordAIStarterSale(seller, seasonIdx, day)
+      }
     }
     input.onSellerProceeds?.(team.id, sellerProceeds, team)
     const rep = repairLineup(team.players, team.lineup)
@@ -773,6 +859,7 @@ export function startReleaseClauseNegotiation(input: {
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player })
   if (ffpErr) return { ok: false, error: ffpErr }
   if (isRetiringThisSeason(game, player)) return { ok: false, error: retiringLockReason(player) }
+  if (player.loan) return { ok: false, error: `${player.name} 当前为租借加盟球员，不可触发解约金` }
   const round = game.season?.round ?? 1
   const relClause = player.contract?.relegationReleaseClause && round <= 10 && isClubRelegatedInWorld(game, team.id)
     ? player.contract.relegationReleaseClause
@@ -825,6 +912,9 @@ export function startBosmanNegotiation(input: {
   const seasonIdx = game.world?.seasonIndex ?? game.season.index
   if (isRetiringThisSeason(seasonIdx, player)) {
     return { ok: false, error: `${player.name} 已宣布将在本赛季末退役，不可免签预签` }
+  }
+  if (player.loan) {
+    return { ok: false, error: `${player.name} 当前为租借加盟球员，不可免签预签` }
   }
   if (round < BOSMAN_OPEN_ROUND) {
     return { ok: false, error: `博斯曼免签预签将于第 ${BOSMAN_OPEN_ROUND} 轮（半程冬窗）起开放` }

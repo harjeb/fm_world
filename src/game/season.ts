@@ -22,13 +22,13 @@ import { refreshLocalFreeMarket } from './free-market.ts'
 import { awardSeasonPrize } from './economy.ts'
 import { awardSeasonShopPoints } from './shop.ts'
 import { squadLimitError } from './market.ts'
-import { AVERAGE_ROUND_GAME_DAYS, DAY_MS, GAME_DAY_MS, KICKOFF_SCHEDULE, calendarStartForSeason, latestKickoffAt, elapsedGameDays, gameDayOfRound, kickoffAtForRound, seasonEndAt, roundsKickedOff, roundGapGameDays } from './calendar.ts'
+import { AVERAGE_ROUND_GAME_DAYS, DAY_MS, GAME_DAY_MS, KICKOFF_SCHEDULE, calendarStartForSeason, latestKickoffAt, elapsedGameDays, seasonEndAt, roundsKickedOff, roundGapGameDays } from './calendar.ts'
 import { worldRoundsKickedOff } from './season-cups.ts'
 import { legendCupMetaById } from './data/legend-cup-teams.ts'
 import { injuryUntil, recordMatchInjuries } from './injury.ts'
 import { scoutMarketGraceMs } from './scouting.ts'
 import { hasPreMatchRotation } from './pre-match-rotation.ts'
-import { emptyAutoSubs } from './match/management.ts'
+import { consumeAutoSubDelegation, emptyAutoSubs } from './match/management.ts'
 import { applyPveResult, ensurePve } from './pve.ts'
 import { recordAIMatchAchievements, syncUnlockedAchievements } from './achievements.ts'
 import { awardRoundIncome, economyOf } from './economy.ts'
@@ -47,7 +47,7 @@ import {
 import { playerMarketValue, settleMarket } from './market.ts'
 import { settleSeasonTransferLedger } from './transfer-contracts-loans.ts'
 import { LOGIC_MATCH_SECONDS } from './match/time.ts'
-import { advanceWorldSeason, ensurePromotionPlayoff, simulateOtherDivisions, syncPlayerDivision, payWorldWages } from './world.ts'
+import { advanceWorldSeason, buildLeagueFixtures, ensurePromotionPlayoff, simulateOtherDivisions, syncPlayerDivision, payWorldWages } from './world.ts'
 import { runAIClubs } from './ai-club.ts'
 import { recordMatchDiscipline, serveSuspensions, suspendedPlayerIds } from './discipline.ts'
 import { pruneChemistry, recordMatchChemistry } from './chemistry.ts'
@@ -81,8 +81,12 @@ export function createSeason(
   official?: { index?: number; worldSeed?: number; divisionId?: string },
 ): SeasonState {
   const ids = [PLAYER_TEAM_ID, ...aiTeams.map((team) => team.id)]
-  const fixtures = buildFixtures(ids, startedAt, clockShift)
   const index = official?.index ?? 1
+  const fixtures = buildLeagueFixtures(ids, startedAt, {
+    playerId: PLAYER_TEAM_ID,
+    shift: clockShift,
+    seed: splitSeed(seed, `season-${index}-${official?.divisionId ?? 'local'}-fixtures`),
+  })
   const environmentPlan = buildLeagueEnvironmentPlan({
     worldSeed: official?.worldSeed ?? seed,
     seasonIndex: index,
@@ -184,47 +188,6 @@ export function startNextSeason(game: GameState, now = Date.now()): { ok: boolea
   game.season = next
   ensurePve(game)
   return { ok: true }
-}
-
-/** 20 队双循环：19 轮首循环 + 19 轮次循环，每天北京时间 12:00、20:00 各一轮。 */
-function buildFixtures(teamIds: string[], startedAt: number, shift = 0): Fixture[] {
-  const ids = [...teamIds]
-  const fixtures: Fixture[] = []
-  let order = [...ids]
-  const matches: { round: number; a: string; b: string }[] = []
-  const halfRounds = ids.length - 1
-  for (let round = 1; round <= halfRounds; round++) {
-    for (let index = 0; index < ids.length / 2; index++) {
-      const a = order[index]
-      const b = order[ids.length - 1 - index]
-      if (a === 'BYE' || b === 'BYE') continue
-      // 固定位按轮次奇偶交替，其余配对按槽位奇偶固定，让全部轮转球队每轮主客交替。
-      const homeFirst = index === 0 ? round % 2 === 0 : index % 2 === 1
-      const homeId = homeFirst ? a : b
-      const awayId = homeFirst ? b : a
-      matches.push({ round, a: homeId, b: awayId })
-    }
-    order = [order[0], order[order.length - 1], ...order.slice(1, order.length - 1)]
-  }
-  // 次循环主客场对调并将第 1 轮后移至末轮，避免半程交界出现 3 连主/3 连客且不连遇同一对手。
-  const second = matches.map((match) => ({
-    round: halfRounds > 1 ? (match.round === 1 ? halfRounds * 2 : halfRounds + match.round - 1) : 2,
-    a: match.b,
-    b: match.a,
-  }))
-  const allMatches = [...matches, ...second].sort((x, y) => x.round - y.round)
-  for (const match of allMatches) {
-    fixtures.push({
-      round: match.round,
-      homeId: match.a,
-      awayId: match.b,
-      isPlayer: match.a === PLAYER_TEAM_ID || match.b === PLAYER_TEAM_ID,
-      played: false,
-      gameDay: gameDayOfRound(startedAt, match.round, shift),
-      kickoffAt: kickoffAtForRound(startedAt, match.round, shift),
-    })
-  }
-  return fixtures
 }
 
 export function teamName(game: GameState, id: string): string {
@@ -608,6 +571,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   settleLocalStyleImprints(game, record)
   recordYouthMatch(game, record)
   recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
+  consumeAutoSubDelegation(game.autoSubs)
   if (auto) record.autoSimulated = true
   recordLocalAIAchievements(game, record, now)
   fixture.played = true
@@ -747,6 +711,7 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
       }))
     }
     recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
+    consumeAutoSubDelegation(game.autoSubs)
     applyMatchConditions(game, record.playerStats, state.teams, state.environment)
     recordAppearances(game, fixture.homeId, fixture.awayId, record.playerStats)
   }
@@ -1076,9 +1041,11 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
   }
   recordYouthMatch(game, record)
   recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
+  consumeAutoSubDelegation(game.autoSubs)
   // 只有联赛扣体能：挑战里的比赛（友谊赛、单场挑战、世界挑战）都不扣。
   if (active.context.isLeague) applyMatchConditions(game, record.playerStats, state.teams, state.environment)
   if (active.context.isLeague) {
+    consumeAutoSubDelegation(game.autoSubs)
     const home = active.context.homeAway === 'home' ? PLAYER_TEAM_ID : active.context.opponentId
     recordAppearances(game, home, home === PLAYER_TEAM_ID ? active.context.opponentId : PLAYER_TEAM_ID, record.playerStats)
     ensureSatisfaction(game)
