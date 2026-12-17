@@ -12,7 +12,6 @@ import {
   chemistryTierLabel,
   hasExpiredChemistry,
   mergeChemistryTraining,
-  migrateChemistryCurve,
   pruneChemistry,
   recordMatchChemistry,
   recordTrainingChemistry,
@@ -273,29 +272,16 @@ describe('teammate chemistry', () => {
     expect(sumMatchingBondPct(active, ['aerial_wall'])).toBe(0)
   })
 
-  it('losslessly converts legacy curve pairs to the 5-season curve while preserving real minutes', () => {
+  it('recomputes existing pairs directly under the 5-season curve by real minutes and training', () => {
     const key = chemistryKey('a', 'b')
-    const store: Chemistry = {
-      [key]: { players: ['a', 'b'], minutes: 2700, training: 20, lastAt: now },
-    }
-    // 迁移前按旧曲线可读出精确值 ~75.97
-    const before = chemistryOf(store, 'a', 'b', now)
-    expect(before).toBeCloseTo(75.97, 1)
-
-    // 迁移后默契百分比 1:1 保持不变、真实 minutes 不被篡改，且幂等
-    expect(migrateChemistryCurve(store)).toBe(true)
-    expect(migrateChemistryCurve(store)).toBe(false)
-    expect(store[key].curveV).toBe(2)
-    expect(store[key].minutes).toBe(2700)
-    expect(store[key].minutesOffset).toBeGreaterThan(0)
-    expect(chemistryOf(store, 'a', 'b', now)).toBeCloseTo(before, 2)
-
-    // 迁移后再踢 60 分钟，沿新 5 赛季曲线平滑上涨且不会回退
-    const owner = { chemistry: store }
-    recordMatchChemistry(owner, [stat('a', 'home', 0, 60), stat('b', 'home', 0, 60)], now + GAME_DAY_MS)
-    const after = chemistryOf(owner.chemistry, 'a', 'b', now + GAME_DAY_MS)
-    expect(after).toBeGreaterThan(before)
-    expect(after - before).toBeLessThan(1.0)
-    expect(owner.chemistry[key].minutes).toBe(2760)
+    // 1 赛季（38×60=2280 分钟）：旧曲线为 64.5%，直接按新 5 赛季曲线折算为 ~30.8%（未觉醒）
+    const store1: Chemistry = { [key]: { players: ['a', 'b'], minutes: 2280, training: 0, lastAt: now } }
+    expect(chemistryOf(store1, 'a', 'b', now)).toBeCloseTo(30.8, 0)
+    // 2 赛季（76×60=4560 分钟）：折算为 ~54.4%（一阶觉醒）
+    const store2: Chemistry = { [key]: { players: ['a', 'b'], minutes: 4560, training: 0, lastAt: now } }
+    expect(chemistryOf(store2, 'a', 'b', now)).toBeCloseTo(54.4, 0)
+    // 5 赛季（193×60=11580 分钟）：折算满 100%
+    const store5: Chemistry = { [key]: { players: ['a', 'b'], minutes: 11580, training: 0, lastAt: now } }
+    expect(chemistryOf(store5, 'a', 'b', now)).toBe(100)
   })
 })

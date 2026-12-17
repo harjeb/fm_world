@@ -151,7 +151,7 @@ import {
   restoreBoardTrustAfterBug,
   restoreMissedBoardTrustAfterHandover,
 } from '../src/game/compensation.ts'
-import { buildChemistryPlayerIndex, chemistryForPlayersFromIndex, hasExpiredChemistry, inferPlayerPrimaryRole, mergeChemistryTraining, migrateChemistryCurve, sanitizeChemistryLocks } from '../src/game/chemistry.ts'
+import { buildChemistryPlayerIndex, chemistryForPlayersFromIndex, hasExpiredChemistry, inferPlayerPrimaryRole, mergeChemistryTraining, sanitizeChemistryLocks } from '../src/game/chemistry.ts'
 import { isStyleId, tryValidateInstructions } from '../src/game/pes/tactics.ts'
 import { isMatchPlanId, matchPlanConditionFactor } from '../src/game/pes/match-plan.ts'
 import { sanitizeSetPiecePlan } from '../src/game/pes/set-piece-plan.ts'
@@ -998,7 +998,6 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       Object.assign(sharedWorld.matchBook.appearances, account.game?.appearances)
     }
   }
-  migrateChemistryCurve(sharedWorld.matchBook.chemistry)
   let sharedWorldVersion = 1
   let sharedTeamsPublicVersion = 1
   let sharedMatchBookVersion = 1

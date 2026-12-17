@@ -1969,10 +1969,6 @@ export type PairChemistry = {
   lastAt: number
   trainingAt?: number
   trainingToday?: number
-  /** 2 = 已折算至 5 赛季满 100 曲线；缺省 = 旧版曲线存档。 */
-  curveV?: 2
-  /** 旧曲线无损折算到新曲线的等效分钟偏移（仅用于计算默契度，不篡改真实共同上场分钟数）。 */
-  minutesOffset?: number
   /** 首次达到 50% 时按双方职责小类随机生成的羁绊，80%/100% 时升级百分比。 */
   bond?: PairChemistryBond
 }

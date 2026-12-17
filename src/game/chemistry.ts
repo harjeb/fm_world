@@ -90,70 +90,12 @@ export function chemistryExpired(pair: PairChemistry, now: number, gameDayMs = G
   return now - pair.lastAt > CHEMISTRY_EXPIRY_DAYS * gameDayMs
 }
 
-const LEGACY_MATCH_BASE = 0.96
-const LEGACY_TRAINING_BASE = 0.99
-const V2_MATCH_BASE = 0.986
-const V2_TRAINING_BASE = 0.9965
-
-function curveTail(raw: number): number {
-  return raw + 0.28 * raw * raw * raw
-}
-
-function invertCurveTail(target: number): number {
-  if (target <= 0) return 0
-  if (target >= 1) return 0.847
-  let lo = 0
-  let hi = 0.85
-  for (let i = 0; i < 24; i++) {
-    const mid = (lo + hi) / 2
-    if (curveTail(mid) < target) lo = mid
-    else hi = mid
-  }
-  return (lo + hi) / 2
-}
-
-/** 将单条旧曲线默契无损折算到新 5 赛季曲线（保留原默契百分比与真实上场分钟数，幂等执行）。 */
-export function migratePairChemistryCurve(pair: PairChemistry): boolean {
-  if (pair.curveV === 2) return false
-  const oldRaw = 1 - Math.pow(LEGACY_MATCH_BASE, pair.minutes / 90) * Math.pow(LEGACY_TRAINING_BASE, pair.training)
-  if (oldRaw > 0) {
-    const targetR = invertCurveTail(oldRaw)
-    const neededMatches90 = (Math.log(1 - targetR) - pair.training * Math.log(V2_TRAINING_BASE)) / Math.log(V2_MATCH_BASE)
-    const offset = Math.max(0, Math.round((neededMatches90 * 90 - pair.minutes) * 100) / 100)
-    if (offset > 0) pair.minutesOffset = offset
-  }
-  pair.curveV = 2
-  return true
-}
-
-/** 批量将旧存档中的所有默契对无损折算到新 5 赛季曲线。 */
-export function migrateChemistryCurve(store: Chemistry | undefined): boolean {
-  if (!store) return false
-  let changed = false
-  for (const key in store) {
-    if (!Object.hasOwn(store, key)) continue
-    const raw = store[key]
-    if (!raw || raw.curveV === 2) continue
-    const pair = Object.isFrozen(raw) ? clonePair(raw) : raw
-    if (migratePairChemistryCurve(pair)) {
-      store[key] = pair
-      changed = true
-    }
-  }
-  return changed
-}
-
-/** 累计同场与配合训练呈边际递减成长，按每场 60 分钟、每赛季 38 轮计算约 5 个赛季打满 100。 */
+/** 累计同场与配合训练呈边际递减成长，现有与新增默契统一按真实分钟与训练折算，场均 60 分钟约 5 个赛季打满 100。 */
 export function chemistryValue(pair: PairChemistry | undefined): number {
   if (!pair) return 0
-  if (pair.curveV !== 2) {
-    const oldRaw = 1 - Math.pow(LEGACY_MATCH_BASE, pair.minutes / 90) * Math.pow(LEGACY_TRAINING_BASE, pair.training)
-    return oldRaw > 0 ? Math.min(100, 100 * oldRaw) : 0
-  }
-  const effMinutes = pair.minutes + (pair.minutesOffset ?? 0)
-  const raw = 1 - Math.pow(V2_MATCH_BASE, effMinutes / 90) * Math.pow(V2_TRAINING_BASE, pair.training)
+  const raw = 1 - Math.pow(0.986, pair.minutes / 90) * Math.pow(0.9965, pair.training)
   if (raw <= 0) return 0
-  return Math.min(100, 100 * curveTail(raw))
+  return Math.min(100, 100 * (raw + 0.28 * raw * raw * raw))
 }
 
 export function chemistryOf(store: Chemistry | undefined, a: string, b: string, now = Date.now(), gameDayMs = GAME_DAY_MS): number {
@@ -254,14 +196,11 @@ function pairFor(store: Chemistry, a: string, b: string, now: number, gameDayMs:
   const key = chemistryKey(a, b)
   let pair = store[key]
   if (!pair || chemistryExpired(pair, now, gameDayMs)) {
-    pair = { players: a < b ? [a, b] : [b, a], minutes: 0, training: 0, lastAt: now, curveV: 2 }
+    pair = { players: a < b ? [a, b] : [b, a], minutes: 0, training: 0, lastAt: now }
     store[key] = pair
-  } else {
-    if (Object.isFrozen(pair)) {
-      pair = clonePair(pair)
-      store[key] = pair
-    }
-    migratePairChemistryCurve(pair)
+  } else if (Object.isFrozen(pair)) {
+    pair = clonePair(pair)
+    store[key] = pair
   }
   return pair
 }
@@ -377,7 +316,7 @@ export function ensureChemistryBonds(
   gameDayMs = GAME_DAY_MS,
 ): boolean {
   if (!store) return false
-  let changed = migrateChemistryCurve(store)
+  let changed = false
   for (const key in store) {
     if (!Object.hasOwn(store, key)) continue
     const raw = store[key]

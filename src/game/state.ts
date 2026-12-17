@@ -22,7 +22,7 @@ import { ensureAchievements, syncUnlockedAchievements, syncWorldAIAchievements }
 import { grantAllAISeasonShopBooks } from './ai-club.ts'
 import { backfillAISeasonCupBooks } from './season-cup-rewards.ts'
 import { recalibrateLegacyRenewalWages } from './compensation.ts'
-import { migrateChemistryCurve, pruneChemistry } from './chemistry.ts'
+import { pruneChemistry } from './chemistry.ts'
 import { migratePositionProfiles } from './position-profile-migration.ts'
 import { reconcileCeilingBreakCards, repairPeakRewardBaseAttrs } from './peak-reward.ts'
 import { ensureSatisfaction } from './satisfaction-game.ts'
@@ -244,7 +244,7 @@ export function loadGame(): GameState | null {
     const peakBaseRepaired = repairPeakRewardBaseAttrs(parsed.roster, parsed)
     const ceilingBreakRepaired = reconcileCeilingBreakCards(parsed)
     parsed.ui = parsed.ui ?? { screen: 'home' }
-    const chemistryPruned = pruneChemistry(parsed.chemistry, Date.now(), parsed.season.gameDayMs) || migrateChemistryCurve(parsed.chemistry)
+    const chemistryPruned = pruneChemistry(parsed.chemistry, Date.now(), parsed.season.gameDayMs)
     const satisfactionAdded = ensureSatisfaction(parsed)
     const setPieceRoutinesAdded = ensureSetPieceRoutines(parsed.lineup)
     let retirementsAnnounced = false
