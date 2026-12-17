@@ -141,11 +141,14 @@ export type DefensiveAssignment = {
  * - 对手反击/转换阶段（快节奏防反或已有多人压入本方半场）扩大回追范围；
  * - 中场负责盯防回撤到中场的前锋或后插上的中场，边锋/前锋不参与深度盯人，保留反击出口。
  * 函数无副作用、确定性，只依赖当前双方站位与角色。
+ * 传入 carrierId 时，中卫/中场不会把持球人当作盯人对象（持球人由 presser 处理），
+ * 但边后卫仍可内收保护/对位持球推进的边路或中路威胁。
  */
-export function assignDefensiveRoles(team: MatchTeamState, opp: MatchTeamState): Map<string, DefensiveAssignment> {
+export function assignDefensiveRoles(team: MatchTeamState, opp: MatchTeamState, carrierId?: string): Map<string, DefensiveAssignment> {
   const assignments = new Map<string, DefensiveAssignment>()
   const defenders = team.players.filter((p) => p.onPitch && p.position !== 'GK')
   const attackers = opp.players.filter((p) => p.onPitch && p.position !== 'GK')
+  const markable = carrierId ? attackers.filter((a) => a.id !== carrierId) : attackers
   for (const d of defenders) assignments.set(d.id, { defenderId: d.id, responsibility: 'spare', markId: null })
   if (!defenders.length || !attackers.length) return assignments
 
@@ -178,7 +181,7 @@ export function assignDefensiveRoles(team: MatchTeamState, opp: MatchTeamState):
   // 1) 中卫盯中路威胁：最危险的中锋/身后跑动者优先，其余中卫留作保护/自由人。
   const orderedCbs = [...cbs].sort((a, b) => markerScore(b) - markerScore(a))
   const centralAttackers = attackers.filter(central).sort((a, b) => threatOf(b) - threatOf(a))
-  const cbTargets = centralAttackers.filter((a) => isRunner(a) || depth(a) < 0.32 || (a.position === 'ST' && depth(a) < 0.6))
+  const cbTargets = markable.filter(central).filter((a) => isRunner(a) || depth(a) < 0.32 || (a.position === 'ST' && depth(a) < 0.6)).sort((a, b) => threatOf(b) - threatOf(a))
   const assignedCbs = new Set<string>()
   for (const attacker of cbTargets) {
     const available = orderedCbs.filter((d) => !assignedCbs.has(d.id))
@@ -234,7 +237,7 @@ export function assignDefensiveRoles(team: MatchTeamState, opp: MatchTeamState):
   // 3) 中场：盯回撤到中场的前锋、后插上中场或边后卫没接走的边路威胁。
   const orderedMids = [...mids].sort((a, b) => (b.attrs.defPos + b.attrs.anticipation) - (a.attrs.defPos + a.attrs.anticipation))
   const midDepth = transition ? 0.72 : 0.62
-  const midTargets = attackers
+  const midTargets = markable
     .filter((a) => !assignedAttackers.has(a.id) && depth(a) < midDepth)
     .sort((a, b) => threatOf(b) - threatOf(a))
   for (const attacker of midTargets) {
@@ -251,9 +254,9 @@ export function assignDefensiveRoles(team: MatchTeamState, opp: MatchTeamState):
  * 供引擎的 marking: Map<defenderId, attackerId> 直接使用的职责映射。
  * 只输出需要盯人/协防的防守者；边锋、前锋不参与深度盯人。
  */
-export function buildDefensiveMarking(team: MatchTeamState, opp: MatchTeamState): Map<string, string> {
+export function buildDefensiveMarking(team: MatchTeamState, opp: MatchTeamState, carrierId?: string): Map<string, string> {
   const map = new Map<string, string>()
-  for (const [defenderId, assignment] of assignDefensiveRoles(team, opp)) {
+  for (const [defenderId, assignment] of assignDefensiveRoles(team, opp, carrierId)) {
     if (!assignment.markId) continue
     if (assignment.responsibility === 'spare') continue
     map.set(defenderId, assignment.markId)

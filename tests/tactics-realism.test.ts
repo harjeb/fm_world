@@ -195,6 +195,24 @@ describe('防守职责分配：边后卫内收、中卫/自由人保护、跑动
       return d.position === 'CB' || isFullback(d)
     })).toBe(true)
   })
+  it('传入持球人 id 时：中卫/中场不再把持球人当作盯人对象，边后卫仍可协防内收', () => {
+    const engine = makeEngine()
+    const { home, away } = standardShape(engine)
+    const st = bySlot(away, 'st')
+    place(st, 22, 32)
+    const withoutCarrier = assignDefensiveRoles(home, away)
+    expect([...withoutCarrier.values()].some((a) => a.markId === st.id && home.players.find((p) => p.id === a.defenderId)?.position === 'CB')).toBe(true)
+
+    const withCarrier = assignDefensiveRoles(home, away, st.id)
+    for (const [defenderId, assignment] of withCarrier) {
+      if (assignment.markId !== st.id) continue
+      const defender = home.players.find((p) => p.id === defenderId)!
+      expect(['CB', 'CM']).not.toContain(defender.position)
+      expect(isFullback(defender)).toBe(true)
+    }
+    expect(buildDefensiveMarking(home, away, st.id).get(bySlot(home, 'lb').id)).toBe(st.id)
+  })
+
   it('真实比赛状态采样：对手前锋插入防线身后时，总有边后卫内收协防，而不是全部滞留边线', () => {
     const engine = makeEngine()
     let situations = 0
