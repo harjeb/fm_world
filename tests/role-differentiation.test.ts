@@ -154,30 +154,40 @@ describe('真实引擎职责行为分离（探针）', () => {
     expect(runner.attacking.channelShare).toBeGreaterThan(finisher.attacking.channelShare)
     expect(runner.attacking.depthRunShare).toBeGreaterThan(ss.attacking.depthRunShare + 0.15)
 
-    expect(target.attacking.dropToOwnHalfShare).toBeGreaterThan(0.5)
+    // pitch.ts 单一真源：支点更高位背身做支点（~53m），影锋回撤更深进空当（~43m）。
+    expect(target.attacking.lowBallMeanDepth).toBeLessThan(0.65)
+    expect(target.attacking.lowBallMeanDepth).toBeGreaterThan(ss.attacking.lowBallMeanDepth + 0.03)
     // 支点/影锋回撤到中场串联：linkUp 与后中场发起传球明显高于终结前锋。
-    expect(target.attacking.linkUpShare).toBeGreaterThan(finisher.attacking.linkUpShare + 0.3)
-    expect(target.actions.linkPassesPerMatch).toBeGreaterThan(finisher.actions.linkPassesPerMatch)
-    expect(ss.attacking.linkUpShare).toBeGreaterThan(finisher.attacking.linkUpShare + 0.25)
-    expect(ss.actions.linkPassesPerMatch).toBeGreaterThan(finisher.actions.linkPassesPerMatch)
+    expect(target.attacking.linkUpShare).toBeGreaterThan(finisher.attacking.linkUpShare + 0.2)
+    expect(target.actions.linkPassesPerMatch).toBeGreaterThan(finisher.actions.linkPassesPerMatch * 1.5)
+    expect(ss.attacking.linkUpShare).toBeGreaterThan(finisher.attacking.linkUpShare + 0.2)
+    expect(ss.actions.linkPassesPerMatch).toBeGreaterThan(finisher.actions.linkPassesPerMatch * 1.5)
     expect(target.attacking.lowBallMeanDepth).toBeLessThan(0.55)
     expect(target.actions.passTargetsPerMatch).toBeGreaterThan(runner.actions.passTargetsPerMatch * 1.5)
   })
 
-  it('st_target 回撤做中路支点，ss_shadow 游弋到肋部空当串联，二者行为明显不同', () => {
+  it('st_target 高位中路支点 vs ss_shadow 深回撤+肋部游弋，二者行为明显不同', () => {
     const target = byRole.get('st_target')!
     const ss = byRole.get('ss_shadow')!
-    // 支点回撤更深、更居中，作为后场出球接应点接到更多中路传球；影锋位置更高、拉边/走肋部通道更多。
-    expect(target.attacking.lowBallMeanDepth).toBeLessThan(ss.attacking.lowBallMeanDepth - 0.05)
-    expect(target.attacking.dropToOwnHalfShare).toBeGreaterThan(ss.attacking.dropToOwnHalfShare + 0.15)
+    const finisher = byRole.get('st_finisher')!
+    const runner = byRole.get('st_runner')!
+    // 影锋比支点回撤更深、更多进入本方半场；支点保持更高位作为中路接应点，仍低于 65m。
+    expect(ss.attacking.dropToOwnHalfShare).toBeGreaterThan(target.attacking.dropToOwnHalfShare + 0.15)
+    expect(target.attacking.lowBallMeanDepth).toBeGreaterThan(ss.attacking.lowBallMeanDepth + 0.03)
+    expect(target.attacking.lowBallMeanDepth).toBeLessThan(0.65)
+    // 支点更居中，影锋更多拉边/走肋部通道。
     expect(target.attacking.centralShare).toBeGreaterThan(ss.attacking.centralShare)
-    expect(target.attacking.linkUpShare).toBeGreaterThan(ss.attacking.linkUpShare + 0.1)
     expect(ss.attacking.channelShare).toBeGreaterThan(target.attacking.channelShare)
-    // 传球落点与支援：支点更多接中路传球，影锋更多接肋部/通道传球并回撤串联。
-    expect(target.actions.centralTargetsPerMatch).toBeGreaterThan(ss.actions.centralTargetsPerMatch)
+    expect(ss.attacking.channelShare).toBeGreaterThan(finisher.attacking.channelShare + 0.05)
+    // 支援动作：两者都明显比终结/跑位前锋更多回撤串联与接球；支点更多接中路传球，影锋更多接通道传球。
+    expect(target.attacking.linkUpShare).toBeGreaterThan(runner.attacking.linkUpShare + 0.2)
+    expect(ss.attacking.linkUpShare).toBeGreaterThan(runner.attacking.linkUpShare + 0.2)
+    expect(target.actions.centralTargetsPerMatch).toBeGreaterThan(finisher.actions.centralTargetsPerMatch * 1.2)
     expect(ss.actions.channelTargetsPerMatch).toBeGreaterThan(target.actions.channelTargetsPerMatch)
-    expect(target.actions.passTargetsPerMatch).toBeGreaterThan(ss.actions.passTargetsPerMatch)
-    expect(target.actions.linkPassesPerMatch).toBeGreaterThan(ss.actions.linkPassesPerMatch)
+    expect(ss.actions.passTargetsPerMatch).toBeGreaterThan(finisher.actions.passTargetsPerMatch * 1.5)
+    expect(target.actions.passTargetsPerMatch).toBeGreaterThan(runner.actions.passTargetsPerMatch * 1.5)
+    expect(target.actions.linkPassesPerMatch).toBeGreaterThan(finisher.actions.linkPassesPerMatch * 1.5)
+    expect(ss.actions.linkPassesPerMatch).toBeGreaterThan(finisher.actions.linkPassesPerMatch * 1.5)
   })
 
   it('st_pressing 比终结前锋更多被选为第一压迫者，且压迫发生在高位', () => {
