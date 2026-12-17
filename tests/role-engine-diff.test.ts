@@ -131,7 +131,7 @@ describe('比赛引擎职责行为差异回归', () => {
       carrier.role = 'cm_organizer'
       place(home, 'stl', 57, 34).role = role
       place(home, 'str', 58, 40)
-      place(home, 'cml', 62, 33)
+      place(home, 'cml', 61, 33)
       place(home, 'cmr', 61, 40)
       place(home, 'lm', 52, 18)
       place(home, 'rm', 52, 50)

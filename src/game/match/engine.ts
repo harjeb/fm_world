@@ -1584,13 +1584,14 @@ export class MatchEngine {
       if (carrier.role === 'st_target' && pressure > 0.15 && (type === 'short' || forward <= 2)) tactical += 0.014
       if (carrier.role === 'st_target' && type === 'short') tactical += 0.008
       if (carrier.role === 'ss_shadow' && (type === 'short' || type === 'through')) tactical += 0.009
-      if (carrier.role === 'st_pressing' && type === 'short') tactical += 0.005
+      if (carrier.role === 'st_pressing' && type === 'short') tactical += 0.012
       // 接球目标：支点回撤背身要球最优先；影锋在空当接应次之；直塞优先找跑位前锋；禁区里找终结前锋。
-      if (receiver.role === 'st_target' && receiverDist <= 28 && (type === 'short' || forward <= 4)) tactical += 0.028
-      else if (receiver.role === 'st_target' && type === 'long' && receiverDist <= 45) tactical += 0.012
-      if (receiver.role === 'ss_shadow' && type === 'short' && receiverDist <= 22) tactical += 0.008
+      if (receiver.role === 'st_target' && receiverDist <= 28 && (type === 'short' || forward <= 4)) tactical += 0.042
+      else if (receiver.role === 'st_target' && type === 'long' && receiverDist <= 45) tactical += 0.016
+      if (receiver.role === 'ss_shadow' && type === 'short' && receiverDist <= 22) tactical += 0.006
       if (receiver.role === 'st_runner' && type === 'through') tactical += 0.042
-      if (receiver.role === 'st_finisher' && (receiverInBox || forward > 5)) tactical += 0.010
+      if (receiver.role === 'st_finisher' && (receiverInBox || forward > 5)) tactical += 0.012
+      else if (receiver.role === 'st_finisher' && type === 'long' && forward > 10) tactical += 0.015
       if (type === 'through' || forward > 8) tactical += preferenceValue(prefs, 'passRisk') * 0.014
       if (type === 'cross') tactical += preferenceValue(prefs, 'cross') * 0.016
       if (carrier.position === 'GK') tactical += preferenceValue(prefs, 'gkDistribution') * (type === 'short' ? -0.012 : 0.012)
@@ -1660,8 +1661,10 @@ export class MatchEngine {
       const goal = { x: goalXOf(carrier.side), y: GOAL_Y }
       const model = this.shotModel(carrier, team, opp, { point: carrier, header: false, penalty: false, freeKick: false })
       const p = model.pGoal
-      const tactical = (carrier.role === 'st_finisher' ? (carrierGoalDistance <= 24 ? 0.075 : 0.020) : 0)
-        + (carrier.role === 'ss_shadow' ? (carrierGoalDistance <= 16 ? 0 : -0.022) : 0)
+      const tactical = (carrier.role === 'st_finisher' ? (carrierGoalDistance <= 24 ? 0.100 : 0.020) : 0)
+        + (carrier.role === 'ss_shadow' ? (carrierGoalDistance <= 14 ? -0.010 : -0.030) : 0)
+        + (carrier.role === 'st_pressing' ? (carrierGoalDistance <= 24 ? -0.050 : carrierGoalDistance > 22 ? -0.020 : 0) : 0)
+        + (carrier.role === 'st_runner' && carrierGoalDistance <= 24 ? -0.050 : 0)
         + (carrier.role === 'st_target' ? (carrierGoalDistance > 22 ? -0.022 : 0) : 0)
         + preferenceValue(prefs, 'shoot') * (carrierGoalDistance > 20 ? 0.025 : 0.010)
       const opportunist = carrier.skills.includes('lg_opportunist') ? (carrier.skillTiers?.lg_opportunist === 'rainbow' ? 1.5 : 1.35) : 1
@@ -2119,7 +2122,7 @@ export class MatchEngine {
       // 前锋压迫分工：逼抢前锋在对方后场组织时主动领抢，其他前锋留在前面等反击。
       if (player.position === 'ST') {
         if (carrierDepth > 50) {
-          if (player.role === 'st_pressing') score -= 1.5
+          if (player.role === 'st_pressing') score -= 1.0
           else score += 5 - role.pressBias * 4
         } else if (player.role === 'st_pressing') {
           score -= 1
