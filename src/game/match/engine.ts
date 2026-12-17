@@ -1590,7 +1590,7 @@ export class MatchEngine {
       else if (receiver.role === 'st_target' && type === 'long' && receiverDist <= 45) tactical += 0.012
       if (receiver.role === 'ss_shadow' && type === 'short' && receiverDist <= 22) tactical += 0.008
       if (receiver.role === 'st_runner' && type === 'through') tactical += 0.042
-      if (receiver.role === 'st_finisher' && (receiverInBox || forward > 5)) tactical += 0.020
+      if (receiver.role === 'st_finisher' && (receiverInBox || forward > 5)) tactical += 0.010
       if (type === 'through' || forward > 8) tactical += preferenceValue(prefs, 'passRisk') * 0.014
       if (type === 'cross') tactical += preferenceValue(prefs, 'cross') * 0.016
       if (carrier.position === 'GK') tactical += preferenceValue(prefs, 'gkDistribution') * (type === 'short' ? -0.012 : 0.012)
@@ -1660,8 +1660,8 @@ export class MatchEngine {
       const goal = { x: goalXOf(carrier.side), y: GOAL_Y }
       const model = this.shotModel(carrier, team, opp, { point: carrier, header: false, penalty: false, freeKick: false })
       const p = model.pGoal
-      const tactical = (carrier.role === 'st_finisher' ? (carrierGoalDistance <= 24 ? 0.060 : 0.018) : 0)
-        + (carrier.role === 'ss_shadow' ? (carrierGoalDistance <= 20 ? 0.004 : -0.020) : 0)
+      const tactical = (carrier.role === 'st_finisher' ? (carrierGoalDistance <= 24 ? 0.075 : 0.020) : 0)
+        + (carrier.role === 'ss_shadow' ? (carrierGoalDistance <= 16 ? 0 : -0.022) : 0)
         + (carrier.role === 'st_target' ? (carrierGoalDistance > 22 ? -0.022 : 0) : 0)
         + preferenceValue(prefs, 'shoot') * (carrierGoalDistance > 20 ? 0.025 : 0.010)
       const opportunist = carrier.skills.includes('lg_opportunist') ? (carrier.skillTiers?.lg_opportunist === 'rainbow' ? 1.5 : 1.35) : 1
@@ -2076,67 +2076,8 @@ export class MatchEngine {
     }
 
     if (attacking) {
-      let target = attackingOffBallTarget(shape)
-      const roleId = player.role
-      if (player.position === 'ST') {
-        const ballDepth = this.depthFromOwnGoal(player.side, ball.x)
-        const lineDepth = this.attackingLineDepth(player.side, opp)
-        // 单前锋没有天然左右侧：按槽位稳定分边，双前锋按本身站位分边。
-        const laneSign = anchorY < GOAL_Y - 2 ? -1 : anchorY > GOAL_Y + 2 ? 1 : (player.slotId.charCodeAt(player.slotId.length - 1) % 2 === 0 ? -1 : 1)
-        const centralY = GOAL_Y + (anchorY - GOAL_Y) * 0.18
-
-        if (roleId === 'st_target') {
-          // 支点：后场组织时深回撤背身接应，球进前场后留在禁区沿做墙。
-          const holdDepth = clamp(ballDepth + 5 + role.supportBias * 3, 28, 52)
-          const pivotDepth = clamp(lineDepth - 4, 72, 84)
-          const advance = smoothstep((progress - 0.54) / 0.16)
-          const depth = holdDepth + (pivotDepth - holdDepth) * advance
-          target = {
-            x: this.xFromDepth(player.side, depth),
-            y: centralY + (ball.y - GOAL_Y) * 0.08 * (1 - advance),
-          }
-        } else if (roleId === 'ss_shadow') {
-          // 影锋：回撤到防线与中场之间的空当（比支点浅），球进前场后斜插禁区。
-          const dropDepth = clamp(ballDepth + 19 + role.supportBias * 2, 44, 66)
-          const holeDepth = clamp(ballDepth + 14 + role.supportBias * 2, 54, 74)
-          const runDepth = clamp(lineDepth, 78, 90)
-          const leaveDrop = smoothstep((progress - 0.36) / 0.12)
-          const lateRun = smoothstep((progress - 0.54) / 0.20)
-          const baseDepth = dropDepth + (holeDepth - dropDepth) * leaveDrop
-          const depth = baseDepth + (runDepth - baseDepth) * lateRun
-          const dropY = GOAL_Y + (anchorY - GOAL_Y) * 0.5 + (ball.y - GOAL_Y) * 0.2
-          const holeY = GOAL_Y + laneSign * 13 + (ball.y - GOAL_Y) * 0.15
-          const runY = GOAL_Y + laneSign * 7
-          const y1 = dropY + (holeY - dropY) * leaveDrop
-          target = {
-            x: this.xFromDepth(player.side, depth),
-            y: y1 + (runY - y1) * lateRun,
-          }
-        } else if (roleId === 'st_runner') {
-          // 跑位前锋：始终站到防线身后/肩部，提前斜插肋部通道。
-          const currentDepth = this.depthFromOwnGoal(player.side, target.x)
-          const sprintDepth = clamp(lineDepth + 6 + 4 * progress, 70, 90)
-          const runW = smoothstep((progress - 0.3) / 0.3)
-          const depth = Math.min(91, Math.max(currentDepth, sprintDepth) + 2 + 4 * runW)
-          target.x = this.xFromDepth(player.side, depth)
-          const channelW = smoothstep((progress - 0.28) / 0.25)
-          const channelY = GOAL_Y + laneSign * clamp(18 + 4 * (progress - 0.3), 18, 22)
-          target.y = target.y * (1 - channelW) + channelY * channelW
-        } else if (roleId === 'st_finisher') {
-          // 终结前锋：居中贴住最后一道防线抢点，禁区里抢前点；不拉到边路。
-          const boxW = smoothstep((progress - 0.55) / 0.2)
-          const centerW = smoothstep((progress - 0.25) / 0.25)
-          const finisherY = boxW > 0 ? GOAL_Y + laneSign * 4 : centralY
-          target.y = target.y * (1 - centerW) + finisherY * centerW
-        } else if (roleId === 'st_pressing') {
-          // 逼抢前锋：进攻时不越位太深，回收到防线前支援反抢。
-          const supportX = this.xFromDepth(player.side, clamp(lineDepth - 2, 66, 84))
-          if ((target.x - supportX) * dir > 0) target.x = supportX
-          const laneY = GOAL_Y + laneSign * 10 + (ball.y - GOAL_Y) * 0.2
-          const supportW = smoothstep((progress - 0.35) / 0.25)
-          target.y = target.y * (1 - supportW) + laneY * supportW
-        }
-      }
+      // ST 职责站位形状由 pitch.ts 的 attackingOffBallTarget 统一负责，引擎只负责间距修正。
+      const target = attackingOffBallTarget(shape)
       const spaced = this.spacingAdjust(player, target, team)
       return { x: clamp(spaced.x, 4, PITCH_LENGTH - 4), y: clamp(spaced.y, 3, PITCH_WIDTH - 3) }
     }
@@ -2147,34 +2088,8 @@ export class MatchEngine {
       const targetY = carrier.y
       return { x: clamp(targetX, 3, PITCH_LENGTH - 3), y: clamp(targetY, 3, PITCH_WIDTH - 3) }
     }
-    const target = defendingOffBallTarget(shape)
-    if (player.position === 'ST') {
-      if (player.role === 'st_pressing') {
-        // 对方在后场组织时逼抢前锋顶上去贴持球人/出球中卫，而不是退到中线等反击。
-        if (progress > 0.5) {
-          const pressX = this.xFromDepth(player.side, clamp(this.depthFromOwnGoal(player.side, ball.x) - 6, 54, 86))
-          const pressY = GOAL_Y + (ball.y - GOAL_Y) * 0.55
-          const w = smoothstep((progress - 0.5) / 0.12)
-          target.x = target.x * (1 - w) + pressX * w
-          target.y = target.y * (1 - w) + pressY * w
-        } else if (progress > 0.25) {
-          target.x += dir * 4
-        }
-      } else if (player.role === 'ss_shadow') {
-        // 影锋在对方控球时回收中场线附近协防/保护二点。
-        if (progress > 0.45) {
-          const coverX = this.xFromDepth(player.side, clamp(this.depthFromOwnGoal(player.side, ball.x) - 16, 38, 64))
-          const w = 0.65 * smoothstep((progress - 0.45) / 0.15)
-          target.x = target.x * (1 - w) + coverX * w
-          target.y = target.y * (1 - w) + (GOAL_Y + (ball.y - GOAL_Y) * 0.4) * w
-        }
-      } else if (player.role === 'st_runner') {
-        target.x += dir * 3
-      } else if (player.role === 'st_finisher') {
-        target.x -= dir * 1
-      }
-    }
-    return target
+    // ST 防守站位形状由 pitch.ts 的 defendingOffBallTarget 按 roleId 区分，引擎只负责压迫者选择。
+    return defendingOffBallTarget(shape)
   }
 
   private pickPresser(team: MatchTeamState, carrier: MatchPlayerState): string | null {
@@ -2191,9 +2106,9 @@ export class MatchEngine {
       const dist = distance(player, carrier)
       const role = ROLES[player.role]
       const pressPref = preferenceValue(this.rolePreferences(player), 'press')
-      const maxRange = range + 12 + (player.role === 'st_pressing' ? 6 : 0)
+      const maxRange = range + 12 + (player.role === 'st_pressing' ? 3 : 0)
       if (dist > maxRange) continue
-      let score = dist - role.pressBias * 5 - level * 3 - pressPref * 1.5
+      let score = dist - role.pressBias * 4 - level * 3 - pressPref * 1.0
       // 追 vs 补：对方已有中路身后威胁时，中卫优先留在覆盖位置；
       // 持球人还在对方半场时，中卫也不应该第一个冲出去上抢。
       if (player.position === 'CB') {
@@ -2204,10 +2119,10 @@ export class MatchEngine {
       // 前锋压迫分工：逼抢前锋在对方后场组织时主动领抢，其他前锋留在前面等反击。
       if (player.position === 'ST') {
         if (carrierDepth > 50) {
-          if (player.role === 'st_pressing') score -= 3
-          else score += 5 - role.pressBias * 5
+          if (player.role === 'st_pressing') score -= 1.5
+          else score += 5 - role.pressBias * 4
         } else if (player.role === 'st_pressing') {
-          score -= 2
+          score -= 1
         }
       }
       // 本方防守三区内优先让后卫/中场落位防守，不靠前锋回追当第一压迫点。

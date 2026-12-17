@@ -49,9 +49,9 @@ function defenceTarget(engine: MatchEngine, defender: any, carrier: any, presser
 }
 
 /** 用 4-4-2 双前锋中的一个槽位验证指定职责，保持队友与对手位置固定。 */
-function stScenario(role: RoleId, ballX: number) {
+function stScenario(role: RoleId, ballX: number, ballY = 34) {
   const { engine, home, away } = setup()
-  const carrier = place(home, 'cml', ballX, 34)
+  const carrier = place(home, 'cml', ballX, ballY)
   carrier.role = 'cm_organizer'
   const st = place(home, 'stl', 70, 34)
   st.role = role
@@ -67,36 +67,54 @@ function stScenario(role: RoleId, ballX: number) {
 }
 
 describe('比赛引擎职责行为差异回归', () => {
-  it('进攻无球跑位：五类 ST/SS 职责在同一球位下呈现不同深度与宽度', () => {
+  it('进攻无球跑位：pitch 角色形状与引擎间距修正共同拉开 ST/SS 深度与宽度', () => {
     const targets = {} as Record<RoleId, { x: number; y: number }>
     for (const role of ST_ROLES) {
-      const s = stScenario(role, 52)
+      const s = stScenario(role, 45)
       targets[role] = attackTarget(s.engine, s.st, s.carrier)
     }
 
-    // 支点回撤接应最深；影锋落在中场/防线之间；逼抢前锋回收到防线前；终结前锋贴防线居中；跑位前锋压到防线身后并拉边。
-    expect(targets.st_target.x).toBeLessThan(targets.ss_shadow.x - 4)
-    expect(targets.ss_shadow.x).toBeLessThan(targets.st_pressing.x - 2)
+    // 影锋回撤到防线与中场之间的空当最深；支点做墙居中；逼抢/终结前锋贴防线；跑位前锋冲在最后防线身后。
+    expect(targets.ss_shadow.x).toBeLessThan(targets.st_target.x - 4)
+    expect(targets.st_target.x).toBeLessThan(targets.st_pressing.x - 2)
     expect(targets.st_pressing.x).toBeLessThan(targets.st_finisher.x - 1)
     expect(targets.st_finisher.x).toBeLessThan(targets.st_runner.x - 2)
 
     const width = (role: RoleId) => Math.abs(targets[role].y - GOAL_Y)
-    expect(width('st_finisher')).toBeLessThan(width('st_target') + 2)
-    expect(width('ss_shadow')).toBeGreaterThan(width('st_finisher') + 2)
-    expect(width('st_runner')).toBeGreaterThan(width('st_finisher') + 8)
-    expect(width('st_runner')).toBeGreaterThan(width('ss_shadow'))
+    // 跑位前锋走肋部通道明显拉宽；支点/终结前锋居中。
+    expect(width('st_runner')).toBeGreaterThan(width('st_finisher') + 4)
+    expect(width('st_runner')).toBeGreaterThan(width('ss_shadow') + 4)
   })
 
-  it('后场组织回撤：支点比其他 ST 职责更深地回到中场，影锋回撤幅度介于支点与终结前锋之间', () => {
+  it('球在边路时影锋游弋到球侧接应，支点/终结前锋仍保持中路', () => {
+    const targets = {} as Record<RoleId, { x: number; y: number }>
+    for (const role of ST_ROLES) {
+      const s = stScenario(role, 45, 10)
+      targets[role] = attackTarget(s.engine, s.st, s.carrier)
+    }
+    const width = (role: RoleId, y: number) => Math.abs(y - GOAL_Y)
+    const shadowY = targets.ss_shadow.y
+    const targetY = targets.st_target.y
+    const finisherY = targets.st_finisher.y
+    // 影锋向球侧横向游弋，比支点和终结前锋更靠边路；支点/终结前锋留在中路走廊。
+    expect(width('ss_shadow', shadowY)).toBeGreaterThan(width('st_target', targetY) + 3)
+    expect(width('ss_shadow', shadowY)).toBeGreaterThan(width('st_finisher', finisherY) + 4)
+    expect(width('st_target', targetY)).toBeLessThan(width('st_runner', targets.st_runner.y))
+  })
+
+  it('后场组织回撤：影锋比支点回撤更深，支点回撤到中场做墙，终结/跑位前锋留在高位', () => {
     const ballX = 30
-    const finisher = (() => { const s = stScenario('st_finisher', ballX); return attackTarget(s.engine, s.st, s.carrier) })()
-    const runner = (() => { const s = stScenario('st_runner', ballX); return attackTarget(s.engine, s.st, s.carrier) })()
-    const target = (() => { const s = stScenario('st_target', ballX); return attackTarget(s.engine, s.st, s.carrier) })()
-    const shadow = (() => { const s = stScenario('ss_shadow', ballX); return attackTarget(s.engine, s.st, s.carrier) })()
-    // 后场球：支点回得最深，影锋也回撤但明显浅于支点，终结/跑位前锋留在高位。
-    expect(target.x).toBeLessThan(shadow.x - 8)
-    expect(shadow.x).toBeLessThan(finisher.x - 8)
-    expect(shadow.x).toBeLessThan(runner.x - 8)
+    const t = (role: RoleId) => {
+      const s = stScenario(role, ballX)
+      return attackTarget(s.engine, s.st, s.carrier)
+    }
+    const finisher = t('st_finisher')
+    const runner = t('st_runner')
+    const target = t('st_target')
+    const shadow = t('ss_shadow')
+    expect(shadow.x).toBeLessThan(target.x - 6)
+    expect(target.x).toBeLessThan(finisher.x - 12)
+    expect(target.x).toBeLessThan(runner.x - 12)
     // 回撤时都保持在中路接应，不跑到底线/边线。
     expect(Math.abs(target.y - GOAL_Y)).toBeLessThan(8)
     expect(Math.abs(shadow.y - GOAL_Y)).toBeLessThan(14)
@@ -158,10 +176,12 @@ describe('比赛引擎职责行为差异回归', () => {
     const shadow = defTarget('ss_shadow')
     const finisher = defTarget('st_finisher')
     const runner = defTarget('st_runner')
-    // 球在对方半场：逼抢前锋前顶，影锋落回中场线附近协防，终结/跑位前锋仍在最前等反击。
-    expect(pressing.x).toBeGreaterThan(shadow.x + 5)
+    const target = defTarget('st_target')
+    // 球在对方半场：逼抢前锋顶得最高，跑位前锋在其后等反击，终结前锋居中，影锋回收到中场线附近协防。
+    expect(pressing.x).toBeGreaterThan(finisher.x + 5)
+    expect(runner.x).toBeGreaterThan(finisher.x + 2)
+    expect(target.x).toBeGreaterThan(shadow.x + 2)
     expect(shadow.x).toBeLessThan(finisher.x - 1)
-    expect(runner.x).toBeGreaterThanOrEqual(finisher.x)
     expect(pressing.y).not.toBe(finisher.y)
   })
 
