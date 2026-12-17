@@ -257,3 +257,304 @@ describe('比赛引擎职责行为差异回归', () => {
     expect(targetFar.passes).toBeGreaterThan(finisherFar.passes)
   })
 })
+
+/** W/CM/CB/FB 职责专属偏好与引擎决策/站位行为差异回归。 */
+describe('W/CM/CB/FB 职责引擎行为差异回归', () => {
+  const widthFromCenter = (target: { y: number }) => Math.abs(target.y - GOAL_Y)
+
+  function setup433(seed = 7) {
+    const { roster, lineup } = makeTeams(200, '4-3-3')
+    const engine = new MatchEngine({
+      seed,
+      home: inputFor(roster, lineup, 'home', 'Home'),
+      away: inputFor(roster, lineup, 'away', 'Away'),
+      knockout: false,
+    })
+    return { engine, anyEngine: engine as any, home: engine.state.teams[0], away: engine.state.teams[1] }
+  }
+
+  function attackScene(ballX: number, ballY: number, setupRole: (home: any, away: any) => any) {
+    const { engine, home, away } = setup433()
+    const carrier = place(home, 'cml', ballX, ballY)
+    carrier.role = 'cm_organizer'
+    for (const player of away.players) {
+      if (player.position === 'GK') continue
+      player.x = 82
+      player.y = player.y < 32 ? 18 : 50
+    }
+    place(away, 'gk', 97, 34)
+    const subject = setupRole(home, away)
+    giveBall(engine, carrier)
+    return { engine, home, away, carrier, subject, target: attackTarget(engine, subject, carrier) }
+  }
+
+  function defenceScene(ballX: number, ballY: number, slot: string, role: RoleId, presser: string | null = null) {
+    const { engine, home, away } = setup433()
+    const carrier = place(away, 'cml', ballX, ballY)
+    carrier.role = 'cm_organizer'
+    for (const player of away.players) {
+      if (player === carrier || player.position === 'GK') continue
+      player.x = 70
+      player.y = player.y < 32 ? 18 : 50
+    }
+    place(away, 'gk', 95, 34)
+    for (const player of home.players) {
+      if (player.position === 'GK' || player.slotId === slot) continue
+      player.x = 12
+      player.y = player.y < 32 ? 16 : 52
+    }
+    const subject = place(home, slot, 34, ballY < GOAL_Y ? 12 : 52)
+    subject.role = role
+    giveBall(engine, carrier)
+    return { engine, home, away, carrier, subject, target: defenceTarget(engine, subject, carrier, presser) }
+  }
+
+  it('职责默认偏好接入引擎：W/CM/CB/FB 专属键有默认档位，显式覆盖仍优先', () => {
+    const { anyEngine, home } = setup433()
+    const lw = place(home, 'lw', 60, 10)
+    lw.role = 'w_inside'
+    expect(anyEngine.rolePreferences(lw)).toMatchObject({ cutInside: 1, curlShot: 1, dribble: 1, cross: -1 })
+    lw.role = 'w_wingback'
+    expect(anyEngine.rolePreferences(lw)).toMatchObject({ forwardRun: 2, highOverlap: 1, cross: 1 })
+    lw.role = 'w_wingback'
+    lw.actionPreferences = { cross: -2, highOverlap: 0 }
+    expect(anyEngine.rolePreferences(lw)).toMatchObject({ cross: -2 })
+    expect(anyEngine.rolePreferences(lw).highOverlap).toBeUndefined()
+
+    const cm = place(home, 'cm', 45, 34)
+    cm.role = 'cm_mezzala'
+    expect(anyEngine.rolePreferences(cm)).toMatchObject({ halfSpace: 1, forwardRun: 1, dribble: 1 })
+    cm.role = 'cm_regista'
+    expect(anyEngine.rolePreferences(cm)).toMatchObject({ tempoSwitch: 1, forwardRun: -1, passRisk: 1 })
+    cm.role = 'cm_destroyer'
+    expect(anyEngine.rolePreferences(cm)).toMatchObject({ screen: 1, press: 1, forwardRun: -1 })
+    cm.role = 'cm_box2box'
+    expect(anyEngine.rolePreferences(cm)).toMatchObject({ lateRun: 1, press: 1, forwardRun: 1 })
+
+    const cb = place(home, 'cbl', 30, 28)
+    cb.role = 'cb_ball'
+    expect(anyEngine.rolePreferences(cb)).toMatchObject({ longSwitch: 1, passRisk: 1, dribble: 1 })
+    cb.role = 'cb_stopper'
+    expect(anyEngine.rolePreferences(cb)).toMatchObject({ stepUp: 1, press: 1, markTight: 1 })
+    cb.role = 'cb_cover'
+    expect(anyEngine.rolePreferences(cb)).toMatchObject({ sweepCover: 1, forwardRun: -1, press: -1 })
+  })
+
+  it('W 无球形状：内切边锋收窄进肋部，边锋贴边更深，翼卫套边深于边后卫，内收边卫留后', () => {
+    const roles: RoleId[] = ['w_winger', 'w_support', 'w_inside', 'w_back', 'w_cover_back', 'w_wingback']
+    const targets = new Map<RoleId, { x: number; y: number }>()
+    for (const role of roles) {
+      const scene = attackScene(55, 34, (home) => {
+        const lw = place(home, 'lw', 58, 10)
+        lw.role = role
+        return lw
+      })
+      targets.set(role, scene.target)
+    }
+    const width = (role: RoleId) => widthFromCenter(targets.get(role)!)
+    // 内切边锋比突击边路/边路接应更靠肋部；突击边路贴边；内收边卫最靠中路。
+    expect(width('w_inside')).toBeLessThan(width('w_support') - 1)
+    expect(width('w_winger')).toBeGreaterThan(width('w_inside') + 1.5)
+    expect(width('w_cover_back')).toBeLessThan(width('w_winger') - 4)
+    // 进攻翼卫套边压上比普通边后卫更深，内收边卫留后最深。
+    expect(targets.get('w_wingback')!.x).toBeGreaterThan(targets.get('w_back')!.x + 1.5)
+    expect(targets.get('w_wingback')!.x).toBeGreaterThan(targets.get('w_support')!.x + 2)
+    expect(targets.get('w_cover_back')!.x).toBeLessThan(targets.get('w_back')!.x - 2)
+  })
+
+  it('CM 无球形状：肋部前腰拉向半空间并后插，前插中场更深，节拍器拖后，防守中场屏障中路', () => {
+    const attackX = (role: RoleId) =>
+      attackScene(70, 34, (home) => {
+        const cm = place(home, 'cm', 58, 32)
+        cm.role = role
+        return cm
+      })
+    const mezzala = attackX('cm_mezzala')
+    const box2box = attackX('cm_box2box')
+    const regista = attackX('cm_regista')
+    const destroyer = attackX('cm_destroyer')
+    const organizer = attackX('cm_organizer')
+    // 肋部前腰明显偏离中路，落在半空间。
+    expect(widthFromCenter(mezzala.target)).toBeGreaterThan(widthFromCenter(organizer.target) + 4)
+    expect(widthFromCenter(mezzala.target)).toBeGreaterThan(9)
+    // 球进前场：肋部前腰与后插中场都压到节拍器/防守中场身前。
+    expect(box2box.target.x).toBeGreaterThan(regista.target.x + 8)
+    expect(box2box.target.x).toBeGreaterThan(destroyer.target.x + 4)
+    expect(mezzala.target.x).toBeGreaterThan(regista.target.x + 8)
+    expect(regista.target.x).toBeLessThan(organizer.target.x + 2)
+
+    // 防守时 screen 让防守中场留在中路屏障，不被球拉到边路。
+    const destroyerDef = defenceScene(35, 8, 'cm', 'cm_destroyer')
+    const box2boxDef = defenceScene(35, 8, 'cm', 'cm_box2box')
+    expect(Math.abs(destroyerDef.target.y - GOAL_Y)).toBeLessThan(Math.abs(box2boxDef.target.y - GOAL_Y) - 1)
+  })
+
+  it('CB 职责：上抢中卫更靠前且优先成为压迫者，拖后中卫更深，出球中卫控球时前提', () => {
+    const stopperDef = defenceScene(35, 34, 'cbl', 'cb_stopper')
+    const coverDef = defenceScene(35, 34, 'cbl', 'cb_cover')
+    expect(stopperDef.target.x).toBeGreaterThan(coverDef.target.x + 1.5)
+
+    // 条件对等（两名中卫与持球人距离一致）时，上抢中卫因 stepUp/press 偏好被选为第一压迫者。
+    const { engine, home, away, anyEngine } = setup433()
+    const carrier = place(away, 'cml', 38, 34)
+    carrier.role = 'cm_organizer'
+    for (const player of away.players) {
+      if (player === carrier || player.position === 'GK') continue
+      player.x = 75
+      player.y = player.y < 32 ? 16 : 52
+    }
+    place(away, 'gk', 96, 34)
+    const stopper = place(home, 'cbl', 34, 29)
+    stopper.role = 'cb_stopper'
+    const cover = place(home, 'cbr', 34, 39)
+    cover.role = 'cb_cover'
+    for (const player of home.players) {
+      if (player === stopper || player === cover || player.position === 'GK') continue
+      player.x = 8
+      player.y = player.y < 32 ? 12 : 56
+    }
+    giveBall(engine, carrier)
+    expect(anyEngine.pickPresser(home, carrier)).toBe(stopper.id)
+
+    const ballDef = attackScene(55, 34, (home) => {
+      const cb = place(home, 'cbl', 30, 28)
+      cb.role = 'cb_ball'
+      return cb
+    })
+    const coverAtt = attackScene(55, 34, (home) => {
+      const cb = place(home, 'cbl', 30, 28)
+      cb.role = 'cb_cover'
+      return cb
+    })
+    expect(ballDef.target.x).toBeGreaterThan(coverAtt.target.x + 1.5)
+  })
+
+  it('cb_ball 出球中卫更倾向长传转移与向前推进，cb_cover 稳健短传', () => {
+    const tally = (role: RoleId) => {
+      let longPasses = 0
+      let passes = 0
+      for (let seed = 1; seed <= 40; seed++) {
+        const { engine, anyEngine, home, away } = setup433(seed)
+        const carrier = place(home, 'cbl', 45, 34)
+        carrier.role = role
+        const wide = place(home, 'rw', 78, 8)
+        wide.role = 'w_winger'
+        const short = place(home, 'cm', 50, 34)
+        short.role = 'cm_organizer'
+        for (const player of home.players) {
+          if (player === carrier || player === wide || player === short || player.position === 'GK') continue
+          player.x = 25
+          player.y = player.y < 32 ? 16 : 52
+        }
+        for (const player of away.players) {
+          if (player.position === 'GK') continue
+          player.x = 95
+          player.y = player.y < 32 ? 14 : 54
+        }
+        place(away, 'gk', 99, 34)
+        giveBall(engine, carrier)
+        const decision = anyEngine.chooseAction(home, away, carrier) as { choice: { kind: string; type?: string } }
+        if (decision.choice.kind === 'pass') {
+          passes++
+          if (decision.choice.type === 'long') longPasses++
+        }
+      }
+      return { longPasses, passes }
+    }
+    const ball = tally('cb_ball')
+    const cover = tally('cb_cover')
+    expect(ball.longPasses).toBeGreaterThan(cover.longPasses)
+    expect(ball.longPasses).toBeGreaterThan(2)
+  })
+
+  it('FB 职责：翼卫套边压上、内收边卫收中留后，边路接应回追比边锋更深', () => {
+    const fbTargets = new Map<RoleId, { x: number; y: number }>()
+    for (const role of ['w_back', 'w_cover_back', 'w_wingback'] as RoleId[]) {
+      const scene = attackScene(55, 20, (home) => {
+        const lb = place(home, 'lb', 30, 10)
+        lb.role = role
+        return lb
+      })
+      fbTargets.set(role, scene.target)
+    }
+    const width = (role: RoleId) => widthFromCenter(fbTargets.get(role)!)
+    expect(fbTargets.get('w_wingback')!.x).toBeGreaterThan(fbTargets.get('w_back')!.x + 1.5)
+    expect(width('w_cover_back')).toBeLessThan(width('w_back') - 2)
+    expect(fbTargets.get('w_cover_back')!.x).toBeLessThan(fbTargets.get('w_wingback')!.x - 2)
+
+    // trackBack 偏好：边路接应回防落位比突击边路更深。
+    const supportDef = defenceScene(45, 20, 'lw', 'w_support')
+    const wingerDef = defenceScene(45, 20, 'lw', 'w_winger')
+    expect(supportDef.target.x).toBeLessThan(wingerDef.target.x - 1.5)
+  })
+
+  it('w_inside 持球更爱向肋部内切，w_winger 更爱沿边线向前下底', () => {
+    const sample = (role: RoleId) => {
+      let cutInside = 0
+      let forwardWide = 0
+      let dribbles = 0
+      const trials = 30
+      for (let seed = 1; seed <= trials; seed++) {
+        const { engine, anyEngine, home, away } = setup433(seed)
+        const carrier = place(home, 'lw', 55, 10)
+        carrier.role = role
+        for (const player of home.players) {
+          if (player === carrier || player.position === 'GK') continue
+          player.x = 35
+          player.y = player.y < 32 ? 18 : 48
+        }
+        for (const player of away.players) {
+          if (player.position === 'GK') continue
+          player.x = 88
+          player.y = player.y < 32 ? 14 : 54
+        }
+        place(away, 'gk', 98, 34)
+        giveBall(engine, carrier)
+        const decision = anyEngine.chooseAction(home, away, carrier) as { choice: { kind: string; point: { x: number; y: number } } }
+        if (decision.choice.kind !== 'dribble') continue
+        dribbles++
+        const startWidth = Math.abs(carrier.y - GOAL_Y)
+        const endWidth = Math.abs(decision.choice.point.y - GOAL_Y)
+        if (endWidth <= startWidth - 3) cutInside++
+        if (decision.choice.point.x > carrier.x + 3 && endWidth >= startWidth - 1) forwardWide++
+      }
+      return { cutInside: cutInside / trials, forwardWide: forwardWide / trials, dribbles }
+    }
+    const inside = sample('w_inside')
+    const winger = sample('w_winger')
+    expect(inside.cutInside).toBeGreaterThan(winger.cutInside + 0.08)
+    expect(winger.forwardWide).toBeGreaterThan(inside.forwardWide)
+  })
+
+  it('cm_destroyer 更愿意跨步上抢持球人：持球对抗时优先成为防守者', () => {
+    const duel = (role: RoleId | null) => {
+      const { engine, anyEngine, home, away } = setup433()
+      const carrier = place(home, 'cm', 50, 34)
+      carrier.role = 'cm_box2box'
+      const cb = place(away, 'cbl', 52, 34)
+      cb.role = 'cb_cover'
+      const mid = place(away, 'cm', 53, 35)
+      mid.role = role ?? 'cm_box2box'
+      for (const player of away.players) {
+        if (player === cb || player === mid || player.position === 'GK') continue
+        player.x = 85
+        player.y = player.y < 32 ? 16 : 52
+      }
+      place(away, 'gk', 97, 34)
+      for (const player of home.players) {
+        if (player === carrier || player.position === 'GK') continue
+        player.x = 25
+        player.y = player.y < 32 ? 18 : 50
+      }
+      giveBall(engine, carrier)
+      anyEngine.resolveDribble(home, away, carrier, choice('dribble', { x: 52, y: 34 }), 4)
+      return { destroyerAttempts: mid.stats.tackleAttempts, cbAttempts: cb.stats.tackleAttempts }
+    }
+    const destroyer = duel('cm_destroyer')
+    expect(destroyer.destroyerAttempts).toBeGreaterThan(0)
+    expect(destroyer.cbAttempts).toBe(0)
+    const control = duel(null)
+    expect(control.cbAttempts).toBeGreaterThan(0)
+    expect(control.destroyerAttempts).toBe(0)
+  })
+})
