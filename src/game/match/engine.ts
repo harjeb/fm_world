@@ -2111,14 +2111,10 @@ export class MatchEngine {
   }
 
   private buildMarking(team: MatchTeamState, opp: MatchTeamState): Map<string, string> {
-    const map = buildDefensiveMarking(team, opp)
     const owner = this.playerById(this.state.ball.ownerId)
     // 持球人由 pickPresser 选出的第一名防守者上抢；其余人不重复盯防持球人。
-    if (owner && owner.side === opp.side) {
-      for (const [defenderId, attackerId] of [...map.entries()]) {
-        if (attackerId === owner.id) map.delete(defenderId)
-      }
-    }
+    const carrierId = owner && owner.side === opp.side ? owner.id : undefined
+    const map = buildDefensiveMarking(team, opp, carrierId)
     // 回撤到对方半场/中场接应的前锋交给中场跟防，中卫不被拉出防线。
     const mids = team.players.filter((player) => player.onPitch && player.position === 'CM')
     const cbIds = new Set(team.players.filter((player) => player.onPitch && player.position === 'CB').map((player) => player.id))
