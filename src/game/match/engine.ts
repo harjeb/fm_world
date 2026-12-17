@@ -1596,7 +1596,6 @@ export class MatchEngine {
       if (team.tactics.passing === 'short' && type === 'short') tactical += 0.014
       if (team.tactics.passing === 'direct' && (type === 'long' || type === 'through')) tactical += 0.02
       if (team.tactics.tempo === 'fast' && (type === 'through' || forward > 8)) tactical += 0.008
-      if (carrier.role === 'cm_organizer' && type === 'short' && forward >= 0) tactical += 0.012
       if (carrier.role === 'cm_organizer' && type !== 'cross') tactical += 0.008
       if (carrier.role === 'st_target' && receiverInBox) tactical += 0.012
       if (carrier.role === 'st_target' && pressure > 0.15 && (type === 'short' || forward <= 2)) tactical += 0.014
@@ -1631,7 +1630,7 @@ export class MatchEngine {
         if (type === 'through' || (forward > 6 && carrierDepth > 0.4)) tactical += prefHalfSpace * 0.008
       }
       if (type === 'cross' && wideZone(carrier)) {
-        if (prefByline > 0 && carrierDepth >= 0.62) tactical += prefByline * 0.018
+        if (prefByline > 0 && carrierDepth >= 0.62) tactical += prefByline * 0.004
         if (prefEarlyCross > 0 && carrierDepth >= 0.45 && carrierDepth < 0.8) tactical += prefEarlyCross * 0.026
         if (prefHighOverlap > 0 && carrierDepth >= 0.55) tactical += prefHighOverlap * 0.020
         if (prefOverlap > 0 && carrierDepth >= 0.55) tactical += prefOverlap * 0.010
@@ -1646,15 +1645,21 @@ export class MatchEngine {
       }
       if (receiver.role === 'w_support') {
         const destWidth = Math.abs(intended.y - GOAL_Y)
-        if (destWidth >= 10 && destWidth < 20) tactical += 0.065
-        else if (type === 'short' && receiverDist <= 24) tactical += 0.040
+        if (destWidth >= 10 && destWidth < 20) tactical += 0.100
+        else if (type === 'short' && receiverDist <= 24) tactical += 0.065
       }
+      const receiverLateRun = preferenceValue(this.rolePreferences(receiver), 'lateRun')
+      if (receiverLateRun > 0 && receiverInBox) tactical += receiverLateRun * 0.010
+      const receiverHoldUp = preferenceValue(this.rolePreferences(receiver), 'holdUp')
+      if (receiverHoldUp > 0 && type === 'short' && receiverDist <= 28 && Math.abs(intended.y - GOAL_Y) < 10) tactical += receiverHoldUp * 0.032
+      const receiverAerial = preferenceValue(this.rolePreferences(receiver), 'aerialTarget')
+      if (receiverAerial > 0 && (type === 'long' || type === 'cross') && forward > 4) tactical += receiverAerial * 0.012
       const receiverPocket = preferenceValue(this.rolePreferences(receiver), 'pocket')
       if (receiverPocket > 0) {
         // 游弋影锋偏好在线间/肋部空当接球。
         const destWidth = Math.abs(intended.y - GOAL_Y)
         if (type === 'short' && receiverDist <= 26) tactical += receiverPocket * 0.014
-        if (destWidth >= 10 && destWidth < 20) tactical += receiverPocket * 0.010
+        if (destWidth >= 10 && destWidth < 20) tactical += receiverPocket * 0.045
         else if (type === 'short' && receiverDist <= 22) tactical += receiverPocket * 0.003
       }
       if (receiver.role === 'w_wingback' && wideZone(receiver) && forward > 2) tactical += 0.010
@@ -1707,6 +1712,7 @@ export class MatchEngine {
       if (team.tactics.tempo === 'fast' && dx > 0.5) tactical += 0.01
       if (team.tactics.attack === 'wing' && wideZone(carrier)) tactical += 0.012
       if (carrier.role === 'st_target') tactical -= 0.014
+      if (carrier.role === 'cm_organizer') tactical -= 0.020
       tactical += preferenceValue(prefs, 'dribble') * 0.012
       if (this.state.rebalanceV2 && dx > 0) tactical += 0.018
       // 职责专属持球方向：内切边锋斜向肋部/中路切入，突击边路贴边下底，
@@ -2135,11 +2141,12 @@ export class MatchEngine {
       const tuckIn = preferenceValue(prefs, 'tuckIn')
       const highOverlap = preferenceValue(prefs, 'highOverlap')
       const halfSpace = preferenceValue(prefs, 'halfSpace')
+      const lateRun = preferenceValue(prefs, 'lateRun')
       if (longSwitch > 0) x += dir * (1.5 + 2.5 * progress)
       if (tempoSwitch > 0 && progress < 0.45) x -= dir * 3.2
       if (tuckIn > 0) {
-        const tuckY = GOAL_Y + sideSign * (14 + 2 * progress)
-        y += (tuckY - y) * 0.15
+        const tuckY = GOAL_Y + sideSign * (13 + 2 * progress)
+        y += (tuckY - y) * 0.30
       }
       if (highOverlap > 0 && progress > 0.25) {
         const overlapX = ball.x + dir * (10 + 12 * progress)
@@ -2147,8 +2154,12 @@ export class MatchEngine {
       }
       if (halfSpace > 0) {
         const ballSide = Math.abs(ball.y - GOAL_Y) >= 6 ? (ball.y >= GOAL_Y ? 1 : -1) : sideSign
-        const hsY = GOAL_Y + ballSide * (14 + 2 * progress)
-        y += (hsY - y) * 0.25
+        const hsY = GOAL_Y + ballSide * (15 + 2 * progress)
+        y += (hsY - y) * 0.65
+      }
+      if (lateRun > 0 && progress > 0.6) {
+        const boxX = this.xFromDepth(player.side, 84)
+        x += (boxX - x) * 0.35
       }
       if (backlineCover > 0) {
         const cap = player.side === 'home' ? 46 : 54
@@ -2167,7 +2178,7 @@ export class MatchEngine {
       if (screen > 0) {
         y += (GOAL_Y - y) * 0.35
         const aheadToBall = (ball.x - x) * dir
-        if (aheadToBall > 0) x += dir * Math.min(2, aheadToBall * 0.4)
+        if (aheadToBall > 0) x += dir * Math.min(4, aheadToBall * 0.5)
       }
       if (backlineCover > 0) x -= dir * 1.5
       if (player.position === 'W' && !this.isFullback(player)) {
@@ -2298,7 +2309,7 @@ export class MatchEngine {
       if (sweepCover > 0) score += sweepCover * 2.5
       if (preferenceValue(playerPrefs, 'longSwitch') > 0) score += 0.8
       // 防守中场职责：更主动顶上去压迫持球人。
-      if (player.role === 'cm_destroyer') score -= 0.7
+      if (player.role === 'cm_destroyer') score -= 1.1
       // 边锋/边前卫的回防意愿：愿意回追的边路球员更积极参与就地反抢。
       if (player.position === 'W' && !this.isFullback(player)) {
         score -= preferenceValue(playerPrefs, 'trackBack') * 0.9
@@ -2608,7 +2619,7 @@ export class MatchEngine {
     if (defender) {
       // 防守中场/凶搶职责更愿意主动跨一步上抢对位持球人。
       const hardTackler = opp.players
-        .filter((p) => p.onPitch && p.id !== defender!.id && (p.role === 'cm_destroyer' || preferenceValue(this.rolePreferences(p), 'tackleHard') > 0) && distance(p, carrier) <= 9)
+        .filter((p) => p.onPitch && p.id !== defender!.id && (p.role === 'cm_destroyer' || preferenceValue(this.rolePreferences(p), 'tackleHard') > 0) && distance(p, carrier) <= 12)
         .sort((a, b) => distance(a, carrier) - distance(b, carrier))[0]
       if (hardTackler) {
         defender = hardTackler
@@ -2624,7 +2635,7 @@ export class MatchEngine {
     const inTackleRange = defender
       ? (this.state.rebalanceV2
         ? (distance(defender, carrier) < 6.5 || (choice.start ? distanceToSegment(defender, choice.start, carrier) < 5.8 : false))
-        : (distance(defender, carrier) < 4.2 || (hardTacklerSelected && distance(defender, carrier) < 9)))
+        : (distance(defender, carrier) < 4.2 || (hardTacklerSelected && distance(defender, carrier) < 12)))
       : false
     if (!defender || !inTackleRange) {
       carrier.stats.touches++
