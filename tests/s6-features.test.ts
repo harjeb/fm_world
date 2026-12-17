@@ -47,7 +47,14 @@ describe('S6 pre-match dossier', () => {
     const game = game6()
     try {
       setGame(game)
-      expect(seasonIntroForGame(game)?.slides.map(s => s.id)).toEqual(['opponent-report', 'player-career', 'season-honours'])
+      expect(seasonIntroForGame(game)?.slides.map(s => s.id)).toEqual([
+        'pitch-cards',
+        'chemistry-rework',
+        'pve-dynasty',
+        'opponent-report',
+        'player-career',
+        'season-honours',
+      ])
       expect(renderHome()).toContain('对手球探报告')
       expect(renderSeason()).toContain('对手球探报告')
       expect(renderSeason()).toContain('赛季个人荣誉')
