@@ -705,4 +705,62 @@ describe('simV2 2D 动画与 AI 演进回归', () => {
     runMarks()
     expect(home.marks[striker.slot]).toBe(-1)
   })
+
+  it('PesEngine 进攻无球跑位：高 offBall 接应被贴死时主动滑步找空当，且无球队友自动防扎堆', () => {
+    const g = new PesGame({ seed: 23, ...baselineTeams(1), durationSeconds: 900, offside: true, noInjuries: true })
+    const m = g.match
+    const home = m.teams[0] // dir = +1
+    const away = m.teams[1]
+    const carrier = home.players.find((p) => p.line > 0.35 && p.line < 0.7)!
+    const striker = home.players.find((p) => p.line >= 0.7)!
+    carrier.pos.x = 5
+    carrier.pos.y = 0
+    m.ball.owner = carrier.pid
+    m.ball.x = carrier.pos.x
+    m.ball.y = carrier.pos.y
+    m.ball.frozen = false
+
+    // 让敌方一名中卫正好贴死在 striker 默认接应点上，其余敌方球员移远
+    striker.pos.x = 18
+    striker.pos.y = 4
+    striker.runTarget = null
+    striker.runUntil = 0
+    for (const o of away.players) {
+      if (o.slot === 0) continue
+      o.pos.x = 42
+      o.pos.y = 26
+    }
+    const baseTgt = (m as unknown as { formationTarget: (p: typeof striker) => { x: number; y: number } }).formationTarget(striker)
+    const marker = away.players.find((o) => o.slot !== 0)!
+    marker.pos.x = baseTgt.x
+    marker.pos.y = baseTgt.y
+
+    // 把己方其他队友移远，先单独测试 offBall 找空当幅度
+    for (const mate of home.players) {
+      if (mate.slot === 0 || mate.pid === carrier.pid || mate.pid === striker.pid) continue
+      mate.pos.x = -30
+      mate.pos.y = -25
+      mate.target = { x: -30, y: -25 }
+    }
+    const decide = () => (m as unknown as { decideOffBall: (p: typeof striker) => void }).decideOffBall(striker)
+    striker.ab.offBall = 0.25
+    decide()
+    const lowSpace = Math.hypot(striker.target.x - marker.pos.x, striker.target.y - marker.pos.y)
+
+    striker.ab.offBall = 0.95
+    decide()
+    const highSpace = Math.hypot(striker.target.x - marker.pos.x, striker.target.y - marker.pos.y)
+    expect(highSpace).toBeGreaterThan(lowSpace + 1.0)
+
+    // 队友防扎堆：另一名无球前锋目标与 striker 几乎重叠时，striker 目标会被推开拉开层次
+    const striker2 = home.players.find((p) => p.line >= 0.7 && p.pid !== striker.pid)!
+    marker.pos.x = 42
+    marker.pos.y = 26
+    striker2.pos.x = baseTgt.x
+    striker2.pos.y = baseTgt.y
+    striker2.target = { x: baseTgt.x, y: baseTgt.y }
+    decide()
+    const gap = Math.hypot(striker.target.x - striker2.target.x, striker.target.y - striker2.target.y)
+    expect(gap).toBeGreaterThan(2.5)
+  })
 })

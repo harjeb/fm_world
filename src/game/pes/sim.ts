@@ -3198,9 +3198,22 @@ export class PesMatch {
         }
         if (dBall < 28 * K && p.line > 0.22 && p.line < 0.68) {
           const side = Math.sign(p.hn.y - 0.5) || 1
-          // 前腰在球前/肋部接应，中场在球后，后腰保留保护距离。
-          let supportLx = K * (p.line >= 0.6 ? 4 + 3 * t.tactics.direct
-            : p.line > 0.35 ? -(7 + 4 * (1 - t.tactics.direct)) : -15)
+          const bxt = b.x * t.dir
+          // 前腰在球前/肋部接应；非屏障中前卫在后场/中场组织阶段主动前移到球前接应，推进至前场后回落到弧顶二点；后腰保留保护距离。
+          let supportLx: number
+          if (p.line >= 0.6) {
+            supportLx = K * (4 + 3 * t.tactics.direct)
+          } else if (p.line > 0.35) {
+            if (this.v2 && this.rules.rebalanceV2 && this.pref(p, 'screen') <= 0 && this.pref(p, 'dropDeep') <= 0) {
+              // 球越靠后场，中前卫越积极站到球前 3~6m 提供向前出球三角；进入对方 30m 后回落弧顶附近接应二点。
+              const buildUp = clamp01((18 * K - bxt) / (40 * K))
+              supportLx = K * lerp(-(4.5 + 2.5 * (1 - t.tactics.direct)), 5.5 + 2 * t.tactics.direct, buildUp)
+            } else {
+              supportLx = -K * (7 + 4 * (1 - t.tactics.direct))
+            }
+          } else {
+            supportLx = -15 * K
+          }
           if (receiving === 'feet') {
             supportLx -= 2.0 * K * execution(p.familiarity ?? 1, this.tacticsParams, INSTRUCTION_DIFFICULTY.receiving) * Math.sign(supportLx || 1)
           }
@@ -3212,6 +3225,57 @@ export class PesMatch {
           tgt = { x: lerp(tgt.x, sup.x, 0.42), y: lerp(tgt.y, sup.y, 0.42) }
         }
         tgt = this.signatureSupportSpot(p, tgt, owner)
+        if (this.v2 && this.rules.rebalanceV2) {
+          // 1) 无球找空当（受 offBall 属性驱动）：接应目标被防守人贴死时，主动向更开阔、且不堵死传球角度的邻近空当滑步摆脱。
+          if (p.line >= 0.35 && dBall < 34 * K) {
+            const baseSpace = this.nearestOpp(tgt, oppTeam.players)
+            if (baseSpace < 4.8 * K) {
+              const offBall = p.ab.offBall ?? 0.65
+              const step = (2.6 + 2.2 * offBall) * K
+              let bestX = tgt.x
+              let bestY = tgt.y
+              let bestScore = baseSpace
+              for (let k = 0; k < 4; k++) {
+                const dx = k === 0 ? t.dir * step * 0.7 : k === 1 ? -t.dir * step * 0.7 : 0
+                const dy = k === 2 ? step : k === 3 ? -step : 0
+                const cx = clamp(tgt.x + dx, -P.HL + 4, P.HL - 4)
+                const cy = clamp(tgt.y + dy, -P.HW + 3, P.HW - 3)
+                const sp = this.nearestOpp({ x: cx, y: cy }, oppTeam.players)
+                // 优先离防守人更远，同时略倾向拉开与持球人的横向角度
+                const score = sp + 0.12 * Math.min(8 * K, Math.abs(cy - b.y))
+                if (score > bestScore + 0.35 * K) {
+                  bestScore = score
+                  bestX = cx
+                  bestY = cy
+                }
+              }
+              const blend = clamp(0.45 + 0.45 * offBall, 0.45, 0.9)
+              tgt = { x: lerp(tgt.x, bestX, blend), y: lerp(tgt.y, bestY, blend) }
+            }
+          }
+          // 2) 进攻无球防扎堆：与己方其他无球进攻队友目标点过近（< 5.5m）时自动温和错位，拉开前后点与肋部层次。
+          if (p.line >= 0.45) {
+            const minGap = 5.5 * K
+            for (let i = 0; i < t.players.length; i++) {
+              const mate = t.players[i]
+              if (mate === p || mate.slot === 0 || mate.pid === b.owner || mate.line < 0.45) continue
+              const mx = mate.target ? mate.target.x : mate.pos.x
+              const my = mate.target ? mate.target.y : mate.pos.y
+              const dx = tgt.x - mx
+              const dy = tgt.y - my
+              const d = Math.sqrt(dx * dx + dy * dy)
+              if (d < minGap) {
+                const push = (minGap - d) * 0.55
+                const uy = d > 1e-3 ? dy / d : (p.hn.y >= mate.hn.y ? 1 : -1)
+                const ux = d > 1e-3 ? dx / d : (p.pid > mate.pid ? 0.4 : -0.4)
+                tgt = {
+                  x: clamp(tgt.x + ux * push * 0.6, -P.HL + 4, P.HL - 4),
+                  y: clamp(tgt.y + uy * push, -P.HW + 3, P.HW - 3),
+                }
+              }
+            }
+          }
+        }
         if (p.line >= 0.6) {
           const onsideLx = Math.max(0, b.x * t.dir, this.secondLastLx(t, oppTeam)) - 1.2
           tgt.x = Math.min(tgt.x * t.dir, onsideLx) * t.dir
