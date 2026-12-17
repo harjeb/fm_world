@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.4.4'
+export const APP_VERSION = 'v1.4.5'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.4.5',
+    date: '2026-12-17',
+    headline: '传奇杯决赛调整至周六 18:00 压轴收官，赛季结束全员回满体力',
+    summary: '传奇杯决赛统一调整至周六 18:00 开球，与赛后升级赛事同期收官；决赛及本季全部赛事结束后即刻完成赛季结算并自动回满全队球员体力。',
+    items: [
+      {
+        badge: '传奇杯赛程',
+        tone: 'gold',
+        title: '传奇杯决赛固定周六 18:00 开球，结束后即完成赛季收官',
+        desc: '传奇杯决赛统一调整为周六北京时间 18:00 压轴举行（本赛季同步生效）；待决赛与同档升级赛事全部结束公布后，即自动结算本赛季并进入新赛季备战窗口。',
+      },
+      {
+        badge: '体能重置',
+        tone: 'good',
+        title: '赛季结束换季时全员自动回满体力',
+        desc: '赛季结算进入新赛季时，全队所有球员的比赛体能将统一恢复至 100%，确保各队以满状态迎接新赛季第 1 轮。',
+      },
+    ],
+  },
   {
     version: 'v1.4.4',
     date: '2026-12-17',

@@ -2854,6 +2854,17 @@ export function advanceWorldSeason(
     })
   }
   if (game.market) { game.market.lastSettledRound = 0; for (const listing of game.market.listings) listing.listedRound = 1 }
+  // 赛季结束换季时回满全部球员体能
+  for (const player of game.roster) {
+    player.condition = 100
+    delete player.recoveryAt
+  }
+  for (const team of game.aiTeams ?? []) {
+    for (const player of team.players) {
+      player.condition = 100
+      delete player.recoveryAt
+    }
+  }
   announceSeasonRetirements(game, { force: true })
   lockRetiringOffersAndListings(game, now)
   ensurePve(game)
@@ -3007,6 +3018,11 @@ export function advanceSharedAccountSeason(
     }
   }
   if (game.market) { game.market.lastSettledRound = 0; for (const listing of game.market.listings) listing.listedRound = 1 }
+  // 赛季结束换季时回满全部球员体能
+  for (const player of game.roster) {
+    player.condition = 100
+    delete player.recoveryAt
+  }
   pruneSatisfactionMemberships(game)
   archivePastCups(game)
 }
