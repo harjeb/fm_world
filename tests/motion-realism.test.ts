@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { FORMATIONS } from '../src/game/data/formations.ts'
+import { FORMATION_LIST, FORMATIONS } from '../src/game/data/formations.ts'
 import { ROLES } from '../src/game/data/roles.ts'
 import {
   attackingOffBallTarget,
   defendingOffBallTarget,
   offBallPositionTarget,
+  progressOf,
   type OffBallContext,
 } from '../src/game/match/pitch.ts'
 import { GOAL_Y, PITCH_LENGTH, PITCH_WIDTH } from '../src/game/match/team.ts'
@@ -202,6 +203,45 @@ describe('防守无球站位目标', () => {
     // 客队 progress = (100 - x) / 100，需留在中线附近，不能掉进本方三区。
     expect((PITCH_LENGTH - st.x) / PITCH_LENGTH).toBeGreaterThanOrEqual(1 / 3)
     expect(st.x).toBeLessThanOrEqual(55)
+  })
+
+  it('所有 11 人制阵型/主客场：中路被穿透时后防四人保持紧凑且边后卫内收', () => {
+    const ball = { x: 28, y: GOAL_Y }
+    const runner = { id: 'opp-st', x: 20, y: GOAL_Y, position: 'ST' }
+    for (const def of FORMATION_LIST) {
+      for (const side of ['home', 'away'] as const) {
+        const attackDir = side === 'home' ? 1 : -1
+        const mirrorBall = side === 'home' ? ball : { x: PITCH_LENGTH - ball.x, y: ball.y }
+        const mirrorRunner = side === 'home' ? runner : { x: PITCH_LENGTH - runner.x, y: runner.y }
+        const backLine: number[] = []
+        for (const slot of def.slots) {
+          if (slot.position === 'GK') continue
+          const anchor = anchorOf(side, def.id, slot.id)
+          const contextBase = context({
+            side,
+            formationId: def.id,
+            slotId: slot.id,
+            roleId: slot.defaultRole,
+            ball: mirrorBall,
+            opponents: [mirrorRunner],
+            line: 'mid',
+          })
+          const target = defendingOffBallTarget(contextBase)
+          const isCenterBack = slot.position === 'CB'
+          const isFullback =
+            slot.position === 'W' &&
+            (['w_back', 'w_cover_back', 'w_wingback'].includes(slot.defaultRole) || progressOf(side, anchor.x) <= 0.48)
+          if (isCenterBack || isFullback) backLine.push(target.x)
+          if (isFullback) {
+            expect(distToCenter(target.y), `${def.id} ${side} ${slot.id}`).toBeLessThanOrEqual(14)
+            // 回收到跑动者球门侧
+            expect((mirrorRunner.x - target.x) * attackDir, `${def.id} ${side} ${slot.id}`).toBeGreaterThan(0)
+          }
+        }
+        expect(backLine.length, `${def.id} ${side}`).toBeGreaterThanOrEqual(4)
+        expect(Math.max(...backLine) - Math.min(...backLine), `${def.id} ${side}`).toBeLessThanOrEqual(6.5)
+      }
+    }
   })
 
   it('统一入口按攻防分派，并保持心态平移', () => {

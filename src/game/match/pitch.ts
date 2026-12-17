@@ -124,8 +124,8 @@ const clampTarget = (x: number, y: number): { x: number; y: number } => ({
 function isFullback(ctx: OffBallContext): boolean {
   if (ctx.position !== 'W') return false
   if (BACK_ROLE_IDS.has(ctx.roleId)) return true
-  // 三后卫/五后卫里的翼卫没有专属职责 id，按站位深度区分边后卫与边锋。
-  return progressOf(ctx.side, ctx.anchor.x) <= 0.45
+  // 三后卫/五后卫里的翼卫没有专属职责 id，按站位深度区分边后卫与边锋（0.46 的翼卫归入边后卫，0.50 的边前卫仍是边锋）。
+  return progressOf(ctx.side, ctx.anchor.x) <= 0.48
 }
 
 /** 找出对方最靠前、位于中路走廊的跑动者（不含持球人与门将）。 */
