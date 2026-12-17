@@ -111,6 +111,12 @@ describe('真实引擎职责行为分离（探针）', () => {
       expect(metric.attacking.samples).toBeGreaterThan(100)
       expect(metric.defending.samples).toBeGreaterThan(100)
       expect(Number.isFinite(metric.attacking.meanDepth)).toBe(true)
+      expect(metric.attacking.depthRunShare).toBeGreaterThanOrEqual(0)
+      expect(metric.attacking.linkUpShare).toBeGreaterThanOrEqual(0)
+      expect(metric.attacking.channelShare).toBeGreaterThanOrEqual(0)
+      expect(Number.isFinite(metric.actions.channelTargetsPerMatch)).toBe(true)
+      expect(Number.isFinite(metric.actions.centralTargetsPerMatch)).toBe(true)
+      expect(Number.isFinite(metric.actions.linkPassesPerMatch)).toBe(true)
       expect(metric.attacking.depthBands['65-80 final third']).toBeGreaterThanOrEqual(0)
       expect(metric.perPlayerPerMatch.touches).toBeGreaterThan(0)
     }
@@ -139,12 +145,21 @@ describe('真实引擎职责行为分离（探针）', () => {
     const ss = byRole.get('ss_shadow')!
     const runner = byRole.get('st_runner')!
     const target = byRole.get('st_target')!
+    const finisher = byRole.get('st_finisher')!
     expect(runner.attacking.meanDepth).toBeGreaterThan(ss.attacking.meanDepth + 0.12)
     expect(runner.attacking.finalThirdShare).toBeGreaterThan(0.6)
     expect(runner.attacking.boxShare).toBeGreaterThan(ss.attacking.boxShare + 0.08)
     expect(runner.attacking.aheadOfBallMean).toBeGreaterThan(ss.attacking.aheadOfBallMean + 0.1)
+    // 跑位前锋拉边/走通道，终结前锋更居中。
+    expect(runner.attacking.channelShare).toBeGreaterThan(finisher.attacking.channelShare)
+    expect(runner.attacking.depthRunShare).toBeGreaterThan(ss.attacking.depthRunShare + 0.15)
 
     expect(target.attacking.dropToOwnHalfShare).toBeGreaterThan(0.5)
+    // 支点/影锋回撤到中场串联：linkUp 与后中场发起传球明显高于终结前锋。
+    expect(target.attacking.linkUpShare).toBeGreaterThan(finisher.attacking.linkUpShare + 0.3)
+    expect(target.actions.linkPassesPerMatch).toBeGreaterThan(finisher.actions.linkPassesPerMatch)
+    expect(ss.attacking.linkUpShare).toBeGreaterThan(finisher.attacking.linkUpShare + 0.25)
+    expect(ss.actions.linkPassesPerMatch).toBeGreaterThan(finisher.actions.linkPassesPerMatch)
     expect(target.attacking.lowBallMeanDepth).toBeLessThan(0.55)
     expect(target.actions.passTargetsPerMatch).toBeGreaterThan(runner.actions.passTargetsPerMatch * 1.5)
   })

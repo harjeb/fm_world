@@ -96,8 +96,11 @@ export type RoleMetrics = {
     stdDepth: number
     meanWidth: number // 距中路轴线的平均距离（米）
     centralShare: number // |y-GOAL_Y| <= 12
+    channelShare: number // |y-GOAL_Y| >= 10（拉边/肋部通道）
     finalThirdShare: number // 深度 >= 0.66
     boxShare: number // 深度 >= 0.80 且 |y-GOAL_Y| <= 18
+    depthRunShare: number // 深度 >= 0.72 且领先球（前插/冲击身后）
+    linkUpShare: number // 深度 <= 0.60 且 |y-GOAL_Y| <= 10（回撤到中路空当串联）
     aheadOfBallMean: number // 平均领先球的距离（归一化深度差）
     aheadOfBallShare: number // 领先球超过 0.08（约 8 米）
     lowBallSamples: number // 球在本方半场/后场组织（球深度 < 0.55）
@@ -122,8 +125,11 @@ export type RoleMetrics = {
   actions: {
     passTargetsPerMatch: number // 队友传球找 ST 的次数/场
     throughTargetsPerMatch: number // 直塞找 ST 的次数/场
+    channelTargetsPerMatch: number // 传球找 ST 且落点在边路/肋部通道（|y-GOAL_Y| >= 10）/场
+    centralTargetsPerMatch: number // 传球找 ST 且落点在中路（|y-GOAL_Y| < 10）/场
     passActionsPerMatch: number // ST 发起的传球/场
     throughPassesPerMatch: number // ST 送出的直塞/场
+    linkPassesPerMatch: number // ST 在后场/中场（深度 <= 0.60）发起的传球/场
     dribbleActionsPerMatch: number // ST 持球突破/场
     shotActionsPerMatch: number // ST 射门/场
   }
@@ -140,8 +146,11 @@ type RawAccumulator = {
     depthSqSum: number
     widthSum: number
     central: number
+    channel: number
     finalThird: number
     box: number
+    depthRun: number
+    linkUp: number
     aheadSum: number
     aheadCount: number
     lowSamples: number
@@ -163,8 +172,11 @@ type RawAccumulator = {
   presserActionIds: Set<string>
   passTargetActionIds: Set<string>
   throughTargetActionIds: Set<string>
+  channelTargetActionIds: Set<string>
+  centralTargetActionIds: Set<string>
   passActionIds: Set<string>
   throughPassActionIds: Set<string>
+  linkPassActionIds: Set<string>
   dribbleActionIds: Set<string>
   shotActionIds: Set<string>
 }
@@ -176,7 +188,7 @@ function createAccumulator(): RawAccumulator {
     stSamples: 0,
     statSum: {},
     attacking: {
-      samples: 0, depthSum: 0, depthSqSum: 0, widthSum: 0, central: 0, finalThird: 0, box: 0,
+      samples: 0, depthSum: 0, depthSqSum: 0, widthSum: 0, central: 0, channel: 0, finalThird: 0, box: 0, depthRun: 0, linkUp: 0,
       aheadSum: 0, aheadCount: 0, lowSamples: 0, lowDepthSum: 0, dropCount: 0, highSamples: 0, highDepthSum: 0,
       bands: ST_DEPTH_BANDS.map(() => 0),
     },
@@ -184,8 +196,11 @@ function createAccumulator(): RawAccumulator {
     presserActionIds: new Set(),
     passTargetActionIds: new Set(),
     throughTargetActionIds: new Set(),
+    channelTargetActionIds: new Set(),
+    centralTargetActionIds: new Set(),
     passActionIds: new Set(),
     throughPassActionIds: new Set(),
+    linkPassActionIds: new Set(),
     dribbleActionIds: new Set(),
     shotActionIds: new Set(),
   }
@@ -220,6 +235,8 @@ function sampleState(acc: RawAccumulator, state: MatchState, stIds: Set<string>,
       if (choice?.kind === 'pass') {
         acc.passActionIds.add(actionKey)
         if (choice.type === 'through') acc.throughPassActionIds.add(actionKey)
+        const actorPlayer = state.teams.flatMap((team) => team.players).find((player) => player.id === actor)
+        if (actorPlayer && progressOf(actorPlayer.side, actorPlayer.x) <= 0.6) acc.linkPassActionIds.add(actionKey)
       } else if (choice?.kind === 'dribble') {
         acc.dribbleActionIds.add(actionKey)
       } else if (choice?.kind === 'shoot') {
@@ -229,6 +246,8 @@ function sampleState(acc: RawAccumulator, state: MatchState, stIds: Set<string>,
     if (choice?.kind === 'pass' && receiver && stIds.has(receiver) && actor !== receiver) {
       acc.passTargetActionIds.add(actionKey)
       if (choice.type === 'through') acc.throughTargetActionIds.add(actionKey)
+      if (Math.abs(choice.point.y - GOAL_Y) >= 10) acc.channelTargetActionIds.add(actionKey)
+      else acc.centralTargetActionIds.add(actionKey)
     }
   }
   if (!state.possession || state.phase !== 'open') return
@@ -246,8 +265,11 @@ function sampleState(acc: RawAccumulator, state: MatchState, stIds: Set<string>,
       a.depthSqSum += depth * depth
       a.widthSum += width
       if (width <= 12) a.central++
+      if (width >= 10) a.channel++
       if (depth >= 0.66) a.finalThird++
       if (depth >= 0.8 && width <= 18) a.box++
+      if (depth >= 0.72 && depth - ballDepth > 0.02) a.depthRun++
+      if (depth <= 0.6 && width <= 10) a.linkUp++
       a.aheadSum += depth - ballDepth
       if (depth - ballDepth > 0.08) a.aheadCount++
       for (let i = 0; i < ST_DEPTH_BANDS.length; i++) {
@@ -368,8 +390,11 @@ function toMetrics(role: RoleId, acc: RawAccumulator): RoleMetrics {
       stdDepth: round3(stdDepth),
       meanWidth: round3(safeDiv(a.widthSum, a.samples)),
       centralShare: round3(safeDiv(a.central, a.samples)),
+      channelShare: round3(safeDiv(a.channel, a.samples)),
       finalThirdShare: round3(safeDiv(a.finalThird, a.samples)),
       boxShare: round3(safeDiv(a.box, a.samples)),
+      depthRunShare: round3(safeDiv(a.depthRun, a.samples)),
+      linkUpShare: round3(safeDiv(a.linkUp, a.samples)),
       aheadOfBallMean: round3(safeDiv(a.aheadSum, a.samples)),
       aheadOfBallShare: round3(safeDiv(a.aheadCount, a.samples)),
       lowBallSamples: a.lowSamples,
@@ -392,8 +417,11 @@ function toMetrics(role: RoleId, acc: RawAccumulator): RoleMetrics {
     actions: {
       passTargetsPerMatch: round3(safeDiv(acc.passTargetActionIds.size, acc.matches)),
       throughTargetsPerMatch: round3(safeDiv(acc.throughTargetActionIds.size, acc.matches)),
+      channelTargetsPerMatch: round3(safeDiv(acc.channelTargetActionIds.size, acc.matches)),
+      centralTargetsPerMatch: round3(safeDiv(acc.centralTargetActionIds.size, acc.matches)),
       passActionsPerMatch: round3(safeDiv(acc.passActionIds.size, acc.matches)),
       throughPassesPerMatch: round3(safeDiv(acc.throughPassActionIds.size, acc.matches)),
+      linkPassesPerMatch: round3(safeDiv(acc.linkPassActionIds.size, acc.matches)),
       dribbleActionsPerMatch: round3(safeDiv(acc.dribbleActionIds.size, acc.matches)),
       shotActionsPerMatch: round3(safeDiv(acc.shotActionIds.size, acc.matches)),
     },
@@ -458,26 +486,24 @@ export function auditRoleData(): { weightErrors: string[]; coverageErrors: strin
 }
 
 function printTable(metrics: RoleMetrics[]): void {
-  const header = ['role', 'depth', 'std', 'width', 'final3', 'box', 'ahead', 'lowBallDepth', 'dropOwnHalf', 'press%', 'oppHalf', 'pressAct', 'touches', 'passTgt', 'shots', 'xg', 'tackles', 'intercept']
+  const header = ['role', 'depth', 'width', 'final3', 'box', 'depthRun', 'linkUp', 'channel', 'lowBallDepth', 'dropOwnHalf', 'press%', 'pressAct', 'touches', 'passTgt', 'shots', 'xg']
   const rows = metrics.map((m) => [
     m.role,
     fmt(m.attacking.meanDepth),
-    fmt(m.attacking.stdDepth),
     fmt(m.attacking.meanWidth, 1),
     pct(m.attacking.finalThirdShare),
     pct(m.attacking.boxShare),
-    fmt(m.attacking.aheadOfBallMean),
+    pct(m.attacking.depthRunShare),
+    pct(m.attacking.linkUpShare),
+    pct(m.attacking.channelShare),
     fmt(m.attacking.lowBallMeanDepth),
     pct(m.attacking.dropToOwnHalfShare),
     pct(m.defending.presserShare),
-    pct(m.defending.opponentHalfShare),
     fmt(m.defending.presserActionsPerMatch),
     fmt(m.perPlayerPerMatch.touches, 1),
     fmt(m.actions.passTargetsPerMatch),
     fmt(m.perPlayerPerMatch.shots),
     fmt(m.perPlayerPerMatch.xg),
-    fmt(m.perPlayerPerMatch.tackles),
-    fmt(m.perPlayerPerMatch.interceptions),
   ])
   const widths = header.map((name, i) => Math.max(name.length, ...rows.map((row) => row[i].length)))
   const line = (cells: string[]) => cells.map((cell, i) => cell.padEnd(widths[i])).join('  ')
@@ -512,14 +538,14 @@ function printProbe(args: Args, result: ReturnType<typeof runProbe>): void {
   }
   console.log('压迫与支援动作：')
   for (const m of metrics) {
-    console.log(`  ${m.role.padEnd(12)} presser%=${pct(m.defending.presserShare)} (${fmt(m.defending.presserActionsPerMatch)} 次/场) 压迫时球深度=${fmt(m.defending.presserMeanBallDepth)} 高位压迫=${pct(m.defending.highPressShare)} · 传球找目标=${fmt(m.actions.passTargetsPerMatch)} (直塞 ${fmt(m.actions.throughTargetsPerMatch)}) · 目标传球=${fmt(m.actions.passActionsPerMatch)} (直塞 ${fmt(m.actions.throughPassesPerMatch)}) · 射门动作=${fmt(m.actions.shotActionsPerMatch)}`)
+    console.log(`  ${m.role.padEnd(12)} presser%=${pct(m.defending.presserShare)} (${fmt(m.defending.presserActionsPerMatch)} 次/场) 高位压迫=${pct(m.defending.highPressShare)} · 传球找目标=${fmt(m.actions.passTargetsPerMatch)} (直塞 ${fmt(m.actions.throughTargetsPerMatch)} / 通道 ${fmt(m.actions.channelTargetsPerMatch)} / 中路 ${fmt(m.actions.centralTargetsPerMatch)}) · 目标传球=${fmt(m.actions.passActionsPerMatch)} (直塞 ${fmt(m.actions.throughPassesPerMatch)} / 后中场发起 ${fmt(m.actions.linkPassesPerMatch)}) · 射门动作=${fmt(m.actions.shotActionsPerMatch)}`)
   }
   const ss = metrics.find((m) => m.role === 'ss_shadow')
   if (ss) {
     console.log('相对 ss_shadow 的关键差值（角色 - ss_shadow）：')
     for (const m of metrics) {
       if (m.role === 'ss_shadow') continue
-      console.log(`  ${m.role.padEnd(12)} 进攻深度=${fmt(m.attacking.meanDepth - ss.attacking.meanDepth)} · 禁区占比=${pct(m.attacking.boxShare - ss.attacking.boxShare)} · 回撤本方半场=${pct(m.attacking.dropToOwnHalfShare - ss.attacking.dropToOwnHalfShare)} · 传球找目标=${fmt(m.actions.passTargetsPerMatch - ss.actions.passTargetsPerMatch)} · 射门=${fmt(m.perPlayerPerMatch.shots - ss.perPlayerPerMatch.shots)} · 压迫占比=${pct(m.defending.presserShare - ss.defending.presserShare)}`)
+      console.log(`  ${m.role.padEnd(12)} 进攻深度=${fmt(m.attacking.meanDepth - ss.attacking.meanDepth)} · 禁区占比=${pct(m.attacking.boxShare - ss.attacking.boxShare)} · 回撤本方半场=${pct(m.attacking.dropToOwnHalfShare - ss.attacking.dropToOwnHalfShare)} · 前插占比=${pct(m.attacking.depthRunShare - ss.attacking.depthRunShare)} · 通道占比=${pct(m.attacking.channelShare - ss.attacking.channelShare)} · 传球找目标=${fmt(m.actions.passTargetsPerMatch - ss.actions.passTargetsPerMatch)} · 射门=${fmt(m.perPlayerPerMatch.shots - ss.perPlayerPerMatch.shots)} · 压迫占比=${pct(m.defending.presserShare - ss.defending.presserShare)}`)
     }
   }
   console.log('数据审计：', audit.weightErrors.length || audit.coverageErrors.length || audit.semanticNotes.length
