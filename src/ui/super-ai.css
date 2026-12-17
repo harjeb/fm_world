@@ -99,6 +99,11 @@
 }
 .scout-dossier.is-super-ai > summary .super-ai-mark { margin-inline: 5px 1px; vertical-align: -4px; }
 .super-ai-mark[data-tip], .super-ai-tag[data-tip] { cursor: help; }
+.panel-head > h2:has(> .super-ai-tag) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+}
+.panel-head > h2 > .super-ai-mark { margin-left: 0; }
+.panel-head > h2 > .super-ai-tag { min-height: 17px; }
 .chat-super-coaches {
   display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-bottom: 6px;
   color: var(--text-2); font-size: 11.5px; font-weight: 650;
