@@ -165,13 +165,13 @@ export function createChatAssistant(
   const questionsByAccount = new Map<string, number[]>()
   const abort = new AbortController()
 
-  async function complete(stage: 'answer' | 'review', model: string, prompt: string, payload: object, signal: AbortSignal): Promise<string | undefined> {
+  async function complete(stage: 'answer' | 'review' | 'news', model: string, prompt: string, payload: object, signal: AbortSignal): Promise<string | undefined> {
     const endpoint = url
     if (!endpoint || !config) return undefined
     const startedAt = Date.now()
     const apiKey = config.apiKey
     const activeEffort = config.reasoningEffort && config.reasoningEffort !== 'none' ? config.reasoningEffort : undefined
-    const tokenBudget = DEFAULT_MAX_OUTPUT_TOKENS
+    const tokenBudget = stage === 'news' ? 8192 : DEFAULT_MAX_OUTPUT_TOKENS
     const call = (limit: 'max_tokens' | 'max_completion_tokens', includeReasoning: boolean) => fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
@@ -304,6 +304,9 @@ export function createChatAssistant(
       abort.abort()
     },
     hasSourceIndex: () => sourceIndex !== undefined,
+    // News runs on a single background lane, without player quotas, chat history or source retrieval.
+    writeNews: config && url ? (prompt: string, facts: object) =>
+      complete('news', config.model, prompt, facts, AbortSignal.any([abort.signal, AbortSignal.timeout(MODEL_TIMEOUT_MS)])) : undefined,
     ask(accountId: string, question: string, share?: ChatAttachment, loadMatchEvidence?: () => AssistantMatchEvidence[]): { ok: true; answer: Promise<string> } | { ok: false; error: string } {
       const t = now()
       for (const [id, timestamps] of questionsByAccount) {

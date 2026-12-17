@@ -4,7 +4,7 @@ import { hashString } from './rng.ts'
 import { latestPlayedRound, latestRoundRankChanges } from './standings-history.ts'
 import type { Fixture, MarketReport, SeasonState } from './types.ts'
 
-export type Story = { angle: string; title: string; detail: string; recordId?: string }
+export type Story = { angle: string; title: string; detail: string; recordId?: string; byAssistant?: boolean }
 type Facts = Record<string, string | number>
 type Played = Fixture & { score: NonNullable<Fixture['score']> }
 
@@ -29,7 +29,7 @@ function runBefore(previous: Played[], round: number, keep: (p: Played) => boole
   return count
 }
 
-export function matchEdition(season: SeasonState, names: Map<string, string>, fill = false): Story[] {
+export function matchEdition(season: SeasonState, names: Map<string, string>, fill = false, sources?: Map<Story, Fixture>): Story[] {
   const name = (id: string) => names.get(id) ?? id
   const round = latestPlayedRound(season.fixtures)
   const played = season.fixtures.filter((f): f is Played => f.played && !!f.score)
@@ -76,7 +76,9 @@ export function matchEdition(season: SeasonState, names: Map<string, string>, fi
       // 正文最多两个补充事实，避免把每场都写成同一张数据清单。
       const start = notes.length ? hashString(`${key}|context`) % notes.length : 0
       const context = [...notes.slice(start), ...notes.slice(0, start)].slice(0, 2).join('')
-      return { ...s, priority, detail: `第 ${round} 轮 · ${h} ${hg}:${ag} ${a}。${s.detail}${context ? '\n\n' + context : ''}`, recordId: f.isPlayer ? f.matchId : undefined }
+      const candidate = { ...s, priority, detail: `第 ${round} 轮 · ${h} ${hg}:${ag} ${a}。${s.detail}${context ? '\n\n' + context : ''}`, recordId: f.isPlayer ? f.matchId : undefined }
+      sources?.set(candidate, f)
+      return candidate
     }
     if (scorer && scorer.goals >= 3) return story(10, scorer.goals === 3 ? '射手特写' : '射手爆发', { p: scorer.name, n: scorer.goals })
     if (margin) {

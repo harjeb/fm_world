@@ -73,6 +73,7 @@ import { satisfactionMatchEffects } from '../src/game/satisfaction-effects.ts'
 import { consumeAutoSubDelegation, DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, isAutoSubDelegated, validateAutoSubPlan } from '../src/game/match/management.ts'
 import type { ActiveMatchSave, GameState, MatchRecord, PlayerCard, TransferOffer } from '../src/game/types.ts'
 import { publishRoundNews } from './round-news.ts'
+import { createNewsDesk } from './news-desk.ts'
 import { publishDailyBestXI } from './daily-best-xi.ts'
 import { beijingDayIndex } from '../src/game/calendar.ts'
 import { beijingDaySettleAtMs } from '../src/game/daily-best-xi.ts'
@@ -1823,13 +1824,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   if (historyRepaired || aiBooksBackfilled || aiAchievementsSynced) {
     persistWorld({ world: true, teams: false, matchBook: false, immediate: true })
   }
+  const newsDesk = chatAssistant.writeNews && createNewsDesk(chatAssistant.writeNews, () => sharedWorld.world, () => {
+    persistWorld({ world: true, teams: false, matchBook: false, incremental: true })
+    for (const account of db.accounts) {
+      if (clients.has(account.id) && !pendingAccountCommits.has(account.id)) advanceAccount(account, true)
+    }
+  })
   const matchScheduler = new MatchScheduler(
     matchQueue,
     sharedWorld,
     lockedTeamFor,
     () => persistWorld({ world: true, teams: true, matchBook: true, immediate: true }),
     options.seasonCups === true,
-    (record) => { accountStore.recordOfficialMatchCareerStats([record], now()) },
+    (record) => {
+      accountStore.recordOfficialMatchCareerStats([record], now())
+      newsDesk?.capture(record)
+    },
   )
   const CAREER_BACKFILL_KEY = 'player_career_backfill_v1'
   if (!accountStore.hasMetadataFlag(CAREER_BACKFILL_KEY)) {
@@ -1961,7 +1971,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   let newsCheckedVersion = -1
   function updateRoundNews(): boolean {
     if (newsCheckedVersion === sharedWorldVersion) return false
-    const published = publishRoundNews(sharedWorld.world, market.log, now())
+    const published = publishRoundNews(sharedWorld.world, market.log, now(), newsDesk)
     if (published) persistWorld({ world: true, teams: false, matchBook: false, immediate: true })
     newsCheckedVersion = sharedWorldVersion
     return published
@@ -10337,6 +10347,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   function stopServer(): Promise<void> {
     if (stopped) return stopped
     closed = true
+    newsDesk?.close()
     chatAssistant.close()
     superAiDirector.close()
     invalidateChemistryIndex()
