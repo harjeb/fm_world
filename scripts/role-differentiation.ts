@@ -169,7 +169,7 @@ export type RoleMetrics = {
     meanPassForward: number // 每次传球的平均向前深度差（负值 = 回传）
     meanPassDistance: number // 每次传球的平均距离（米）
     dribbleActionsPerMatch: number // 目标球员持球突破/场
-    cutInsideDribblesPerMatch: number // 从边路向中路内切的持球突破/场
+    cutInsideDribblesPerMatch: number // 从边路/肋部向中路内切的持球突破/场
     bylineDribblesPerMatch: number // 带到底线/边路深处的突破/场
     shotActionsPerMatch: number // 目标球员射门/场
     wideActionShare: number // 持球动作发生在边路（|y-GOAL_Y| >= 20）占比
@@ -365,7 +365,7 @@ function sampleState(acc: RawAccumulator, state: MatchState, stIds: Set<string>,
         }
       } else if (choice?.kind === 'dribble') {
         acc.dribbleActionIds.add(actionKey)
-        if (originWidth >= 16 && destWidth <= originWidth - 3) acc.cutInsideDribbleActionIds.add(actionKey)
+        if (originWidth >= 8 && destWidth <= originWidth - 2 && destDepth >= originDepth - 0.03) acc.cutInsideDribbleActionIds.add(actionKey)
         if (destDepth >= 0.82 && destWidth >= 16) acc.bylineDribbleActionIds.add(actionKey)
       } else if (choice?.kind === 'shoot') {
         acc.shotActionIds.add(actionKey)
