@@ -120,7 +120,7 @@ import { startChallengeWithOpponent, startLegendChallenge, startPeakChallenge, s
 import { applyBatchTrainingWorkerResult, buildTrainingGameSnapshot, TrainingWorkerPool } from './training-pool.ts'
 import { trainingActionsTotal } from '../src/game/training.ts'
 import { cancelUnfinishedTraining, cardDisplayCA, normalizeRecycleRule, unfinishedTrainingSnapshot } from '../src/game/batch-training.ts'
-import { awardAISeasonCup, awardSeasonCupChampion, awardSeasonCupMatch, backfillAISeasonCupBooks } from '../src/game/season-cup-rewards.ts'
+import { awardAISeasonCup, awardSeasonCupChampion, awardSeasonCupMatch, backfillAISeasonCupBooks, crossCupLowerTierGateReceipt } from '../src/game/season-cup-rewards.ts'
 import { seasonCupPlayerStats } from '../src/game/season-cup-stats.ts'
 import { clubCeilingBonus, ensureCupCeilingClaims } from '../src/game/cup-rewards.ts'
 import { legendCoachClubId } from '../src/game/legend-coaches.ts'
@@ -2570,7 +2570,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         const existing = game.challengeHistory.find(item => item.id === fixture.matchId)
         if (!existing) { game.challengeHistory.unshift(record); changed = true }
         else if (record.styleImprintGains) existing.styleImprintGains = record.styleImprintGains
-        if (paysSeasonCupAppearanceGold(fixture) && awardSeasonCupMatch(game, cup.id, fixture.matchId)) { changed = true; rewardChanged = true }
+        const oppLocked = locked === input.home ? input.away : input.home
+        const oppClubId = oppLocked.team.id
+        const ownTier = sharedWorld.world.clubs.find(c => c.id === clubId)?.tier ?? game.season.tier
+        const oppTier = sharedWorld.world.clubs.find(c => c.id === oppClubId)?.tier
+        const oppOwnerId = oppLocked.coachId ?? sharedWorld.owners[oppClubId]
+        const oppAccount = oppOwnerId ? db.accounts.find(item => item.id === oppOwnerId) : undefined
+        const oppEcon = oppAccount?.game?.economy ?? sharedWorld.aiClubs?.[oppClubId]?.economy
+        const gateReceipt = crossCupLowerTierGateReceipt({ cupId: cup.id, ownTier, opponentTier: oppTier, opponentEconomy: oppEcon })
+        if (paysSeasonCupAppearanceGold(fixture) && awardSeasonCupMatch(game, cup.id, fixture.matchId, gateReceipt)) { changed = true; rewardChanged = true }
         if (!isPromotionCupId(cup.id) && cup.championId === clubId && round.round === cup.rounds.at(-1)?.round && round.fixtures.length === 1 && fixture.winnerId === clubId) {
           ensurePve(game)
           let trophy = game.pve!.trophies.find(item => item.cupId === `season-${cup.id}` && item.seasonIndex === input.season)

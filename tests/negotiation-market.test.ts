@@ -208,12 +208,17 @@ describe('谈判', () => {
 })
 
 describe('排名奖金与阵容上限', () => {
-  it('冠军联赛第一 2000 万、二级第一 60 万，名次越低越少', () => {
-    expect(seasonPrize('champions', 1)).toBe(20_000_000)
-    expect(seasonPrize('division1', 1)).toBe(6_000_000)
-    expect(seasonPrize('division2', 1)).toBe(600_000)
+  it('冠军联赛第一 1425 万、二级第一 42.75 万，压缩头尾差且不削 20 队总奖池', () => {
+    expect(seasonPrize('champions', 1)).toBe(14_250_000)
+    expect(seasonPrize('division1', 1)).toBe(4_275_000)
+    expect(seasonPrize('division2', 1)).toBe(427_500)
     expect(seasonPrize('champions', 20)).toBeLessThan(seasonPrize('champions', 2))
-    expect(seasonPrize(undefined, 1)).toBe(600_000)
+    expect(seasonPrize(undefined, 1)).toBe(427_500)
+    // 20 队总奖池保持与旧版（~1.4435 亿）持平，且头尾比收窄至 ~4.9:1
+    const totalChampions = Array.from({ length: 20 }, (_, i) => seasonPrize('champions', i + 1)).reduce((a, b) => a + b, 0)
+    expect(totalChampions).toBeGreaterThanOrEqual(144_000_000)
+    expect(totalChampions).toBeLessThanOrEqual(145_000_000)
+    expect(seasonPrize('champions', 1) / seasonPrize('champions', 20)).toBeLessThan(5.2)
   })
 
   it('赛季结束只发一次排名奖金', () => {

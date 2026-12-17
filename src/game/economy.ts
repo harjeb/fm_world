@@ -53,13 +53,66 @@ export const TIER_ROUND_INCOME: Record<TierId, number> = {
   division2: 30_000,
 }
 
-/** 赛季排名奖金：第一名的金额，按名次逐位衰减。 */
-export const SEASON_PRIZE_TOP: Record<TierId, number> = {
-  champions: 20_000_000,
-  division1: 6_000_000,
-  division2: 600_000,
+/**
+ * 各级别每轮参与门票计收的有效球迷数上限：
+ * 保留玩家已积累的粉丝总数（降级不扣粉丝、升级后自动释放），仅按当前联赛级别限制每轮可计收的有效球迷规模。
+ */
+export const TIER_EFFECTIVE_FAN_CAP: Record<TierId, number> = {
+  champions: 500_000,
+  division1: 150_000,
+  division2: 50_000,
 }
-export const SEASON_PRIZE_DECAY = 0.87
+
+/**
+ * 球迷基础门票贡献的分段边际递减档位（单位：每名有效球迷每轮贡献金币）：
+ * - 0 – 5 万：2.0/人（满段 10 万）
+ * - 5 – 15 万：1.2/人（满段 +12 万，累计 22 万）
+ * - 15 – 30 万：0.7/人（满段 +10.5 万，累计 32.5 万）
+ * - 30 – 50 万：0.4/人（满段 +8 万，累计 40.5 万）
+ */
+export const FAN_INCOME_BRACKETS: ReadonlyArray<{ readonly upTo: number; readonly rate: number }> = [
+  { upTo: 50_000, rate: 2.0 },
+  { upTo: 150_000, rate: 1.2 },
+  { upTo: 300_000, rate: 0.7 },
+  { upTo: Infinity, rate: 0.4 },
+]
+
+/** 按分段边际递减曲线计算给定有效球迷数对应的每轮基础贡献。 */
+function fanIncomeFromEffectiveFans(effectiveFans: number): number {
+  let remaining = Math.max(0, effectiveFans)
+  let prev = 0
+  let total = 0
+  for (const bracket of FAN_INCOME_BRACKETS) {
+    if (remaining <= 0) break
+    const span = bracket.upTo === Infinity ? remaining : Math.max(0, bracket.upTo - prev)
+    const take = Math.min(remaining, span)
+    total += take * bracket.rate
+    remaining -= take
+    prev = bracket.upTo
+  }
+  return Math.round(total)
+}
+
+/** 各级别每轮球迷门票基础贡献上限（由 TIER_EFFECTIVE_FAN_CAP 经分段递减曲线算出）。 */
+export const TIER_FAN_INCOME_CAP: Record<TierId, number> = {
+  champions: fanIncomeFromEffectiveFans(TIER_EFFECTIVE_FAN_CAP.champions),
+  division1: fanIncomeFromEffectiveFans(TIER_EFFECTIVE_FAN_CAP.division1),
+  division2: fanIncomeFromEffectiveFans(TIER_EFFECTIVE_FAN_CAP.division2),
+}
+
+/** 当前联赛级别下每轮球迷门票基础收入（先按联赛级别封顶有效球迷，再按分段边际递减计收）。 */
+export function fanRoundIncome(fans: number, tier: TierId | undefined = 'division2'): number {
+  const capFans = TIER_EFFECTIVE_FAN_CAP[tier ?? 'division2'] ?? TIER_EFFECTIVE_FAN_CAP.division2
+  return fanIncomeFromEffectiveFans(Math.min(capFans, Math.max(0, fans)))
+}
+
+/** 赛季排名奖金：第一名的金额，按名次逐位衰减（0.92 缓衰减，20 队总奖池与旧版基本持平，头尾比由 ~14:1 收窄至 ~4.9:1）。 */
+export const SEASON_PRIZE_TOP: Record<TierId, number> = {
+  champions: 14_250_000,
+  division1: 4_275_000,
+  division2: 427_500,
+}
+export const SEASON_PRIZE_DECAY = 0.92
 
 /** 第 rank 名的赛季奖金（每赛季只发一次）。 */
 export function seasonPrize(tier: TierId | undefined, rank: number): number {
@@ -313,7 +366,7 @@ export function projectedRoundIncome(
   tier: TierId | undefined = 'division2',
   home = true,
 ): number {
-  return Math.round(BASE_ROUND_INCOME + economy.fans * 2 + (TIER_ROUND_INCOME[tier ?? 'division2'] ?? 0))
+  return Math.round(BASE_ROUND_INCOME + fanRoundIncome(economy.fans, tier) + (TIER_ROUND_INCOME[tier ?? 'division2'] ?? 0))
     + ids.reduce((sum, id) => sum + (!home && id === 'stadium' ? 0 : facilityRoundIncome(economy, id)), 0)
 }
 

@@ -47,6 +47,8 @@ import {
   FFP_MAX_REGISTERED,
   FFP_SAFETY_FLOOR,
   FFP_SOFT_CAP,
+  FFP_MAX_REPEATER_SEASONS,
+  FFP_REPEATER_RESET_COMPLIANT_ROUNDS,
   FFP_START_SEASON,
   FFP_U20_EXEMPT_MAX_AGE,
   autoOptimizeFfpCards,
@@ -59,6 +61,7 @@ import {
   ffpCardLockError,
   ffpClubContext,
   ffpOverviewAlert,
+  ffpRepeaterCurve,
   ffpTransferRestrictionError,
   isFfpHomegrownExempt,
   isFfpSlotExempt,
@@ -535,6 +538,74 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     expect(rolledBoardGame.board!.confidence).toBe(89)
     expect(rolledBoardGame.ffpTrustPenaltyAppliedSeason).toBe(5)
     expect(rolledBoardGame.ffp.pendingBoardTrustPenalty).toBeUndefined()
+  })
+
+  it('FFP 连年超帽累犯曲线：2 档长期超帽逐季升档、收入扣成与信任度惩罚递增，降回 0 档满 30 轮清零', () => {
+    expect(ffpRepeaterCurve('champions', 0)).toEqual({ taxMultiplier: 1, extraRevCut: 0 })
+    expect(ffpRepeaterCurve('champions', 1)).toEqual({ taxMultiplier: 1.35, extraRevCut: 0.1 })
+    expect(ffpRepeaterCurve('champions', 2)).toEqual({ taxMultiplier: 1.85, extraRevCut: 0.2 })
+    expect(ffpRepeaterCurve('champions', 3)).toEqual({ taxMultiplier: 2.5, extraRevCut: 0.3 })
+    expect(ffpRepeaterCurve('division1', 2)).toEqual({ taxMultiplier: 1.6, extraRevCut: 0.1 })
+    expect(ffpRepeaterCurve('division2', 3)).toEqual({ taxMultiplier: 2.0, extraRevCut: 0.15 })
+
+    // 冠联 2 档阵容：随 repeaterSeasons 0 -> 1 -> 2 -> 3，奢侈税倍率与收入扣成同步递增
+    const g = createWorldGame(5062)
+    g.season.index = 6
+    g.season.tier = 'champions'
+    pumpRosterCa(g.roster, 1700, 15)
+    const e0 = evaluateClubFfp({ players: g.roster, tier: 'champions', seasonIndex: 6, round: 15, clubId: 'player', lineup: g.lineup, ffp: createInitialFfpState(6, 0) })
+    const e1 = evaluateClubFfp({ players: g.roster, tier: 'champions', seasonIndex: 6, round: 15, clubId: 'player', lineup: g.lineup, ffp: createInitialFfpState(6, 1) })
+    const e2 = evaluateClubFfp({ players: g.roster, tier: 'champions', seasonIndex: 6, round: 15, clubId: 'player', lineup: g.lineup, ffp: createInitialFfpState(6, 2) })
+    const e3 = evaluateClubFfp({ players: g.roster, tier: 'champions', seasonIndex: 6, round: 15, clubId: 'player', lineup: g.lineup, ffp: createInitialFfpState(6, 3) })
+    expect(e0.tierLevel).toBe(2)
+    expect(e1.luxuryTax).toBe(Math.round(e0.baseLuxuryTax * 1.35))
+    expect(e2.luxuryTax).toBe(Math.round(e0.baseLuxuryTax * 1.85))
+    expect(e3.luxuryTax).toBe(Math.round(e0.baseLuxuryTax * 2.5))
+    expect(e0.revCutRate).toBe(0.35)
+    expect(e1.revCutRate).toBe(0.45)
+    expect(e2.revCutRate).toBe(0.55)
+    expect(e3.revCutRate).toBe(0.65)
+
+    // 背负 2 层累犯但本轮降回 0 档合规：免奢侈税且免收入扣成
+    const lean = createWorldGame(5063)
+    lean.season.index = 6
+    lean.season.tier = 'champions'
+    const rested = evaluateClubFfp({ players: lean.roster, tier: 'champions', seasonIndex: 6, round: 15, clubId: 'player', lineup: lean.lineup, ffp: createInitialFfpState(6, 2) })
+    expect(rested.tierLevel).toBe(0)
+    expect(rested.luxuryTax).toBe(0)
+    expect(rested.revCutRate).toBe(0)
+
+    // 2 档无扣分但长期超帽 (>=19 轮) 连续 3 季：repeater 1 -> 2 -> 3，信任度惩罚 5 -> 8 -> 12
+    const r1 = rollFfpForNextSeason({ ...createInitialFfpState(5, 0), heavyOverCapRounds: 20, maxTierThisSeason: 2 }, 6, false)
+    expect(r1.next.repeaterSeasons).toBe(1)
+    expect(r1.boardTrustPenalty).toBe(5)
+    const r2 = rollFfpForNextSeason({ ...r1.next, heavyOverCapRounds: 22, maxTierThisSeason: 2 }, 7, false)
+    expect(r2.next.repeaterSeasons).toBe(2)
+    expect(r2.boardTrustPenalty).toBe(8)
+    const r3 = rollFfpForNextSeason({ ...r2.next, heavyOverCapRounds: 25, maxTierThisSeason: 2 }, 8, false)
+    expect(r3.next.repeaterSeasons).toBe(FFP_MAX_REPEATER_SEASONS)
+    expect(r3.boardTrustPenalty).toBe(12)
+
+    // 休整季：单季 0 档合规满 30 轮（即使短暂 1 档调阵容但无 2 档与扣分），换季清零累犯
+    const restHistory = Array.from({ length: FFP_REPEATER_RESET_COMPLIANT_ROUNDS }, (_, i) => ({
+      round: i + 1,
+      totalCapHit: 700_000,
+      capLimit: 750_000,
+      tierLevel: 0 as const,
+      luxuryTaxDue: 0,
+      luxuryTaxPaid: 0,
+      revenueWithheld: 0,
+      violationPointsAdded: 0,
+      pointsDeducted: 0,
+      arrearsAfter: 0,
+      graceUsed: false,
+      taxFactor: 1,
+    }))
+    const cleared = rollFfpForNextSeason({ ...r3.next, maxTierThisSeason: 1, heavyOverCapRounds: 0, history: restHistory }, 9, false)
+    expect(cleared.next.repeaterSeasons).toBe(0)
+
+    // AI 预算在 3 层累犯且余额 <8000 万时主动退回 0 档休整
+    expect(aiSeasonTargetCapFromBalance('champions', 60_000_000, 3)).toBe(FFP_SOFT_CAP.champions)
   })
 
   it('自动压帽配卡不销毁玩家库存卡；AI FFP 预算选卡保持 aiClubs.cards 完好且严格压帽', () => {

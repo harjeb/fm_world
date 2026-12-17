@@ -1,6 +1,6 @@
 import { recordAwardMatch, refreshSeasonHonours } from '../src/game/season-honours.ts'
 import type { AIClubState, AITeam, Fixture, WorldState } from '../src/game/types.ts'
-import { awardAISeasonCup } from '../src/game/season-cup-rewards.ts'
+import { awardAISeasonCup, crossCupLowerTierGateReceipt } from '../src/game/season-cup-rewards.ts'
 import { recordAIMatchAchievements, syncWorldAIAchievements } from '../src/game/achievements.ts'
 import { seasonCupPlayerStats } from '../src/game/season-cup-stats.ts'
 import { computeWorldTable } from '../src/game/world.ts'
@@ -522,7 +522,13 @@ export class MatchScheduler {
       if (!ai) continue
       recordAIMatchAchievements(ai, locked.team.id, result.record, job.kickoffAt)
       if (job.competition && paysSeasonCupAppearanceGold(job.competition)) {
-        awardAISeasonCup(ai, job.competition.cupId, job.id, job.season, false)
+        const oppLocked = side === 'home' ? job.away : job.home
+        const ownTier = this.shared.world.clubs.find(c => c.id === locked.team.id)?.tier
+        const oppTier = this.shared.world.clubs.find(c => c.id === oppLocked.team.id)?.tier
+        const oppAiEcon = this.shared.aiClubs?.[oppLocked.team.id]?.economy
+        const oppEcon = oppAiEcon ?? (oppLocked.stadiumStage ? { fans: oppTier === 'champions' ? 150_000 : 50_000, stadium: oppLocked.stadiumStage } : undefined)
+        const gateReceipt = crossCupLowerTierGateReceipt({ cupId: job.competition.cupId, ownTier, opponentTier: oppTier, opponentEconomy: oppEcon })
+        awardAISeasonCup(ai, job.competition.cupId, job.id, job.season, false, gateReceipt)
       }
     }
   }

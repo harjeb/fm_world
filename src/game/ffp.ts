@@ -35,6 +35,10 @@ export const FFP_COMPLIANCE_LOCK_ROUNDS = 6
 export const FFP_GRACE_ROUNDS = 2
 export const FFP_SETTLEMENT_INCOME_RATE = 0.30
 export const FFP_HEAVY_BOARD_TRUST_ROUNDS = 19
+/** 连续重度超帽累犯上限层数（0 = 初犯，1/2/3 = 连超第 2/3/4+ 季）。 */
+export const FFP_MAX_REPEATER_SEASONS = 3
+/** 单季 0 档合规轮次达到该阈值且无重度超帽/扣分时，换季清零累犯层数。 */
+export const FFP_REPEATER_RESET_COMPLIANT_ROUNDS = 30
 export const FFP_RECYCLED_CAP_RATE = 0.75
 export const FFP_MIN_EXCEPTION_WAGE = 6_000
 export const FFP_MIN_EXCEPTION_CAP = 12_000
@@ -117,6 +121,21 @@ export type FfpEvaluation = {
   transferBanned: boolean
   loyalDiscountCount: number
   players: FfpPlayerBreakdown[]
+}
+
+/** 连年超帽（累犯）税率倍率与额外联赛收入扣成曲线（仅在超帽档位生效，降回 0 档休整免受影响）。 */
+export function ffpRepeaterCurve(tier: TierId, repeaterSeasons: number): { taxMultiplier: number; extraRevCut: number } {
+  const rep = Math.max(0, Math.min(FFP_MAX_REPEATER_SEASONS, Math.floor(repeaterSeasons || 0)))
+  if (tier === 'champions') {
+    if (rep >= 3) return { taxMultiplier: 2.5, extraRevCut: 0.30 }
+    if (rep === 2) return { taxMultiplier: 1.85, extraRevCut: 0.20 }
+    if (rep === 1) return { taxMultiplier: 1.35, extraRevCut: 0.10 }
+    return { taxMultiplier: 1, extraRevCut: 0 }
+  }
+  if (rep >= 3) return { taxMultiplier: 2.0, extraRevCut: 0.15 }
+  if (rep === 2) return { taxMultiplier: 1.6, extraRevCut: 0.10 }
+  if (rep === 1) return { taxMultiplier: 1.25, extraRevCut: 0.05 }
+  return { taxMultiplier: 1, extraRevCut: 0 }
 }
 
 const round50 = (value: number): number => Math.max(0, Math.round(value / 50) * 50)
@@ -660,6 +679,9 @@ export function evaluateClubFfp(input: {
       cut = 0.30
     }
     const baseLuxuryTax = Math.round(baseTax)
+    const { taxMultiplier: rep, extraRevCut } = ffpRepeaterCurve(tier, ffp?.repeaterSeasons ?? 0)
+    const luxuryTax = level >= 1 ? Math.round(baseLuxuryTax * rep) : 0
+    const revCutRate = level >= 1 ? Math.min(0.90, Math.round((cut + extraRevCut) * 100) / 100) : 0
     return {
       seasonIndex,
       tier,
@@ -672,10 +694,10 @@ export function evaluateClubFfp(input: {
       ratio,
       tierLevel: level,
       baseLuxuryTax,
-      luxuryTax: baseLuxuryTax,
-      revCutRate: cut,
+      luxuryTax,
+      revCutRate,
       violationPointsAdded: 0,
-      repeaterMultiplier: 1,
+      repeaterMultiplier: rep,
       transferBanned: false,
       loyalDiscountCount: discountIds.size,
       players: breakdowns,
@@ -708,6 +730,9 @@ export function evaluateClubFfp(input: {
       cut = 0.40
     }
     const baseLuxuryTax = Math.round(baseTax)
+    const { taxMultiplier: rep, extraRevCut } = ffpRepeaterCurve(tier, ffp?.repeaterSeasons ?? 0)
+    const luxuryTax = level >= 1 ? Math.round(baseLuxuryTax * rep) : 0
+    const revCutRate = level >= 1 ? Math.min(0.90, Math.round((cut + extraRevCut) * 100) / 100) : 0
     return {
       seasonIndex,
       tier,
@@ -720,10 +745,10 @@ export function evaluateClubFfp(input: {
       ratio,
       tierLevel: level,
       baseLuxuryTax,
-      luxuryTax: baseLuxuryTax,
-      revCutRate: cut,
+      luxuryTax,
+      revCutRate,
       violationPointsAdded: 0,
-      repeaterMultiplier: 1,
+      repeaterMultiplier: rep,
       transferBanned: false,
       loyalDiscountCount: discountIds.size,
       players: breakdowns,
@@ -758,8 +783,9 @@ export function evaluateClubFfp(input: {
     vPts = 2
   }
   const baseLuxuryTax = Math.round(baseTax)
-  const rep = (ffp?.repeaterSeasons ?? 0) >= 2 ? 1.5 : (ffp?.repeaterSeasons ?? 0) === 1 ? 1.25 : 1
+  const { taxMultiplier: rep, extraRevCut } = ffpRepeaterCurve(tier, ffp?.repeaterSeasons ?? 0)
   const luxuryTax = level >= 1 ? Math.round(baseLuxuryTax * rep) : 0
+  const revCutRate = level >= 1 ? Math.min(0.90, Math.round((cut + extraRevCut) * 100) / 100) : 0
   const inS5HalfPeriod = seasonIndex === FFP_START_SEASON && round <= 10
   const transferBanned = enforced && !inS5HalfPeriod && level === 4
 
@@ -776,7 +802,7 @@ export function evaluateClubFfp(input: {
     tierLevel: level,
     baseLuxuryTax,
     luxuryTax,
-    revCutRate: cut,
+    revCutRate,
     violationPointsAdded: vPts,
     repeaterMultiplier: rep,
     transferBanned,
@@ -1351,7 +1377,7 @@ export function settleRoundFfp(input: {
   if (evaluation.tierLevel > (ffp.maxTierThisSeason ?? 0)) {
     ffp.maxTierThisSeason = evaluation.tierLevel
   }
-  if (evaluation.tier === 'champions' && evaluation.tierLevel >= 2 && taxFactor > 0) {
+  if (evaluation.tierLevel >= 2 && taxFactor > 0) {
     ffp.heavyOverCapRounds = (ffp.heavyOverCapRounds ?? 0) + 1
   }
 
@@ -1508,13 +1534,20 @@ export function rollFfpForNextSeason(
   let nextRepeater = prev?.repeaterSeasons ?? 0
   let trustPenalty = 0
   if (prev && prev.seasonIndex >= FFP_START_SEASON) {
-    if ((prev.maxTierThisSeason ?? 0) === 0) {
+    const heavyRounds = prev.heavyOverCapRounds ?? 0
+    const compliantRounds = (prev.history ?? []).filter(entry => entry.tierLevel === 0).length
+    const fullyRested = (prev.maxTierThisSeason ?? 0) === 0
+      || (compliantRounds >= FFP_REPEATER_RESET_COMPLIANT_ROUNDS && prev.pointsDeducted === 0 && heavyRounds === 0)
+    const triggeredRepeater = prev.pointsDeducted > 0
+      || prev.violationPoints >= 12
+      || heavyRounds >= FFP_HEAVY_BOARD_TRUST_ROUNDS
+    if (fullyRested) {
       nextRepeater = 0
-    } else if (prev.pointsDeducted > 0 || prev.violationPoints >= 12) {
-      nextRepeater = Math.min(2, nextRepeater + 1)
+    } else if (triggeredRepeater) {
+      nextRepeater = Math.min(FFP_MAX_REPEATER_SEASONS, nextRepeater + 1)
     }
-    if ((prev.heavyOverCapRounds ?? 0) >= FFP_HEAVY_BOARD_TRUST_ROUNDS) {
-      trustPenalty = 5
+    if (heavyRounds >= FFP_HEAVY_BOARD_TRUST_ROUNDS) {
+      trustPenalty = nextRepeater >= 3 ? 12 : nextRepeater === 2 ? 8 : 5
     }
   }
   const next = createInitialFfpState(nextSeasonIndex, nextRepeater, promotedToChampions)
@@ -1671,10 +1704,15 @@ export function autoOptimizeFfpCards(
 export function aiSeasonTargetCapFromBalance(tier: TierId, prevBalance: number, repeaterSeasons = 0): number {
   const softCap = FFP_SOFT_CAP[tier] ?? FFP_SOFT_CAP.division2
   if (tier === 'champions') {
+    if (repeaterSeasons >= 3) {
+      if (prevBalance >= 150_000_000) return 1_350_000
+      if (prevBalance >= 80_000_000) return FFP_CHAMPIONS_TIER1_MAX
+      return softCap
+    }
     if (repeaterSeasons >= 2) {
       if (prevBalance >= 100_000_000) return FFP_CHAMPIONS_TIER2_MAX
-      if (prevBalance >= 45_000_000) return 1_350_000
-      if (prevBalance >= 20_000_000) return FFP_CHAMPIONS_TIER1_MAX
+      if (prevBalance >= 55_000_000) return 1_350_000
+      if (prevBalance >= 25_000_000) return FFP_CHAMPIONS_TIER1_MAX
       return softCap
     }
     if (prevBalance >= 80_000_000) return 2_150_000
@@ -1684,11 +1722,13 @@ export function aiSeasonTargetCapFromBalance(tier: TierId, prevBalance: number, 
     return softCap
   }
   if (tier === 'division1') {
+    if (repeaterSeasons >= 2 && prevBalance < 40_000_000) return softCap
     if (prevBalance >= 35_000_000) return 600_000
     if (prevBalance >= 18_000_000) return 520_000
     if (prevBalance >= 8_000_000) return 450_000
     return softCap
   }
+  if (repeaterSeasons >= 2 && prevBalance < 15_000_000) return softCap
   if (prevBalance >= 12_000_000) return 340_000
   if (prevBalance >= 5_000_000) return 260_000
   return softCap

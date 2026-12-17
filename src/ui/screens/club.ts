@@ -32,6 +32,8 @@ import {
   MAX_FACILITY_STAGE,
   projectedRoundIncome,
   STAGES_PER_LEVEL,
+  TIER_EFFECTIVE_FAN_CAP,
+  TIER_FAN_INCOME_CAP,
   weatherFacilityHomeMastery,
   weatherFacilitySurfaceMitigation,
   weatherFacilityWeatherMitigation,
@@ -73,7 +75,7 @@ import { CATEGORY_BONUS_PER_LEVEL, STADIUM_BONUS_PER_LEVEL } from '../../game/tr
 import { ACHIEVEMENTS } from '../../game/achievements.ts'
 import { achievementCeilingBonus, cupCeilingBonus } from '../../game/cup-rewards.ts'
 import { legendBookLabel } from '../../game/legend-books.ts'
-import { FFP_MAX_REGISTERED, FFP_MIN_REGISTERED, FFP_SOFT_CAP, FFP_START_SEASON, ffpCardLockError, ffpTransferRestrictionError, isFfpActive, previewGameFfp, previewStrongestSquadFfp, registrationAdjustmentWindow, resolveFfpRegistration } from '../../game/ffp.ts'
+import { FFP_MAX_REGISTERED, FFP_MIN_REGISTERED, FFP_REPEATER_RESET_COMPLIANT_ROUNDS, FFP_SOFT_CAP, FFP_START_SEASON, ffpCardLockError, ffpRepeaterCurve, ffpTransferRestrictionError, isFfpActive, previewGameFfp, previewStrongestSquadFfp, registrationAdjustmentWindow, resolveFfpRegistration } from '../../game/ffp.ts'
 import { wageCapSummary } from '../wage-cap.ts'
 import { bestMarketValue, transferWindowOpen } from '../../game/market.ts'
 import {
@@ -746,7 +748,7 @@ function facilitiesTab(): string {
   return `${budgetBanner}<div class="grid club-grid">
     ${panel('俱乐部设施', `<div class="facility-cards">${cards}</div>`, { aside: `<button type="button" class="btn small ghost" data-action="chat-share-facilities" title="把俱乐部设施等级晒到全服聊天">${icon('chat', 12)}晒设施</button>` })}
     ${panel('设施规则', `<ul class="rule-list">
-      <li>${icon('coin', 13)}每轮保底 ${BASE_ROUND_INCOME.toLocaleString()}；球迷每人贡献 2，球场、商店、赞助收入随球迷规模增长（最多按 4 倍计算）；其中<b>球场门票仅联赛主场发放</b>。</li>
+      <li>${icon('coin', 13)}每轮保底 ${BASE_ROUND_INCOME.toLocaleString()}；球迷门票按分段边际递减计收（0–5 万 2.0/人、5–15 万 1.2/人、15–30 万 0.7/人、30 万以上 0.4/人）并受联赛有效球迷上限约束（先锋 ${(TIER_EFFECTIVE_FAN_CAP.division2 / 10_000).toFixed(0)} 万封顶 ${TIER_FAN_INCOME_CAP.division2.toLocaleString()} / 精英 ${(TIER_EFFECTIVE_FAN_CAP.division1 / 10_000).toFixed(0)} 万封顶 ${TIER_FAN_INCOME_CAP.division1.toLocaleString()} / 冠联 ${(TIER_EFFECTIVE_FAN_CAP.champions / 10_000).toFixed(0)} 万封顶 ${TIER_FAN_INCOME_CAP.champions.toLocaleString()}），球场、商店、赞助收入随球迷规模增长（最多按 4 倍计算）；其中<b>球场门票仅联赛主场发放</b>。</li>
       <li>${icon('stadium', 13)}球场在联赛/杯赛主场为全队提供微弱主场氛围加成（LV1 约 +${minAtmo} 至 LV5 满级约 +${maxAtmo} 主属性有效值），客场及中立挑战赛不生效。</li>
       <li>${icon('flag', 13)}联赛比分推动球迷增长：胜场与进球越多，下一轮收入越高；本轮每进一球另得 ${GOAL_INCOME_BONUS.toLocaleString()}，胜场加 ${LEAGUE_WIN_BONUS.toLocaleString()} + 球迷数的 35%。友谊赛不计收入或涨粉。</li>
       <li>${icon('training', 13)}培养免费，仅消耗 30 精力；设施共 ${MAX_FACILITY_LEVEL} 个等级、每级 ${STAGES_PER_LEVEL} 个阶段（合计 ${MAX_FACILITY_STAGE} 个阶段）。第 ${STAGES_PER_LEVEL} 阶段会升到下一等级，费用明显高于同级的前几个阶段。</li>
@@ -1083,7 +1085,13 @@ function ffpTab(): string {
   const tierLabel = evalRes.tierLevel === 0 ? '0 档合规' : `${evalRes.tierLevel} 档超帽`
   const resetsUsed = game.ffp?.complianceResetsUsed ?? 0
   const restriction = ffpTransferRestrictionError(game)
+  const repeaterSeasons = game.ffp?.repeaterSeasons ?? 0
+  const repeaterCurve = ffpRepeaterCurve(tier, repeaterSeasons)
+  const repeaterBanner = repeaterSeasons > 0
+    ? `<div class="banner warn">${icon('alert', 16)}<b>FFP 连年超帽累犯（第 ${repeaterSeasons} 层）</b><span>超帽时奢侈税 ×${repeaterCurve.taxMultiplier}、联赛收入额外扣成 +${Math.round(repeaterCurve.extraRevCut * 100)}%；本季降回 0 档免受影响，单季 0 档合规满 ${FFP_REPEATER_RESET_COMPLIANT_ROUNDS} 轮且无重度超帽即可清零累犯。</span></div>`
+    : ''
   const statusBanner = `<div class="banner info">${icon('coin', 16)}<b>本队工资帽</b><span>${summary}</span></div>
+    ${repeaterBanner}
     ${restriction ? `<div class="banner bad">${icon('alert', 16)}<b>引援受限</b><span>${esc(restriction)}</span></div>` : ''}
     ${regDirty ? `<div class="banner gold">${invalidSize ? '成年注册最多 25 人，合计至少 18 人。当前按已保存名单计帽。' : '下方按注册草稿试算，保存成功后生效。'}</div>` : ''}`
   const taxReason = !forecast ? '本季联赛已结算' : forecast.graceUsed ? '首次超帽宽限'
@@ -1182,7 +1190,13 @@ export function renderClub(): string {
     ${renameRow()}
     <div class="kpi-row club-kpis">
       ${tile('余额', economy.balance.toLocaleString(), boardActive ? `转会预算 ${game.board!.current!.transferBudget.toLocaleString()} · 设施预算 ${game.board!.current!.facilityBudget.toLocaleString()}` : '')}
-      ${tile('球迷', economy.fans.toLocaleString(), economy.lastFanChange === undefined ? '联赛赛果带动球迷增长' : `上轮 ${economy.lastFanChange >= 0 ? '+' : ''}${economy.lastFanChange.toLocaleString()}`)}
+      ${tile('球迷', economy.fans.toLocaleString(), (() => {
+        const tierKey = game.season.tier ?? 'division2'
+        const effCap = TIER_EFFECTIVE_FAN_CAP[tierKey] ?? TIER_EFFECTIVE_FAN_CAP.division2
+        const fanCap = TIER_FAN_INCOME_CAP[tierKey] ?? TIER_FAN_INCOME_CAP.division2
+        const cappedNote = economy.fans > effCap ? ` · 本级别有效计收上限 ${(effCap / 10_000).toFixed(0)} 万（${fanCap.toLocaleString()}/轮）` : ''
+        return (economy.lastFanChange === undefined ? '联赛赛果带动球迷增长' : `上轮 ${economy.lastFanChange >= 0 ? '+' : ''}${economy.lastFanChange.toLocaleString()}`) + cappedNote
+      })())}
       ${tile('预计主场收入', homeIncome.toLocaleString(), economy.lastRoundIncome === undefined ? `客场 ${awayIncome.toLocaleString()}（无门票）` : `客场 ${awayIncome.toLocaleString()} · 上轮实收 ${economy.lastRoundIncome.toLocaleString()}`)}
       ${tile('每轮工资', wages.toLocaleString(), game.world && game.world.seasonIndex <= 1 ? '首赛季由董事会承担' : ffpTopEval ? `FFP 计帽 ${ffpTopEval.totalCapHit.toLocaleString()} / ${ffpTopEval.capLimit.toLocaleString()}（${ffpTopEval.tierLevel} 档）` : cap !== null ? `有效工资帽 ${cap.toLocaleString()}（${cap >= wages ? `余 +${(cap - wages).toLocaleString()}` : `超 ${(wages - cap).toLocaleString()}`}）` : `${game.roster.length} 名球员`)}
       ${tile('预计主场净收入', `<span class="${net >= 0 ? 'up' : 'down'}">${net >= 0 ? '+' : ''}${net.toLocaleString()}</span>`, `客场净 ${awayNet >= 0 ? '+' : ''}${awayNet.toLocaleString()}（${ffpTopEval?.forecast ? '含预计税费，' : ''}不含奖金交易）`)}

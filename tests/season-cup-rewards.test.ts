@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createInitialGame } from '../src/game/state.ts'
-import { awardAISeasonCup, awardSeasonCupChampion, awardSeasonCupMatch } from '../src/game/season-cup-rewards.ts'
+import { awardAISeasonCup, awardSeasonCupChampion, awardSeasonCupMatch, crossCupLowerTierGateReceipt } from '../src/game/season-cup-rewards.ts'
 import { SEASON_CUP_REWARDS } from '../src/game/data/season-cup-rewards.ts'
 import { applyCupCeilingReward, cupCeilingBonus, ensureCupCeilingClaims, effectiveClubCeilings } from '../src/game/cup-rewards.ts'
 import { simulateAITrainingSession } from '../src/game/ai-training.ts'
@@ -71,5 +71,25 @@ describe('赛季杯赛金币与上限奖励', () => {
     const game = createInitialGame(1003)
     const session = simulateAITrainingSession(game.roster[0], 4, ai.economy, 1, 100)
     expect(session.cupCeilingBonus).toBe(100)
+  })
+
+  it('星联杯跨级对决门票收入全额归低级别联赛球队，同级或高级别一方为 0', () => {
+    // 冠联 50 万粉 + LV5 满级球场：球迷门票 405,000 + 球场门票 100,000 = 505,000
+    const giantEcon = { fans: 500_000, stadium: 25 }
+    const d2Gate = crossCupLowerTierGateReceipt({ cupId: 'cross', ownTier: 'division2', opponentTier: 'champions', opponentEconomy: giantEcon })
+    expect(d2Gate).toBe(505_000)
+    const d1Gate = crossCupLowerTierGateReceipt({ cupId: 'cross', ownTier: 'division1', opponentTier: 'champions', opponentEconomy: giantEcon })
+    expect(d1Gate).toBe(505_000)
+    // 同级、高级别一方或非星联杯不发放跨级门票
+    expect(crossCupLowerTierGateReceipt({ cupId: 'cross', ownTier: 'champions', opponentTier: 'champions', opponentEconomy: giantEcon })).toBe(0)
+    expect(crossCupLowerTierGateReceipt({ cupId: 'cross', ownTier: 'champions', opponentTier: 'division2', opponentEconomy: giantEcon })).toBe(0)
+    expect(crossCupLowerTierGateReceipt({ cupId: 'legend', ownTier: 'division2', opponentTier: 'champions', opponentEconomy: giantEcon })).toBe(0)
+
+    // 发放幂等：参赛金 + 跨级门票一次性入账
+    const game = createInitialGame(1004)
+    const before = game.economy!.balance
+    expect(awardSeasonCupMatch(game, 'cross', 'm-cross-gate', d2Gate)).toBe(100_000 + 505_000)
+    expect(awardSeasonCupMatch(game, 'cross', 'm-cross-gate', d2Gate)).toBe(0)
+    expect(game.economy!.balance).toBe(before + 605_000)
   })
 })

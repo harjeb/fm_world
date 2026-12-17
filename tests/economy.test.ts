@@ -4,8 +4,8 @@ import {
   awardRoundIncome, economyOf, facilityLevel, facilityRoundIncome, facilityStageInLevel, FACILITIES,
   facilityUpgradeCost, fansAfterResult, GOAL_INCOME_BONUS, HOME_ATMOSPHERE_BASE, HOME_STADIUM_MAX_BONUS, homeAtmosphereBonus,
   LEAGUE_WIN_BONUS, MAX_FACILITY_STAGE,
-  facilityStageChance, MAX_FACILITY_LEVEL, projectedRoundIncome, STARTING_FANS,
-  STARTING_FACILITY_STAGE, STAGES_PER_LEVEL, upgradeFacility,
+  facilityStageChance, fanRoundIncome, MAX_FACILITY_LEVEL, projectedRoundIncome, STARTING_FANS,
+  STARTING_FACILITY_STAGE, STAGES_PER_LEVEL, TIER_FAN_INCOME_CAP, upgradeFacility,
 } from '../src/game/economy'
 
 const oldSave = () => ({ season: { fixtures: [] } } as unknown as GameState)
@@ -325,5 +325,28 @@ describe('economy', () => {
     for (let s = 1; s < MAX_FACILITY_STAGE; s++) {
       expect(homeAtmosphereBonus(s + 1)).toBeGreaterThan(homeAtmosphereBonus(s))
     }
+  })
+
+  it('球迷门票按分段边际递减并受联赛级别有效球迷上限约束，升级后释放且不扣除粉丝总数', () => {
+    // 0–5w: 2.0/人；5–15w: 1.2/人；15–30w: 0.7/人；30–50w: 0.4/人
+    expect(fanRoundIncome(20_000, 'division2')).toBe(40_000)
+    expect(fanRoundIncome(50_000, 'division2')).toBe(100_000)
+    expect(fanRoundIncome(300_000, 'division2')).toBe(TIER_FAN_INCOME_CAP.division2)
+    expect(TIER_FAN_INCOME_CAP.division2).toBe(100_000)
+    expect(fanRoundIncome(150_000, 'division1')).toBe(220_000)
+    expect(fanRoundIncome(300_000, 'division1')).toBe(TIER_FAN_INCOME_CAP.division1)
+    expect(TIER_FAN_INCOME_CAP.division1).toBe(220_000)
+    expect(fanRoundIncome(300_000, 'champions')).toBe(325_000)
+    expect(fanRoundIncome(500_000, 'champions')).toBe(TIER_FAN_INCOME_CAP.champions)
+    expect(TIER_FAN_INCOME_CAP.champions).toBe(405_000)
+
+    const g = oldSave()
+    const e = economyOf(g)
+    e.fans = 500_000
+    const d2At500k = projectedRoundIncome(e, 'division2', true)
+    const d2At50k = projectedRoundIncome({ ...e, fans: 50_000 }, 'division2', true)
+    expect(d2At500k).toBe(d2At50k)
+    expect(projectedRoundIncome(e, 'division1', true)).toBeGreaterThan(d2At500k)
+    expect(projectedRoundIncome(e, 'champions', true)).toBeGreaterThan(projectedRoundIncome(e, 'division1', true))
   })
 })
