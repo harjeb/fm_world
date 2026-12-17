@@ -303,7 +303,18 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
     tuck = clamp(tuck, 0, 0.95)
     // 内收目标：距离中路约 10.5 米，并根据球在哪一侧微调（远端更靠后点）。
     const tuckedY = GOAL_Y + sideSign * 10.5 + (ball.y - GOAL_Y) * (farSide ? 0.05 : 0.12)
-    const y = lerp(wideY, tuckedY, tuck)
+    let y = lerp(wideY, tuckedY, tuck)
+    if (ctx.marked) {
+      const goalSide = side === 'home' ? -2.2 : 2.2
+      const markedWide = Math.abs(ctx.marked.y - GOAL_Y) > 18
+      let markBlend = clamp(0.35 + (ctx.defPos ?? 50) / 280, 0.4, 0.72)
+      // 若边后卫盯防的是边路球员而中路已有单刀跑动者，优先保证中路内收与球门侧回收深度。
+      if (markedWide && runner && runnerThreat > 0) markBlend *= 1 - runnerThreat * 0.75
+      const markX = ctx.marked.x + goalSide
+      const pullsAheadOfRunner = runner && (markX - x) * dir > 0
+      if (!pullsAheadOfRunner) x = lerp(x, markX, markBlend)
+      y = lerp(y, ctx.marked.y, markBlend)
+    }
     return clampTarget(x + dir * mentalityShift, y)
   }
 

@@ -272,4 +272,32 @@ describe('防守无球站位目标', () => {
     const defendNeutral = defendingOffBallTarget({ ...defendCtx, mentalityShift: 0 })
     expect(defend.x).toBeCloseTo(defendNeutral.x - 5, 1)
   })
+
+  it('边后卫分配到盯防目标时向球门侧贴合，但中路单刀时仍优先内收保护', () => {
+    const winger = { id: 'rw', x: 34, y: 10, position: 'W' }
+    const ball = { x: 46, y: 24 }
+    const base = context({
+      side: 'home',
+      formationId: '4-4-2',
+      slotId: 'lb',
+      roleId: 'w_back',
+      ball,
+      opponents: [winger],
+      line: 'mid',
+    })
+    const unmarked = defendingOffBallTarget({ ...base, marked: null })
+    const markedWinger = defendingOffBallTarget({ ...base, marked: { x: winger.x, y: winger.y } })
+    // 有边锋盯防目标且无中路单刀时，边后卫目标更贴近边锋球门侧
+    expect(Math.hypot(markedWinger.x - (winger.x - 2.2), markedWinger.y - winger.y))
+      .toBeLessThan(Math.hypot(unmarked.x - (winger.x - 2.2), unmarked.y - winger.y))
+
+    // 若同时出现中路单刀跑动者，边后卫不会死贴边锋，仍明显向中路内收
+    const centralRunner = { id: 'st', x: 22, y: GOAL_Y, position: 'ST' }
+    const markedWithRunner = defendingOffBallTarget({
+      ...base,
+      opponents: [winger, centralRunner],
+      marked: { x: winger.x, y: winger.y },
+    })
+    expect(distToCenter(markedWithRunner.y)).toBeLessThan(distToCenter(markedWinger.y))
+  })
 })

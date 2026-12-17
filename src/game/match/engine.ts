@@ -2098,8 +2098,8 @@ export class MatchEngine {
         else if (threat?.inBehind && carrier.id !== threat.runner.id) score += 8
       }
       if (player.position === 'CM' && threat?.inBehind) score -= 1.5
-      // 本方防守三区内优先让后卫/中场落位防守，不靠前锋回追当第一压迫点。
-      if (carrierDepth < 38 && player.position !== 'CM' && (player.position === 'ST' || !this.isFullback(player))) score += 8
+      // 本方防守三区内优先让后卫/中场落位防守，不靠前锋/边锋回追当第一压迫点。
+      if (carrierDepth < 38 && (player.position === 'ST' || (player.position === 'W' && !this.isFullback(player)))) score += 8
       if (score < bestScore) {
         bestScore = score
         best = player

@@ -316,4 +316,45 @@ describe('比赛引擎决策逻辑真实性回归', () => {
     expect(median).toBeLessThan(14)
     expect(tuckedRate).toBeGreaterThan(0.5)
   })
+
+  it('本方防守三区内最近中卫不被误罚，优先作为第一上抢者而不是把任务让给更远的边后卫', () => {
+    const { roster, lineup } = makeTeams()
+    const engine = new MatchEngine({
+      seed: 19,
+      home: inputFor(roster, lineup, 'home', 'Home'),
+      away: inputFor(roster, lineup, 'away', 'Away'),
+      knockout: false,
+      offside: true,
+      rulesVersion: 3,
+      durationSeconds: 900,
+    })
+    const home = engine.state.teams[0]
+    const away = engine.state.teams[1]
+    const carrier = away.players.find((p) => p.slotId === 'stl')!
+    carrier.x = 24
+    carrier.y = 34
+    for (const p of away.players) {
+      if (p.id === carrier.id || p.position === 'GK') continue
+      p.x = 58
+      p.y = 34
+    }
+    const cbl = home.players.find((p) => p.slotId === 'cbl')!
+    const lb = home.players.find((p) => p.slotId === 'lb')!
+    cbl.x = 21
+    cbl.y = 34
+    lb.x = 21
+    lb.y = 26
+    for (const p of home.players) {
+      if (p.id === cbl.id || p.id === lb.id || p.position === 'GK') continue
+      p.x = 45
+      p.y = 50
+    }
+    engine.state.ball.x = carrier.x
+    engine.state.ball.y = carrier.y
+    engine.state.ball.ownerId = carrier.id
+    engine.state.possession = 'away'
+
+    const presserId = (engine as unknown as { pickPresser: (t: typeof home, c: typeof carrier) => string | null }).pickPresser(home, carrier)
+    expect(presserId).toBe(cbl.id)
+  })
 })
