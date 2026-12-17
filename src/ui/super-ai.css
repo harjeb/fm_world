@@ -42,12 +42,12 @@
 .super-ai-dossier, .super-ai-brief {
   position: relative; overflow: hidden; isolation: isolate;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--radius, 3px);
   background:
-    linear-gradient(120deg, color-mix(in srgb, var(--sai-cyan) 9%, transparent), color-mix(in srgb, var(--sai-violet) 6%, transparent) 50%, color-mix(in srgb, var(--sai-magenta) 9%, transparent)) padding-box,
+    linear-gradient(120deg, color-mix(in srgb, var(--sai-cyan) 8%, transparent), color-mix(in srgb, var(--sai-violet) 5%, transparent) 50%, color-mix(in srgb, var(--sai-magenta) 8%, transparent)) padding-box,
     linear-gradient(var(--panel-2, var(--panel)), var(--panel-2, var(--panel))) padding-box,
-    linear-gradient(120deg, color-mix(in srgb, var(--sai-cyan) 70%, transparent), color-mix(in srgb, var(--sai-violet) 55%, transparent), color-mix(in srgb, var(--sai-magenta) 70%, transparent)) border-box;
-  box-shadow: 0 0 14px color-mix(in srgb, var(--sai-glow-2) 60%, transparent);
+    linear-gradient(120deg, color-mix(in srgb, var(--sai-cyan) 62%, transparent), color-mix(in srgb, var(--sai-violet) 48%, transparent), color-mix(in srgb, var(--sai-magenta) 62%, transparent)) border-box;
+  box-shadow: 0 0 10px color-mix(in srgb, var(--sai-glow-2) 45%, transparent);
 }
 .super-ai-dossier::after, .super-ai-brief::after {
   content: ""; position: absolute; top: -60%; bottom: -60%; left: 0; width: 30%; z-index: -1;
@@ -72,9 +72,9 @@
 }
 .super-ai-dossier strong, .super-ai-brief-id strong { color: var(--text); }
 
-.super-ai-brief { margin: 4px 0 10px; padding: 10px 12px 10px 14px; }
+.super-ai-brief { margin: 0; padding: 9px 11px 9px 13px; }
 .super-ai-brief::before {
-  content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0;
+  content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 0 2px 2px 0;
   background: linear-gradient(180deg, var(--sai-club, var(--sai-cyan)), var(--sai-magenta));
 }
 .super-ai-brief header { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -86,18 +86,26 @@
   -webkit-background-clip: text; background-clip: text; color: transparent;
 }
 .super-ai-brief-id strong {
-  font-size: 14px; color: var(--text);
+  font-size: 13.5px; color: var(--text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.super-ai-brief-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
-.super-ai-brief p { font-size: 12px; margin-top: 8px; }
+.super-ai-brief-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.super-ai-brief p { font-size: 12px; margin-top: 7px; }
 
-/* 球探报告外框：对手由超级AI 执教时换成霓虹描边 */
+/* 球探报告外框：对手由超级AI 执教时保持深灰底色，仅强化左侧霓虹条与微弱描边 */
 .scout-dossier.is-super-ai {
-  border-color: color-mix(in srgb, var(--sai-violet) 45%, transparent);
-  background: linear-gradient(105deg, color-mix(in srgb, var(--sai-cyan) 9%, transparent), color-mix(in srgb, var(--sai-magenta) 6%, transparent) 60%, transparent);
+  border-color: color-mix(in srgb, var(--sai-violet) 42%, var(--line));
+  border-left-color: var(--sai-cyan);
 }
-.scout-dossier.is-super-ai > summary .super-ai-mark { margin-inline: 5px 1px; vertical-align: -4px; }
+.scout-dossier.is-super-ai:hover {
+  border-color: color-mix(in srgb, var(--sai-cyan) 55%, var(--line));
+  border-left-color: var(--sai-cyan);
+}
+.scout-dossier.is-super-ai > summary.scout-head {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--sai-cyan) 8%, var(--panel-2)), var(--panel-2) 48%);
+}
+.scout-dossier.is-super-ai > summary.scout-head .scout-head-title .ico { color: var(--sai-cyan); }
+.scout-dossier.is-super-ai > summary.scout-head .super-ai-mark { margin-inline: 2px; vertical-align: -3px; }
 .super-ai-mark[data-tip], .super-ai-tag[data-tip] { cursor: help; }
 .panel-head > h2:has(> .super-ai-tag) {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px;

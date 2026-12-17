@@ -95,9 +95,14 @@ const PRIMARY_LEAGUE_BJT_HOURS = new Set([10, 18])
 const FALLBACK_LEAGUE_BJT_HOURS = new Set([10, 14, 18])
 const EXTRA_LEAGUE_BJT_HOUR_TIERS = [new Set([6]), new Set([22]), new Set([2])] as const
 export const SEASON_CUP_QUALIFICATION_ROUND = 6
-/** 传奇杯资格来自上赛季冠联前 4，赛程从第 5 轮之后启动并一直延续至赛季结束前（含赛后休整期）。 */
+/** 传奇杯资格来自上赛季冠联前 4，赛程从第 5 轮之后启动，决赛固定排在赛季结束前 4 小时（周六 18:00）压轴收官。 */
 export const LEGEND_CUP_START_ROUND = 5
 const LEGEND_CUP_END_BUFFER = 4 * HOUR
+
+/** 传奇杯决赛固定开球时刻：赛季结束前 4 小时（标准周六 22:00 开季周期下即周六 18:00）。 */
+export function legendCupFinalKickoffAt(seasonStartedAt: number, shift = 0): number {
+  return seasonEndAt(seasonStartedAt, shift) - LEGEND_CUP_END_BUFFER
+}
 export const SEASON_CUP_NAMES: Record<SeasonCupId, string> = { community: '社区杯', league: '联盟杯', champions: '冠军杯', cross: '星联杯', legend: '传奇杯', promotion: '升级杯', 'd1-promotion': '精英升级附加赛' }
 export function isPromotionCupId(id?: SeasonCupId): boolean {
   return id === 'promotion' || id === 'd1-promotion'
@@ -430,8 +435,8 @@ function collectCupSlots(
 }
 
 /**
- * 收集传奇杯槽位：从第 5 轮之后一直延伸到赛季结束前 4 小时（横跨常规赛与赛后休整期，决赛在赛季末压轴举行），
- * 并按时间均匀拉开各轮间隔，优先全部使用北京时间 08:00 / 16:00 / 20:00，避开星联杯专用的 12:00 / 00:00 档期。
+ * 收集传奇杯槽位：从第 5 轮之后启动，末轮决赛固定排在赛季结束前 4 小时（周六 18:00）压轴举行，
+ * 其余前几轮按时间均匀拉开间隔，优先全部使用北京时间 08:00 / 16:00 / 20:00，避开星联杯专用的 12:00 / 00:00 档期。
  */
 function collectLegendCupSlots(
   world: WorldState,
@@ -443,22 +448,26 @@ function collectLegendCupSlots(
   if (!division || totalNeeded <= 0) return []
   const round5At = seasonRoundKickoff(division, LEGEND_CUP_START_ROUND)
   const minAt = Math.max(round5At + CUP_OFFSET, now + MIN_CUP_LEAD)
-  const maxAt = seasonEndAt(world.seasonStartedAt, world.clockShift) - LEGEND_CUP_END_BUFFER
-  if (minAt > maxAt) return []
-  // 所有与联赛中点（每 4 小时一档）对齐的候选时刻，顺延覆盖赛后休整期直到赛季结束前 4 小时。
+  const finalAt = legendCupFinalKickoffAt(world.seasonStartedAt, world.clockShift)
+  if (minAt > finalAt) return []
+  const reserveFinal = !excluded.has(finalAt)
+  if (totalNeeded === 1) return reserveFinal ? [finalAt] : []
+  const earlierNeeded = reserveFinal ? totalNeeded - 1 : totalNeeded
+  const earlierMaxAt = reserveFinal ? finalAt - CUP_OFFSET : finalAt
+  // 所有与联赛中点（每 4 小时一档）对齐的候选时刻，覆盖至决赛前至少 2 小时。
   const allCandidates: number[] = []
-  for (let t = round5At + CUP_OFFSET; t <= maxAt; t += ROUND_INTERVAL_MS) {
+  for (let t = round5At + CUP_OFFSET; t <= earlierMaxAt; t += ROUND_INTERVAL_MS) {
     if (t >= minAt && !excluded.has(t)) allCandidates.push(t)
   }
   const byCupBjtHours = (hours: ReadonlySet<number>) =>
     allCandidates.filter(t => hours.has(new Date(t + 8 * HOUR).getUTCHours()))
   const golden = byCupBjtHours(new Set([8, 16, 20]))
   let pool = golden
-  if (pool.length < totalNeeded) {
+  if (pool.length < earlierNeeded) {
     const merged = [...golden]
     const seen = new Set(merged)
     for (const extraHour of [12, 0, 4]) {
-      if (merged.length >= totalNeeded) break
+      if (merged.length >= earlierNeeded) break
       for (const t of byCupBjtHours(new Set([extraHour]))) {
         if (seen.has(t)) continue
         seen.add(t)
@@ -467,25 +476,50 @@ function collectLegendCupSlots(
     }
     pool = merged.sort((a, b) => a - b)
   }
-  if (pool.length < totalNeeded) return []
-  if (totalNeeded === 1) return [pool[pool.length - 1]]
-  // 从首档（第 5 轮后）到末档（赛季末）按时间等距挑出 totalNeeded 档，最大化每轮恢复间隔。
-  const first = pool[0], last = pool[pool.length - 1]
+  if (pool.length < earlierNeeded) return []
   const picked: number[] = []
-  const used = new Set<number>()
-  for (let i = 0; i < totalNeeded; i++) {
-    const target = first + (i * (last - first)) / (totalNeeded - 1)
-    let best = -1, bestDist = Infinity
-    for (const slot of pool) {
-      if (used.has(slot)) continue
-      const dist = Math.abs(slot - target)
-      if (dist < bestDist) { bestDist = dist; best = slot }
+  if (earlierNeeded === 1) {
+    picked.push(pool[0])
+  } else {
+    // 从首档（第 5 轮后）到末档按时间等距挑出 earlierNeeded 档，最大化每轮恢复间隔。
+    const first = pool[0], last = pool[pool.length - 1]
+    const used = new Set<number>()
+    for (let i = 0; i < earlierNeeded; i++) {
+      const target = first + (i * (last - first)) / (earlierNeeded - 1)
+      let best = -1, bestDist = Infinity
+      for (const slot of pool) {
+        if (used.has(slot)) continue
+        const dist = Math.abs(slot - target)
+        if (dist < bestDist) { bestDist = dist; best = slot }
+      }
+      if (best < 0) return []
+      used.add(best)
+      picked.push(best)
     }
-    if (best < 0) return []
-    used.add(best)
-    picked.push(best)
   }
+  if (reserveFinal) picked.push(finalAt)
   return picked.sort((a, b) => a - b)
+}
+
+/** 将尚未开球的本赛季传奇杯决赛校准至赛季结束前 4 小时（周六 18:00），确保当前赛季即时生效。 */
+export function alignLegendCupFinalSlot(world: WorldState, now: number): boolean {
+  const cups = world.seasonCups?.seasonIndex === world.seasonIndex ? world.seasonCups.cups : null
+  const legend = cups?.find(cup => cup.id === 'legend')
+  if (!legend || legend.championId || legend.dates.length < LEGEND_TOTAL_ROUNDS) return false
+  const lastIdx = legend.dates.length - 1
+  const target = legendCupFinalKickoffAt(world.seasonStartedAt, world.clockShift)
+  if (legend.dates[lastIdx] === target) return false
+  if (now >= target - 30 * 60 * 1000) return false
+  const prevSlot = lastIdx > 0 ? legend.dates[lastIdx - 1] : 0
+  if (target <= prevSlot) return false
+  const finalRound = legend.rounds[lastIdx]
+  if (finalRound && finalRound.fixtures.some(f => f.played)) return false
+  legend.dates[lastIdx] = target
+  if (finalRound) {
+    finalRound.kickoffAt = target
+    for (const fixture of finalRound.fixtures) fixture.kickoffAt = target
+  }
+  return true
 }
 
 function splitCupSlots(

@@ -1,4 +1,4 @@
-import { caOf } from './ca.ts'
+import { caOf, equivalentCaForEconomy } from './ca.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { DAY_MS, SEASON_ROUNDS } from './calendar.ts'
 import { economyOf } from './economy.ts'
@@ -140,16 +140,17 @@ export function ffpRepeaterCurve(tier: TierId, repeaterSeasons: number): { taxMu
 
 const round50 = (value: number): number => Math.max(0, Math.round(value / 50) * 50)
 
-/** CA 战力附加周薪（连续分段指数曲线，取整到 50 的倍数）。 */
-export function caPayroll(ca: number): number {
-  if (!Number.isFinite(ca) || ca <= 1200) return 0
-  if (ca <= 1500) {
-    return round50(3_000 * Math.pow((ca - 1200) / 300, 1.6))
+/** CA 战力附加周薪（连续分段指数曲线，取整到 50 的倍数；门将按对等经济 CA 换算，与外场完全对等）。 */
+export function caPayroll(ca: number, isGk = false): number {
+  const effCa = equivalentCaForEconomy(ca, isGk)
+  if (!Number.isFinite(effCa) || effCa <= 1200) return 0
+  if (effCa <= 1500) {
+    return round50(3_000 * Math.pow((effCa - 1200) / 300, 1.6))
   }
-  if (ca <= 1600) {
-    return round50(3_000 + 17_000 * Math.pow((ca - 1500) / 100, 1.8))
+  if (effCa <= 1600) {
+    return round50(3_000 + 17_000 * Math.pow((effCa - 1500) / 100, 1.8))
   }
-  return round50(20_000 * Math.pow(2, (ca - 1600) / 75))
+  return round50(20_000 * Math.pow(2, (effCa - 1600) / 75))
 }
 
 /** 判定球员是否满足本队忠臣青训 50% FFP 减免条件（未计入每队 4 人名额封顶）。 */
@@ -564,7 +565,7 @@ export function evaluateClubFfp(input: {
     const rollingPeakCa = peakEntries.reduce((m, e) => Math.max(m, e.ca), currentCa)
     const effectiveCa = Math.max(currentCa, rollingPeakCa)
     const contractWage = player.contract?.wage ?? wageForPlayer(player)
-    const caPayrollWage = caPayroll(effectiveCa)
+    const caPayrollWage = caPayroll(effectiveCa, player.positions.GK > 0)
     const rawCapHit = contractWage + caPayrollWage
     const loyalHomegrownEligible = !youthTrainee && isLoyalHomegrown(player, clubId, accountId, isAI)
     const lock = ffp?.cardCapLocks?.[player.id]
@@ -1166,7 +1167,7 @@ export function incomingTransferCapHit(
   const baseWage = incomingWage !== undefined && Number.isFinite(incomingWage) && incomingWage > 0
     ? Math.round(incomingWage)
     : (incoming.contract?.wage ?? wageForPlayer(incoming as Player))
-  return Math.max(0, Math.round(baseWage * wageShare)) + caPayroll(baseCa)
+  return Math.max(0, Math.round(baseWage * wageShare)) + caPayroll(baseCa, gk)
 }
 
 /** 计算拟引援在 FFP 受限期（欠税 / 4 档熔断）下是否触发净降帽互换、卖人回血额度或底薪特例豁免。 */
@@ -1610,6 +1611,11 @@ export function autoOptimizeFfpCards(
     const curCa = caOf(player.attrs, gk)
     const breakdown = breakdownById.get(player.id)
     if (breakdown && breakdown.caPayrollWage <= 0) continue
+    const lookbackMinRound = Math.max(1, round - FFP_PEAK_LOOKBACK_ROUNDS)
+    const recordedPeakCa = (game.ffp?.recentMatchCa?.[player.id] ?? [])
+      .filter(e => e.round >= lookbackMinRound && e.round <= round)
+      .reduce((m, e) => Math.max(m, e.ca), 0)
+    if (recordedPeakCa >= curCa - 0.5) continue
     const lock = game.ffp?.cardCapLocks?.[player.id]
     if (lock && lock.untilRound > round) continue
 
@@ -1840,7 +1846,7 @@ export function selectAIFfpCardPlan(input: {
         .filter(e => e.round >= lookbackMinRound && e.round <= round)
         .reduce((m, e) => Math.max(m, e.ca), 0)
       const effectiveTargetCa = Math.max(targetCa, peakFloor)
-      const rawTargetHit = (p.contract?.wage ?? wageForPlayer(p)) + caPayroll(effectiveTargetCa)
+      const rawTargetHit = (p.contract?.wage ?? wageForPlayer(p)) + caPayroll(effectiveTargetCa, gk)
       const effectiveTargetHit = b.homegrownLoyaltyDiscount ? Math.round(rawTargetHit * 0.5) : rawTargetHit
       const curHit = plannedHit.get(p.id) ?? b.capHit
       const saving = Math.max(0, curHit - effectiveTargetHit)
@@ -1873,7 +1879,8 @@ export function selectAIFfpCardPlan(input: {
     const peakFloor = (ffp?.recentMatchCa?.[p.id] ?? [])
       .filter(e => e.round >= lookbackMinRound && e.round <= round)
       .reduce((m, e) => Math.max(m, e.ca), 0)
-    const rawNextHit = (p.contract?.wage ?? wageForPlayer(p)) + caPayroll(Math.max(nextCa, peakFloor))
+    const gk = p.positions.GK > 0
+    const rawNextHit = (p.contract?.wage ?? wageForPlayer(p)) + caPayroll(Math.max(nextCa, peakFloor), gk)
     const nextHit = b.homegrownLoyaltyDiscount ? Math.round(rawNextHit * 0.5) : rawNextHit
     const prevHit = plannedHit.get(p.id) ?? b.capHit
     const cost = Math.max(0, nextHit - prevHit)

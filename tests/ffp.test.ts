@@ -99,12 +99,16 @@ function pumpRosterCa(players: Player[], targetCa: number, count = 11): void {
 }
 
 describe('S5 FFP 薪资帽与奢侈税机制', () => {
-  it('S1–S4 及二级联赛全周期豁免，S5 才开始按 CA 阶梯计入 caPayroll', () => {
+  it('S1–S4 及二级联赛全周期豁免，S5 才开始按 CA 阶梯计入 caPayroll（门将按对等经济 CA 换算）', () => {
     expect(caPayroll(1100)).toBe(0)
     expect(caPayroll(1200)).toBe(0)
     expect(caPayroll(1350)).toBeGreaterThan(0)
     expect(caPayroll(1550)).toBeGreaterThan(caPayroll(1450))
     expect(caPayroll(1750)).toBeGreaterThan(caPayroll(1600) * 3)
+    // 门将按 170 基准 1.35× 换算对等经济 CA：未满练 750 CA 仍为 0，1200 CA 成品门将对等 ~1560 正常计入 FFP
+    expect(caPayroll(750, true)).toBe(0)
+    expect(caPayroll(1200, true)).toBeGreaterThan(8_000)
+    expect(caPayroll(1250, true)).toBeGreaterThan(20_000)
 
     const s4 = createWorldGame(501)
     s4.season.index = 4
@@ -309,7 +313,9 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     expect(promotedRow.capHit).toBe(Math.round(promotedRow.rawCapHit * 0.5))
 
     // 保存注册只选 25 名成年人（含外购 AI 青训亦可进入成年名单），临时征召与本队忠臣均可直接进首发踢正式联赛
-    const selectedSeniors = game.roster.filter(p => p.id !== game.roster[24].id && !p.youthOrigin?.originClubId).slice(0, 24).concat([boughtYouth]).map(p => p.id)
+    const match18Ids = new Set([...game.lineup.starters.map(s => s.playerId), ...game.lineup.bench])
+    const droppedSenior = game.roster.find(p => !match18Ids.has(p.id) && p.id !== boughtYouth.id && !p.youthOrigin?.originClubId)!
+    const selectedSeniors = game.roster.filter(p => p.id !== droppedSenior.id && !p.youthOrigin?.originClubId).slice(0, 24).concat([boughtYouth]).map(p => p.id)
     expect(setFfpRegistration(game, selectedSeniors, 2000).ok).toBe(true)
     expect(game.ffp!.registeredIds).toHaveLength(25)
     game.lineup.starters[0].playerId = trainee.id
@@ -318,7 +324,7 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
 
     // 清除上一场测试用开局态，再把未注册的第 25 名成年人放进首发：正式联赛精准拦截
     delete game.activeMatch
-    game.lineup.starters[2].playerId = game.roster[24].id
+    game.lineup.starters[2].playerId = droppedSenior.id
     const blocked = startLeagueMatch(game, 3000)
     expect(blocked.ok).toBe(false)
     expect(blocked.error).toContain('FFP 25 人')
@@ -552,7 +558,7 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     const g = createWorldGame(5062)
     g.season.index = 6
     g.season.tier = 'champions'
-    pumpRosterCa(g.roster, 1700, 15)
+    pumpRosterCa(g.roster.filter(p => p.positions.GK === 0), 1700, 15)
     const e0 = evaluateClubFfp({ players: g.roster, tier: 'champions', seasonIndex: 6, round: 15, clubId: 'player', lineup: g.lineup, ffp: createInitialFfpState(6, 0) })
     const e1 = evaluateClubFfp({ players: g.roster, tier: 'champions', seasonIndex: 6, round: 15, clubId: 'player', lineup: g.lineup, ffp: createInitialFfpState(6, 1) })
     const e2 = evaluateClubFfp({ players: g.roster, tier: 'champions', seasonIndex: 6, round: 15, clubId: 'player', lineup: g.lineup, ffp: createInitialFfpState(6, 2) })

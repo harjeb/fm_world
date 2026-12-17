@@ -23,6 +23,19 @@ export function caOf(attrs: Attributes, isGk: boolean): number {
   return (CA_SCALE * sum) / keys.length
 }
 
+/**
+ * 门将经济对等 CA（仅用于身价定价、周薪基准与 FFP 战力附加周薪换算，不改变面板显示 CA 与比赛属性）：
+ * 门将 CA 分母为 21 项（6 主属性 + 15 项其余属性，含多项低分外场属性），外场为 17 项（7 主属性 + 10 隐藏属性），
+ * 导致同档门将从底板到满培养 CA 均偏低；以 170 为基准按 1.35× 对齐外场分布。
+ */
+export const GK_ECONOMY_CA_PIVOT = 170
+export const GK_ECONOMY_CA_SCALE = 1.35
+
+export function equivalentCaForEconomy(ca: number, isGk: boolean): number {
+  if (!isGk || !Number.isFinite(ca) || ca <= GK_ECONOMY_CA_PIVOT) return ca
+  return GK_ECONOMY_CA_PIVOT + (ca - GK_ECONOMY_CA_PIVOT) * GK_ECONOMY_CA_SCALE
+}
+
 export function caCeilingOf(ceilings: Attributes, isGk: boolean): number {
   return caOf(ceilings, isGk)
 }

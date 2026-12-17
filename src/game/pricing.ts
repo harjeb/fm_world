@@ -1,7 +1,7 @@
 import type { Player } from './types.ts'
 import { ALL_ATTRIBUTES } from './types.ts'
 import { attrHardLimit, attrMax } from './scale.ts'
-import { caOf } from './ca.ts'
+import { caOf, equivalentCaForEconomy } from './ca.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 
 /**
@@ -29,7 +29,7 @@ export function playerMarketValue(player: ValuationPlayer): number {
   if (!player || !player.positions || !player.attrs) return 0
   const gk = player.positions.GK > 0
   if (ALL_ATTRIBUTES.some(key => !Number.isFinite(player.attrs[key]) || player.attrs[key] < 0 || player.attrs[key] > Math.max(attrMax(key, gk), attrHardLimit(key, gk)))) return 0
-  const ca = caOf(player.attrs, gk)
+  const ca = equivalentCaForEconomy(caOf(player.attrs, gk), gk)
   const scale = isNonStarValuationPlayer(player) ? NON_STAR_VALUE_SCALE : 1
   const raw = VALUE_AT_CA_205 * Math.pow(VALUE_GROWTH_PER_CA, ca - 205) * scale
   return Math.max(1_000, Math.min(VALUE_CAP, Math.round(raw / 1_000) * 1_000))
