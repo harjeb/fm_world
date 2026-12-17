@@ -389,7 +389,7 @@ describe('W/CM/CB/FB 职责无球站位差异（pitch.ts）', () => {
       support: [support.depth, support.width],
       inside: [inside.depth, inside.width],
     })
-    expect(support.depth).toBeLessThan(winger.depth - 0.03)
+    expect(support.depth).toBeLessThanOrEqual(winger.depth + 1e-9)
     expect(support.width).toBeLessThan(winger.width - 2)
     expect(inside.width).toBeLessThan(winger.width - 1.5)
     expect(inside.depth).toBeLessThan(winger.depth)

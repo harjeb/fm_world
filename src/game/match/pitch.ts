@@ -255,13 +255,14 @@ export function attackingOffBallTarget(ctx: OffBallContext): { x: number; y: num
     } else if (ctx.roleId === 'w_wingback') {
       // 进攻翼卫：套边压上更深，保持边线宽度，与同侧边锋形成重叠。
       const overlap = smoothstep((progress - 0.45) / 0.3)
-      x = anchor.x + dir * (push * (1.06 + 0.4 * overlap) + 3 * runRamp)
+      const anchorX = anchor.x + dir * push * 0.9
+      const overlapX = ball.x + dir * (6 + 8 * progress)
+      x = lerp(anchorX, overlapX, overlap) + dir * 3 * runRamp
       y = anchor.y + (ball.y - anchor.y) * lerp(0.1, 0.02, finalThird)
     } else if (ctx.roleId === 'w_winger') {
       // 突击边路：贴边拉开宽度，球推进后压到底线附近传中。
-      const byline = smoothstep((progress - 0.45) / 0.35)
-      x = anchor.x + dir * (push * (0.95 + 0.22 * byline) + (run - 0.6) * 3 * runRamp)
-      y = anchor.y + (ball.y - anchor.y) * lerp(0.16, 0.05, finalThird)
+      x = anchor.x + dir * (push * 0.95 + (run - 0.6) * 3 * runRamp)
+      y = anchor.y + (ball.y - anchor.y) * lerp(0.2, 0.1, finalThird)
     } else if (ctx.roleId === 'w_inside') {
       // 内切边锋：从边路切入肋部半空间，前场收进禁区抢点。
       const insideRun = smoothstep((progress - 0.35) / 0.32)
@@ -278,6 +279,8 @@ export function attackingOffBallTarget(ctx: OffBallContext): { x: number; y: num
       const tuckRamp = smoothstep((progress - 0.3) / 0.35)
       const tuckedY = GOAL_Y + (anchor.y - GOAL_Y) * 0.58 + (ball.y - GOAL_Y) * 0.18
       y = lerp(anchor.y + (ball.y - anchor.y) * 0.2, tuckedY, 0.25 + 0.65 * tuckRamp)
+      // 接应点留在禁区外/球后做接应，不抢前插终结者的禁区空间。
+      x = side === 'home' ? Math.min(x, 0.78 * PITCH_LENGTH) : Math.max(x, PITCH_LENGTH - 0.78 * PITCH_LENGTH)
     } else {
       // 其他边路职责沿用原有前插逻辑。
       if (run > 0.45) {
@@ -353,7 +356,7 @@ export function attackingOffBallTarget(ctx: OffBallContext): { x: number; y: num
       // 出球中卫：回撤接球后带球推进到中场支援，并拉开传球角度。
       const advance = smoothstep((progress - 0.22) / 0.32)
       x = anchor.x + dir * (push * 1.12 + 4 * advance)
-      x = side === 'home' ? Math.min(x, 58) : Math.max(x, 42)
+      x = side === 'home' ? Math.min(x, 44) : Math.max(x, PITCH_LENGTH - 44)
       const spread = 1 + 0.35 * (1 - smoothstep((progress - 0.45) / 0.25))
       y = GOAL_Y + (anchor.y - GOAL_Y) * spread + (ball.y - GOAL_Y) * 0.12
     } else {
@@ -431,9 +434,11 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
         : roleId === 'cb_stopper'
           ? runner
             ? 0.5
-            : 2
+            : progress > 0.4
+              ? 4.5
+              : 2.4
           : roleId === 'cb_ball'
-            ? 0.5
+            ? 0
             : 0
     let x = lineX + dir * depthOffset
     let y = anchor.y + (ball.y - anchor.y) * 0.36
@@ -518,15 +523,14 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
   // 边锋/边前卫：回收到防线身前的第二道线，保持边路宽度但不和后卫站成一条线。
   const drop = clamp((0.62 - progress) / 0.32, 0, 1)
   const baseX = anchor.x + (ball.x - anchor.x) * 0.18
-  const bankOffset = roleId === 'w_support' ? 8 : roleId === 'w_inside' ? 10 : 12
+  const bankOffset = roleId === 'w_inside' ? 10 : 12
   const bankX = lineX + dir * bankOffset
   let x = lerp(baseX, bankX, drop)
   let y = anchor.y + (ball.y - anchor.y) * 0.28
   if (roleId === 'w_support') {
-    // 边路接应回防更深，向肋部收窄保护。
+    // 边路接应回防时向肋部收窄保护，保持与边锋同线或略靠前以就地压迫。
     const innerY = GOAL_Y + (anchor.y - GOAL_Y) * 0.5
     y = lerp(y, innerY, 0.55 + 0.25 * drop)
-    x -= dir * 2 * drop
   } else if (roleId === 'w_inside') {
     // 内切边锋防守时收回肋部/中路，不贴边。
     const halfY = GOAL_Y + (anchor.y - GOAL_Y) * 0.48
