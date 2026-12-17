@@ -2619,12 +2619,12 @@ export class PesMatch {
         if (laneView.openGoal) urgencyBoost += 0.18
       }
       let score = (s * 1.95 + finishBonus + urgencyBoost) * keeperFactor
-      // 背身支点前锋在禁区外围正面受阻时，保留支点回做倾向，不强行盲目转身抽射
+      // 背身支点前锋在禁区外围背身受阻时保留回做倾向，但在 11m 内近距离仍果断转身起脚
       const holdUp = this.pref(p, 'holdUp')
-      if (holdUp > 0 && d > 7.5 * K && laneView.bestFieldOpen < 0.75) {
+      if (holdUp > 0 && d > 11 * K && laneView.bestFieldOpen < 0.75) {
         const invD = d > 1e-4 ? 1 / d : 1
         const facingGoal = (p.facing.x * (g.x - p.pos.x) + p.facing.y * (g.y - p.pos.y)) * invD
-        if (facingGoal < 0.25) score *= 0.72
+        if (facingGoal < 0.25) score *= 0.85
       }
       if (shootPref > 0) {
         const boxWeight = d <= 16.5 * K ? 1.0 : 0.0
@@ -2900,9 +2900,9 @@ export class PesMatch {
       const behind = aim.x * t.dir > this.secondLastLx(t, this.other(t)) - 1
       if (behind || mate.mode === 'run') s += 0.16 * killer
     }
-    // 支点前锋：背身护球后回做给插上的队友。
+    // 支点前锋：背身护球后做球给身侧或前插的进攻队友，制造跟进射门与助攻机会。
     const holdUp = this.pref(p, 'holdUp')
-    if (holdUp > 0 && fwd < 0 && d < 16 * K && lane > 1.2) s += 0.10 * holdUp
+    if (holdUp > 0 && d < 18 * K && lane > 1.2 && (fwd < 2 * K || mate.line >= 0.6)) s += 0.14 * holdUp
     // 接球人侧：争顶支点吃长传、冲击身后的前锋吃直塞。
     const aerial = this.pref(mate, 'aerialTarget')
     if (aerial !== 0 && d > 26 * K && fwd > 0) s += 0.12 * aerial
@@ -3738,7 +3738,7 @@ export class PesMatch {
     const sweep = this.pref(p, 'sweepCover')
     if (sweep > 0) lx -= K * 4 * sweep
     const longSwitch = this.pref(p, 'longSwitch')
-    if (longSwitch > 0) lx += K * 2.5 * longSwitch
+    if (longSwitch > 0) lx += K * 1.5 * longSwitch
     const backlineCover = this.pref(p, 'backlineCover')
     if (backlineCover > 0) {
       lx -= K * 3 * backlineCover
@@ -3785,15 +3785,15 @@ export class PesMatch {
     if (holdUp > 0) {
       ly *= 1 - 0.35 * clamp(holdUp, 0, 1.5)
       if (bxt < 8 * K) {
-        lx = lerp(lx, Math.min(lx, bxt + 18 * K), 0.35 * clamp(holdUp, 0, 1.5))
+        lx = lerp(lx, Math.min(lx, bxt + 18 * K), 0.22 * clamp(holdUp, 0, 1.5))
       }
     }
     const pocket = this.pref(p, 'pocket')
     if (pocket > 0) {
       const t = this.teams[p.ti]
       const lineLx = this.secondLastLx(t, this.other(t))
-      lx = lerp(lx, Math.min(lx, lineLx - 7 * K), 0.6 * pocket)
-      ly = lerp(ly, side * 0.18 * P.W, 0.4 * pocket)
+      lx = lerp(lx, Math.min(lx, lineLx - 5 * K), 0.45 * pocket)
+      ly = lerp(ly, side * 0.18 * P.W, 0.35 * pocket)
     }
     return { lx, ly }
   }
