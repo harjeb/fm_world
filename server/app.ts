@@ -63,6 +63,8 @@ import { preserveStyleImprints } from './style-imprint-guard.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
+import { isPositionFacilityId, positionComplexSnapshot, settlePositionComplex, startPositionWingUpgrade } from '../src/game/position-complex.ts'
+import { rosterWageBill } from '../src/game/wages.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
 import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, checkWageCapForRenewal, chooseBoardAmbition, chooseBoardFocus, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardFocus, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
@@ -2388,6 +2390,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       tacticsStage: game ? economyOf(game).tactics : sharedWorld.aiClubs?.[clubId]?.economy.tactics,
       stadiumStage: game ? economyOf(game).stadium : sharedWorld.aiClubs?.[clubId]?.economy.stadium ?? 1,
       weatherStage: game ? economyOf(game).weather : sharedWorld.aiClubs?.[clubId]?.economy.weather ?? 1,
+      ...(() => {
+        const snap = positionComplexSnapshot(game ? economyOf(game) : sharedWorld.aiClubs?.[clubId]?.economy, serverSeason())
+        return snap ? { positionComplex: snap } : {}
+      })(),
       // 内部机制：锁定时冻结的本赛季教练磨合名单（见 legend-coach-bond.ts）。
       ...(coachBond.length ? { coachBond } : {}),
       // 锁阵时冻结满意度执行效应；之后改阵/签约/沟通/新规则不会重写已开球的比赛。
@@ -5510,7 +5516,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // 体能与训练精力均由服务器按实时时间自动结算，避免联机球员停留在低精力无法开启培养。
       const rested = settleAccountConditions(account)
       const energySettled = settleSquadEnergy(account.game, now(), 1)
+      const positionComplexSettled = settlePositionComplex(account.game.economy, now()).completed
       let durableChanged = achResult.changed
+        || positionComplexSettled
         || compensationMoney > 0
         || boardMultiplierWaived
         || boardTrustProcessed
@@ -8717,7 +8725,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
-    if (['/api/board/choose', '/api/board/slider', '/api/club/upgrade'].includes(url.pathname) && req.method === 'POST') {
+    if (['/api/board/choose', '/api/board/slider', '/api/club/upgrade', '/api/club/position-complex/upgrade'].includes(url.pathname) && req.method === 'POST') {
       const body = await readJsonBody(req)
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       const slimReply = req.headers['x-fm-slim'] === '1'
@@ -8770,6 +8778,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       } else if (url.pathname === '/api/board/slider') {
         if (typeof body.transferDelta !== 'number' || !Number.isSafeInteger(body.transferDelta)) return json(res, 400, { error: '预算调整额度必须是整数' })
         outcome = adjustBoardBudgetSlider(game, body.transferDelta, committedFunds(market.auctions, account.id))
+      } else if (url.pathname === '/api/club/position-complex/upgrade') {
+        const wing = typeof body.wing === 'string' ? body.wing : ''
+        if (!isPositionFacilityId(wing)) return json(res, 400, { error: '无效的专项训练场馆' })
+        outcome = startPositionWingUpgrade(game, wing, now(), rosterWageBill(game.roster))
       } else {
         const facilityId = typeof body.facilityId === 'string' ? body.facilityId : ''
         if (!Object.hasOwn(FACILITIES, facilityId)) return json(res, 400, { error: '无效的设施' })

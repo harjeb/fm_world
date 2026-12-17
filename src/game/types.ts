@@ -1792,7 +1792,23 @@ export type EconomyState = {
   analytics: number
   /** 全天候训练基地：全队场地/天气/强风适应减免，高级提供主场极端天气防护。 */
   weather: number
+  /** S6 绿茵专项训练综合体（位置专项馆 LV0–20 与全局固定单施工队任务）。 */
+  positionComplex?: PositionComplexState
   lastIncomeRound: number
+}
+
+export type PositionFacilityId = 'st' | 'cb' | 'cm' | 'w' | 'gk'
+
+export type PositionFacilityUpgradeJob = {
+  wing: PositionFacilityId
+  targetLevel: number
+  startedAt: number
+  finishAt: number
+}
+
+export type PositionComplexState = {
+  levels: Partial<Record<PositionFacilityId, number>>
+  activeJob?: PositionFacilityUpgradeJob
 }
 
 export type MatchMode = 'friendly' | 'legend' | 'cup' | 'peak'

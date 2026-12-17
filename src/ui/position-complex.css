@@ -1,0 +1,183 @@
+/* S6 绿茵专项训练综合体（Position Performance Complex）UI 样式 */
+.pos-complex-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+
+.pos-complex-builder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.pos-complex-builder b {
+  color: var(--text);
+}
+
+.pos-complex-bar {
+  width: 140px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--raised);
+  overflow: hidden;
+}
+
+.pos-complex-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #36cbb9, #62aef5);
+}
+
+.pos-complex-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
+  gap: 10px;
+}
+
+.pos-wing-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  transition: border-color 0.15s ease;
+}
+
+.pos-wing-card.is-building {
+  border-color: color-mix(in srgb, var(--info) 55%, var(--line));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--info) 20%, transparent);
+}
+
+.pos-wing-card.is-max {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--line));
+}
+
+.pos-wing-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pos-wing-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.pos-wing-title b {
+  font-size: 13.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pos-wing-lv {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--fm-head, var(--info));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pos-wing-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.pos-wing-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.pos-wing-main b {
+  color: var(--good);
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-wing-meter {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--raised);
+  overflow: hidden;
+}
+
+.pos-wing-meter > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #29b587, #36cbb9);
+}
+
+.pos-wing-milestones {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.pos-wing-ms {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 4px 3px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  font-size: 10.5px;
+  color: var(--text-3);
+  text-align: center;
+  cursor: help;
+}
+
+.pos-wing-ms b {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-wing-ms.is-unlocked {
+  border-color: color-mix(in srgb, var(--good) 45%, var(--line));
+  background: color-mix(in srgb, var(--good) 12%, var(--panel-2));
+  color: var(--text);
+}
+
+.pos-wing-ms.is-unlocked b {
+  color: var(--good);
+}
+
+.pos-wing-foot {
+  margin-top: auto;
+  padding-top: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pos-wing-meta {
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}

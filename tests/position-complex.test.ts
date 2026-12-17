@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest'
+import { HOUR_MS } from '../src/game/calendar.ts'
+import { createInitialGame } from '../src/game/state.ts'
+import {
+  advanceAiPositionComplex,
+  availablePositionWings,
+  isPositionComplexUnlocked,
+  POSITION_FACILITIES,
+  POSITION_FACILITY_IDS,
+  POSITION_FACILITY_MAX_LEVEL,
+  POSITION_WING_COSTS,
+  POSITION_WING_HOURS,
+  positionComplexBonusFor,
+  positionComplexSnapshot,
+  positionComplexTotalLevel,
+  positionWingLevel,
+  settlePositionComplex,
+  startPositionWingUpgrade,
+} from '../src/game/position-complex.ts'
+import { renderClub } from '../src/ui/screens/club.ts'
+import { setGame, ui } from '../src/ui/state.ts'
+import type { AIClubState } from '../src/game/types.ts'
+
+describe('S6 绿茵专项训练综合体（Position Performance Complex）', () => {
+  it('费用与工期严格咬合：单馆 1 亿 / 200h，首批 5 馆全满 5 亿 / 1,000h（约 6 赛季）', () => {
+    expect(POSITION_FACILITY_IDS).toEqual(['st', 'cb', 'cm', 'w', 'gk'])
+    expect(POSITION_WING_COSTS).toHaveLength(POSITION_FACILITY_MAX_LEVEL)
+    expect(POSITION_WING_HOURS).toHaveLength(POSITION_FACILITY_MAX_LEVEL)
+    const wingCost = POSITION_WING_COSTS.reduce((a, b) => a + b, 0)
+    const wingHours = POSITION_WING_HOURS.reduce((a, b) => a + b, 0)
+    expect(wingCost).toBe(100_000_000)
+    expect(wingHours).toBe(200)
+    expect(wingCost * POSITION_FACILITY_IDS.length).toBe(500_000_000)
+    expect(wingHours * POSITION_FACILITY_IDS.length).toBe(1000)
+  })
+
+  it('S5 未解锁，S6 一次性开放全部 5 座位置专项馆且不暴露未上线场馆', () => {
+    expect(isPositionComplexUnlocked(5)).toBe(false)
+    expect(availablePositionWings(5)).toEqual([])
+    expect(isPositionComplexUnlocked(6)).toBe(true)
+    expect(availablePositionWings(6)).toEqual(['st', 'cb', 'cm', 'w', 'gk'])
+  })
+
+  it('单施工队互斥、工资安全线校验与到期完工结算', () => {
+    const game = createInitialGame(901)
+    game.season.index = 6
+    game.economy.balance = 1_000_000
+    const t0 = 1_700_000_000_000
+
+    // 工资安全线拦截（余额 100 万，LV1 费用 30 万，若需保留 80 万工资安全线则拒绝）
+    const blocked = startPositionWingUpgrade(game, 'st', t0, 800_000)
+    expect(blocked.ok).toBe(false)
+    expect(game.economy.balance).toBe(1_000_000)
+
+    // 正常开工 LV0 -> LV1（30 万，2 小时）
+    const started = startPositionWingUpgrade(game, 'st', t0, 200_000)
+    expect(started.ok).toBe(true)
+    expect(started.targetLevel).toBe(1)
+    expect(game.economy.balance).toBe(700_000)
+    expect(game.economy.positionComplex?.activeJob?.wing).toBe('st')
+
+    // 单工位互斥：施工中无法开启第二个场馆
+    const busy = startPositionWingUpgrade(game, 'cb', t0 + HOUR_MS, 0)
+    expect(busy.ok).toBe(false)
+    expect(busy.error).toContain('施工队正在扩建')
+
+    // 未到期前不完工
+    expect(settlePositionComplex(game.economy, t0 + HOUR_MS).completed).toBe(false)
+    expect(positionWingLevel(game.economy.positionComplex, 'st')).toBe(0)
+
+    // 到期后自动完工并释放施工队
+    const done = settlePositionComplex(game.economy, t0 + 2 * HOUR_MS)
+    expect(done).toEqual({ completed: true, wing: 'st', level: 1 })
+    expect(positionWingLevel(game.economy.positionComplex, 'st')).toBe(1)
+    expect(game.economy.positionComplex?.activeJob).toBeUndefined()
+    expect(positionComplexSnapshot(game.economy, 6)).toEqual({ st: 1 })
+  })
+
+  it('所有 AI 俱乐部按单施工队、风格优先级与最多领先 5 级约束同步建设', () => {
+    const ai: AIClubState = {
+      economy: {
+        balance: 50_000_000,
+        fans: 40_000,
+        stadium: 20,
+        academy: 20,
+        medical: 20,
+        shop: 20,
+        sponsor: 20,
+        psychology: 20,
+        tactics: 20,
+        analytics: 20,
+        weather: 20,
+        lastIncomeRound: 1,
+      },
+      trainingCount: 0,
+      lastAdvanceRound: 1,
+    }
+    let clock = 1_700_000_000_000
+    // 铁桶防反 AI 优先建 cb 馆，连续推进 6 轮完成后，cb 升至 5 级时会转去补次优先的 gk 馆（不超过最低馆 +5 级）
+    for (let step = 0; step < 7; step++) {
+      advanceAiPositionComplex(ai, 6, clock, 3_000_000, 'catenaccio', '5-3-2')
+      clock += 24 * HOUR_MS
+    }
+    settlePositionComplex(ai.economy, clock)
+    expect(positionWingLevel(ai.economy.positionComplex, 'cb')).toBe(5)
+    expect(positionWingLevel(ai.economy.positionComplex, 'gk')).toBeGreaterThanOrEqual(1)
+    expect(positionComplexTotalLevel(ai.economy.positionComplex, 6)).toBeGreaterThanOrEqual(6)
+  })
+
+  it('比赛加成系数：LV0 严格中性，LV20 按实际位置生效且不改面板属性', () => {
+    const zero = positionComplexBonusFor(undefined, 'ST')
+    expect(zero.exec).toBe(0)
+    expect(zero.wStaminaScale).toBe(1)
+
+    const full = { st: 20, cb: 20, cm: 20, w: 20, gk: 20 }
+    expect(positionComplexBonusFor(full, 'ST').exec).toBeCloseTo(0.05, 5)
+    expect(positionComplexBonusFor(full, 'ST').stBoxOnTarget).toBeGreaterThan(0)
+    expect(positionComplexBonusFor(full, 'ST').cbBoxBlock).toBe(0)
+    expect(positionComplexBonusFor(full, 'W').wStaminaScale).toBe(0.93)
+    expect(positionComplexBonusFor({ w: 10 }, 'W').wStaminaScale).toBe(0.96)
+    expect(positionComplexBonusFor(full, 'GK').gkParryReduction).toBe(0.08)
+  })
+
+  it('俱乐部设施页 UI：S5 隐藏综合体，S6 展示全部 5 座专项馆与施工状态', () => {
+    const game = createInitialGame(902)
+    const prevTab = ui.clubTab
+    try {
+      ui.clubTab = 'facilities'
+      game.season.index = 5
+      setGame(game)
+      expect(renderClub()).not.toContain('绿茵专项训练综合体')
+
+      game.season.index = 6
+      game.economy.balance = 20_000_000
+      setGame(game)
+      const html = renderClub()
+      expect(html).toContain('绿茵专项训练综合体')
+      for (const id of POSITION_FACILITY_IDS) {
+        expect(html).toContain(POSITION_FACILITIES[id].name)
+      }
+      expect(html).not.toContain('定位球战术专精馆')
+      expect(html).not.toContain('体能与恢复科学馆')
+    } finally {
+      ui.clubTab = prevTab
+    }
+  })
+})

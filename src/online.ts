@@ -2591,6 +2591,10 @@ export async function upgradeFacilityOnline(facilityId: import('./game/types.ts'
   return protectedGameAction('/api/club/upgrade', () => ({ facilityId, baseRevision: onlineState.revision }))
 }
 
+export async function upgradePositionWingOnline(wing: import('./game/types.ts').PositionFacilityId): Promise<GameState> {
+  return protectedGameAction('/api/club/position-complex/upgrade', () => ({ wing, baseRevision: onlineState.revision }))
+}
+
 export async function nextWorldSeasonOnline(): Promise<GameState> {
   const next = await onlineGameAction('/api/world/next-season', {})
   if (publicWorld) void refreshPublicWorld()

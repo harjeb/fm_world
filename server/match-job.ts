@@ -48,6 +48,7 @@ export type LockedTeam = {
   tacticsStage?: number
   stadiumStage?: number
   weatherStage?: number
+  positionComplex?: Partial<Record<import('../src/game/types.ts').PositionFacilityId, number>>
   /** 锁定时的教练账号，用于避免中途接管重复获得历史战报/荣誉。 */
   coachId?: string
   /** 锁定时这支队能发挥几成（欠薪 0.5）；没有这一项按 1 算。 */
@@ -189,6 +190,10 @@ export function computeMatchJobWithTrace(
       home.weatherHomeAdvantage = true
     }
     if (typeof job.away.weatherStage === 'number' && job.away.weatherStage > 0) away.weatherStage = job.away.weatherStage
+  }
+  if (!job.classicFixtureId && job.season >= 6) {
+    if (job.home.positionComplex && Object.keys(job.home.positionComplex).length) home.positionComplex = { ...job.home.positionComplex }
+    if (job.away.positionComplex && Object.keys(job.away.positionComplex).length) away.positionComplex = { ...job.away.positionComplex }
   }
   const extraTimeVersion = knockout ? (job.classicFixtureId ? 1 : job.competition?.extraTimeVersion) : undefined
   const environment = job.environment ? { environment: structuredClone(job.environment) } : {}

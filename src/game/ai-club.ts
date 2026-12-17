@@ -2,6 +2,7 @@ import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { recordTransfer } from './transfer-news.ts'
 import { caCeilingOf, caOf } from './ca.ts'
 import { STAGES_PER_LEVEL, TIER_ROUND_INCOME, facilityLevel, facilityUpgradeCost, fanCapForSeason, isFacilityAvailable, payWageBill, projectedRoundIncome } from './economy.ts'
+import { advanceAiPositionComplex } from './position-complex.ts'
 import {
   AI_FFP_ZERO_PAYROLL_CA,
   FFP_CHAMPIONS_TIER2_MAX,
@@ -1590,6 +1591,14 @@ export function advanceAIClub(
     if (upgradeOneFacility(state, facilities, floor) === 0) break
     upgrades += 1
   }
+  // S6 绿茵专项训练综合体：所有 AI 俱乐部按单施工队与相同费用/工期同步建设（每推进 1 轮折算 4 小时施工进度）
+  const complexNow = Date.now()
+  if (state.economy.positionComplex?.activeJob && rounds > 0) {
+    const creditMs = rounds * 4 * 3_600_000
+    state.economy.positionComplex.activeJob.startedAt -= creditMs
+    state.economy.positionComplex.activeJob.finishAt -= creditMs
+  }
+  advanceAiPositionComplex(state, seasonIndex, complexNow, floor, team?.lineup.tacticalStyle, team?.lineup.formationId)
   return {
     trained,
     upgrades,

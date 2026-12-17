@@ -258,6 +258,7 @@ function pesTeam(input: MatchTeamInput, team: MatchTeamState, ratings: MotionRat
     ...(team.setPieceRoutines ? { setPieceRoutines: structuredClone(team.setPieceRoutines) } : {}),
     ...(typeof team.weatherStage === 'number' && team.weatherStage > 0 ? { weatherStage: team.weatherStage } : {}),
     ...(team.weatherHomeAdvantage ? { weatherHomeAdvantage: true } : {}),
+    ...(team.positionComplex && Object.keys(team.positionComplex).length ? { positionComplex: { ...team.positionComplex } } : {}),
     players: rows.map((row) => {
       const player = team.players.find((item) => item.slotId === row.slotId)
       if (!player) throw new Error(`阵容缺少位置 ${row.slotId}`)

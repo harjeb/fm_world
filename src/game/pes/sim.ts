@@ -195,6 +195,8 @@ export interface PesTeamInit {
   weatherStage?: number
   /** 联赛/杯赛主队标记，启用 LV4+ 主场专属环境适应加深。 */
   weatherHomeAdvantage?: boolean
+  /** S6 绿茵专项训练综合体各位置馆等级（0–20）。 */
+  positionComplex?: Partial<Record<import('../types.ts').PositionFacilityId, number>>
 }
 
 /** 随机数发生器：状态要能取出来写进存档。PCG32 满足它。 */
@@ -429,6 +431,7 @@ export class PesMatch {
       ...(init.setPieceRoutines ? { setPieceRoutines: structuredClone(init.setPieceRoutines) } : {}),
       ...(typeof init.weatherStage === 'number' && init.weatherStage > 0 ? { weatherStage: init.weatherStage } : {}),
       ...(side === 'home' && init.weatherHomeAdvantage ? { weatherHomeAdvantage: true } : {}),
+      ...(init.positionComplex && Object.keys(init.positionComplex).length ? { positionComplex: { ...init.positionComplex } } : {}),
     }
     init.players.forEach((row, slot) => {
       const hx = (row.nx - 0.5) * P.L * dir
@@ -4745,8 +4748,10 @@ export class PesMatch {
       const roleDrain = this.rules.rebalanceV2 && p.line >= 0.65 && this.ball.owner !== p.pid
         ? (spd < 6.0 ? 0.76 : 0.86)
         : 1
+      const wLv = p.role === 'W' ? (this.teams[p.ti].positionComplex?.w ?? 0) : 0
+      const complexStam = wLv >= 20 ? 0.93 : wLv >= 10 ? 0.96 : 1
       if (spd < 0.8) p.stamina = clamp01(p.stamina + 2e-4 * dt)
-      else p.stamina = clamp01(p.stamina - moved * this.rules.fatiguePerMeter * v2Scale * roleDrain * offBallEcon * skillDrain * stamMul * (900 / (P.HALF * 2)) * (0.6 + 0.4 * (spd / 5) ** 2) / ef)
+      else p.stamina = clamp01(p.stamina - moved * this.rules.fatiguePerMeter * v2Scale * roleDrain * complexStam * offBallEcon * skillDrain * stamMul * (900 / (P.HALF * 2)) * (0.6 + 0.4 * (spd / 5) ** 2) / ef)
     } else {
       const drain = 1.05e-4 * stamMul * (0.35 + (spd / 7.2) ** 3 * 1.5) * (1.35 - 0.5 * p.ab.stamina)
       p.stamina = clamp01(p.stamina + (spd > 3.0 ? -drain : 4.5e-5) * dt)

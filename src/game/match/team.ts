@@ -209,6 +209,7 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
     ...(side === 'home' && typeof input.stadiumStage === 'number' && input.stadiumStage > 0 ? { stadiumStage: input.stadiumStage } : {}),
     ...(typeof input.weatherStage === 'number' && input.weatherStage > 0 ? { weatherStage: input.weatherStage } : {}),
     ...(side === 'home' && input.weatherHomeAdvantage ? { weatherHomeAdvantage: true } : {}),
+    ...(input.positionComplex && Object.keys(input.positionComplex).length ? { positionComplex: { ...input.positionComplex } } : {}),
     ...(effectiveInstructions
       ? {
           ...(input.tacticalStyle ? { tacticalStyle: input.tacticalStyle } : {}),

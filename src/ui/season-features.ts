@@ -7,6 +7,7 @@ import type { Nominee, SeasonHonours } from '../game/season-honours.ts'
 import type { Fixture, GameState, Player } from '../game/types.ts'
 import { icon, isSuperAiClub, panel, superAiMark, tag } from './components.ts'
 import { superAiPersonality } from '../game/super-ai-personality.ts'
+import { positionComplexTotalLevel } from '../game/position-complex.ts'
 import { SUPER_AI_NAME } from '../game/super-ai.ts'
 import { MATCH_PLANS } from '../game/pes/match-plan.ts'
 import { STYLES_REV3 } from '../game/pes/tactics.ts'
@@ -38,6 +39,11 @@ export function scoutPreview(game: GameState, fixture: Pick<Fixture, 'homeId' | 
   const tacticNames = [report.formation, report.style].filter((v): v is string => !!v)
   const rich = (text: string) => fmRich(text, { people, tactics: tacticNames })
   const num = (value: number | string) => kw(String(value), 'num')
+  const ownComplexLv = positionComplexTotalLevel(game.economy?.positionComplex, game.season.index)
+  const oppComplexLv = positionComplexTotalLevel(game.aiClubs?.[id]?.economy?.positionComplex, game.season.index)
+  const complexLine = ownComplexLv > 0 || oppComplexLv > 0
+    ? `<p>专项训练综合体：我方 ${num(ownComplexLv)} 级 · 对手 ${num(oppComplexLv)} 级</p>`
+    : ''
   return `${farewell.length ? `<div class="s6-farewell"><b>主场告别日</b> · ${farewell.map(p => kw(p.name, 'person')).join('、')} 的最后一个联赛主场。安排出场，留下告别战记录。</div>` : ''}
     <details class="scout-dossier${manager ? ' is-super-ai' : ''}">
       <summary><b>${icon('search', 15)} 对手球探报告</b><span><strong class="scout-club">${esc(name)}</strong>${manager ? superAiMark('sm', id) : ''}${report.formation ? ` · ${kw(report.formation, 'tactic')}` : ''}${report.style ? ` · ${kw(report.style, 'tactic')}` : ''}</span></summary>
@@ -45,6 +51,7 @@ export function scoutPreview(game: GameState, fixture: Pick<Fixture, 'homeId' | 
         <section><h4 class="fm-h">联赛近况 · 最新在前</h4>${form ? `<div class="scout-form">${form}</div>
           <p>近 ${num(report.form.length)} 场进 ${num(report.gf)} 球，失 ${num(report.ga)} 球${report.headToHead ? ` · 上次交手我方 ${num(report.headToHead)}` : ''}</p>` : '<p>还没有已结束的联赛，暂按公开阵容研判。</p>'}
           <p>${report.count ? `常用阵型 ${kw(report.formation ?? '', 'tactic')}（${num(report.count)} 场）` : `公开阵型 ${report.formation ? kw(report.formation, 'tactic') : '暂无'}`} · ${report.style ? kw(report.style, 'tactic') : '战术待观察'}</p>
+          ${complexLine}
           <h4 class="fm-h">重点盯防</h4>${report.threats.map(p => `<div class="scout-threat">${kw(p.name, 'person')}<span>${num(p.goals)} 球 / ${num(p.assists)} 助攻</span></div>`).join('') || '<p>暂无近期进球或助攻记录。</p>'}
         </section>
         <section><h4 class="fm-h">赛前准备</h4>

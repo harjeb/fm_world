@@ -157,6 +157,8 @@ export type MatchTeamState = {
   weatherStage?: number
   /** 是否在己方正式赛主场作战（联赛/杯赛主队为 true），启用 LV4+ 主场专属环境适应加深。 */
   weatherHomeAdvantage?: boolean
+  /** S6 绿茵专项训练综合体各位置馆等级（0–20），仅影响比赛内核非属性微调。 */
+  positionComplex?: Partial<Record<import('../types.ts').PositionFacilityId, number>>
   players: MatchPlayerState[]
   bench: MatchPlayerState[]
   autoSubs?: AutoSubPlan
@@ -433,6 +435,8 @@ export type MatchTeamInput = {
   weatherStage?: number
   /** 是否在己方正式赛主场作战（联赛/杯赛主队为 true），启用 LV4+ 主场专属环境适应加深。 */
   weatherHomeAdvantage?: boolean
+  /** S6 绿茵专项训练综合体各位置馆等级（0–20）。 */
+  positionComplex?: Partial<Record<import('../types.ts').PositionFacilityId, number>>
   /** 是否启用 AI 主教练临场战术调度与智能换人。 */
   aiCoach?: boolean
   /** AI 本场追逐未解锁杯赛/成就上限的目标意图。 */

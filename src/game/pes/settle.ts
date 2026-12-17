@@ -190,6 +190,7 @@ export class PesSettlement implements ContactModel {
       get rebalanceV2() { return self.rebalanceV2 },
       get environment() { return self.game.environment },
       satisfactionVariance: (player, action) => satisfactionVariance(self.game.seed, player, action, self.game.step),
+      positionComplexOf: (side) => self.game.teams[side === 'home' ? 0 : 1].positionComplex,
     })
   }
 

@@ -1,0 +1,459 @@
+import { HOUR_MS } from './calendar.ts'
+import { economyOf } from './economy.ts'
+import type {
+  AIClubState,
+  EconomyState,
+  FormationId,
+  GameState,
+  Position,
+  PositionComplexState,
+  PositionFacilityId,
+  PositionFacilityUpgradeJob,
+} from './types.ts'
+import type { StyleId } from './pes/tactics.ts'
+
+export const POSITION_FACILITY_IDS: readonly PositionFacilityId[] = ['st', 'cb', 'cm', 'w', 'gk']
+export const POSITION_FACILITY_MAX_LEVEL = 20
+export const POSITION_COMPLEX_UNLOCK_SEASON = 6
+
+/** 单馆 LV1–LV20 逐级费用（金币）：单馆合计 1.00 亿，5 馆全满 5.00 亿。 */
+export const POSITION_WING_COSTS: readonly number[] = [
+  300_000, 500_000, 700_000, 1_000_000, 1_500_000, // LV1-5: 400 万
+  1_800_000, 2_200_000, 2_600_000, 3_200_000, 4_200_000, // LV6-10: 1,400 万
+  4_800_000, 5_400_000, 6_000_000, 6_800_000, 8_000_000, // LV11-15: 3,100 万
+  8_600_000, 9_400_000, 10_200_000, 11_000_000, 11_800_000, // LV16-20: 5,100 万
+]
+
+/** 单馆 LV1–LV20 逐级施工工期（小时）：单馆合计 200 小时，5 馆全满 1,000 小时（约 6 赛季）。 */
+export const POSITION_WING_HOURS: readonly number[] = [
+  2, 2, 3, 3, 4, // LV1-5: 14h
+  5, 6, 7, 8, 9, // LV6-10: 35h
+  10, 11, 12, 13, 15, // LV11-15: 61h
+  16, 17, 18, 19, 20, // LV16-20: 90h
+]
+
+export interface PositionMilestoneDef {
+  level: 5 | 10 | 15 | 20
+  title: string
+  desc: string
+}
+
+export interface PositionFacilityDef {
+  id: PositionFacilityId
+  name: string
+  shortName: string
+  position: Position
+  unlockSeason: number
+  shortDesc: string
+  mainEffectLabel: string
+  milestones: readonly PositionMilestoneDef[]
+}
+
+export const POSITION_FACILITIES: Readonly<Record<PositionFacilityId, PositionFacilityDef>> = {
+  st: {
+    id: 'st',
+    name: '锋线终结射击馆',
+    shortName: '锋线馆',
+    position: 'ST',
+    unlockSeason: 6,
+    shortDesc: '提升禁区射正转化、抗干扰终结与单刀第一脚处理',
+    mainEffectLabel: '射门与禁区终结执行',
+    milestones: [
+      { level: 5, title: '射正校准', desc: '禁区内射门射正率 +4%' },
+      { level: 10, title: '抗干扰终结', desc: '受贴身干扰起脚的终结衰减减免 +4%' },
+      { level: 15, title: '单刀第一脚', desc: '反越位/直塞单刀起脚稳定性提升（失误率 -5%）' },
+      { level: 20, title: '禁区大师', desc: '禁区内抢点头球与不停球攻门转化率额外 +3.5%' },
+    ],
+  },
+  cb: {
+    id: 'cb',
+    name: '防线协同训练馆',
+    shortName: '防线馆',
+    position: 'CB',
+    unlockSeason: 6,
+    shortDesc: '提升禁区封堵概率、干净抢断率与防空争顶胜率',
+    mainEffectLabel: '防线封堵与抢断执行',
+    milestones: [
+      { level: 5, title: '禁区封堵', desc: '本方禁区封堵对手射门的有效封堵率 +4%' },
+      { level: 10, title: '干净断球', desc: '对抗断球干净率 +3.5%，降低禁区前沿犯规风险' },
+      { level: 15, title: '禁区防空', desc: '本方禁区高空争顶胜率 +5%' },
+      { level: 20, title: '协同补位', desc: '拖后补位中卫的拦截与协防成功率额外 +4%' },
+    ],
+  },
+  cm: {
+    id: 'cm',
+    name: '中场节拍战术馆',
+    shortName: '中场馆',
+    position: 'CM',
+    unlockSeason: 6,
+    shortDesc: '提升受压出球、直塞转移穿透与二点球控制',
+    mainEffectLabel: '中场传控与拦截执行',
+    milestones: [
+      { level: 5, title: '受压出球', desc: '受压迫状态下的短传/出球成功率 +4%' },
+      { level: 10, title: '二点嗅觉', desc: '中场无球二点球与散球抢占权重 +5%' },
+      { level: 15, title: '纵深穿透', desc: '向前直塞与大范围转移穿透率 +4.5%' },
+      { level: 20, title: '攻防转换', desc: '由守转攻首脚推进传球稳定性提升（失误率 -6%）' },
+    ],
+  },
+  w: {
+    id: 'w',
+    name: '两翼走廊冲刺馆',
+    shortName: '两翼馆',
+    position: 'W',
+    unlockSeason: 6,
+    shortDesc: '提升边路传中到位、1v1 摆脱与往返跑动体能经济性',
+    mainEffectLabel: '边路传中与突破执行',
+    milestones: [
+      { level: 5, title: '精准传中', desc: '进攻三区边路传中到位率 +4%' },
+      { level: 10, title: '走廊续航', desc: '边路球员比赛往返跑动体力消耗 -4%' },
+      { level: 15, title: '边路摆脱', desc: '边路 1v1 盘带摆脱与内切抗干扰率 +4%' },
+      { level: 20, title: '两翼大师', desc: '边路传中/倒三角衔接攻门稳定性 +4%，耗体总减免 -7%' },
+    ],
+  },
+  gk: {
+    id: 'gk',
+    name: '门将反应实验室',
+    shortName: '门将馆',
+    position: 'GK',
+    unlockSeason: 6,
+    shortDesc: '降低扑救脱手风险，提升远射/单刀扑救与高球摘球稳健度',
+    mainEffectLabel: '门将扑救综合执行',
+    milestones: [
+      { level: 5, title: '稳健没收', desc: '扑救后脱手/二次补射风险 -4%' },
+      { level: 10, title: '远射预判', desc: '面对禁区外远射的扑救稳定性额外 +3%' },
+      { level: 15, title: '制空出击', desc: '高空传中入小禁区时的出击摘球成功率 +5%' },
+      { level: 20, title: '单刀门神', desc: '面对干净单刀极限扑救概率额外 +3.5%，脱手风险总计 -8%' },
+    ],
+  },
+}
+
+const POSITION_TO_WING: Readonly<Record<Position, PositionFacilityId>> = {
+  ST: 'st',
+  CB: 'cb',
+  CM: 'cm',
+  W: 'w',
+  GK: 'gk',
+}
+
+export function wingForPosition(pos: Position): PositionFacilityId {
+  return POSITION_TO_WING[pos]
+}
+
+export function isPositionFacilityId(value: string): value is PositionFacilityId {
+  return Object.hasOwn(POSITION_FACILITIES, value)
+}
+
+export function isPositionComplexUnlocked(seasonIndex = 1): boolean {
+  return seasonIndex >= POSITION_COMPLEX_UNLOCK_SEASON
+}
+
+export function availablePositionWings(seasonIndex = 1): PositionFacilityId[] {
+  return POSITION_FACILITY_IDS.filter((id) => seasonIndex >= POSITION_FACILITIES[id].unlockSeason)
+}
+
+function clampWingLevel(level: unknown): number {
+  if (typeof level !== 'number' || !Number.isFinite(level)) return 0
+  return Math.max(0, Math.min(POSITION_FACILITY_MAX_LEVEL, Math.floor(level)))
+}
+
+export function positionComplexOf(economy?: EconomyState | null): PositionComplexState {
+  const raw = economy?.positionComplex
+  const levels: Partial<Record<PositionFacilityId, number>> = {}
+  if (raw?.levels) {
+    for (const id of POSITION_FACILITY_IDS) {
+      const lv = clampWingLevel(raw.levels[id])
+      if (lv > 0) levels[id] = lv
+    }
+  }
+  const job = raw?.activeJob
+  const validJob: PositionFacilityUpgradeJob | undefined =
+    job && isPositionFacilityId(job.wing) && Number.isFinite(job.finishAt) && Number.isFinite(job.targetLevel)
+      ? {
+          wing: job.wing,
+          targetLevel: clampWingLevel(job.targetLevel),
+          startedAt: Number.isFinite(job.startedAt) ? job.startedAt : job.finishAt,
+          finishAt: job.finishAt,
+        }
+      : undefined
+  return validJob ? { levels, activeJob: validJob } : { levels }
+}
+
+export function positionWingLevel(
+  complexOrLevels: PositionComplexState | Partial<Record<PositionFacilityId, number>> | undefined | null,
+  wing: PositionFacilityId,
+): number {
+  if (!complexOrLevels) return 0
+  const map = 'levels' in complexOrLevels
+    ? (complexOrLevels as PositionComplexState).levels
+    : (complexOrLevels as Partial<Record<PositionFacilityId, number>>)
+  return clampWingLevel(map?.[wing])
+}
+
+export function positionComplexTotalLevel(
+  complexOrLevels: PositionComplexState | Partial<Record<PositionFacilityId, number>> | undefined | null,
+  seasonIndex = 6,
+): number {
+  let sum = 0
+  for (const id of availablePositionWings(seasonIndex)) {
+    sum += positionWingLevel(complexOrLevels, id)
+  }
+  return sum
+}
+
+export function positionComplexMaxTotalLevel(seasonIndex = 6): number {
+  return availablePositionWings(seasonIndex).length * POSITION_FACILITY_MAX_LEVEL
+}
+
+export function positionWingUpgradeCost(nextLevel: number): number {
+  if (nextLevel < 1 || nextLevel > POSITION_FACILITY_MAX_LEVEL) return 0
+  return POSITION_WING_COSTS[nextLevel - 1]!
+}
+
+export function positionWingUpgradeHours(nextLevel: number): number {
+  if (nextLevel < 1 || nextLevel > POSITION_FACILITY_MAX_LEVEL) return 0
+  return POSITION_WING_HOURS[nextLevel - 1]!
+}
+
+/** 供比赛引擎使用的位置综合体快照（仅当已解锁且至少有 1 级时返回）。 */
+export function positionComplexSnapshot(
+  economy: EconomyState | undefined | null,
+  seasonIndex: number,
+): Partial<Record<PositionFacilityId, number>> | undefined {
+  if (!isPositionComplexUnlocked(seasonIndex) || !economy?.positionComplex) return undefined
+  const out: Partial<Record<PositionFacilityId, number>> = {}
+  let any = false
+  for (const id of availablePositionWings(seasonIndex)) {
+    const lv = positionWingLevel(economy.positionComplex, id)
+    if (lv > 0) {
+      out[id] = lv
+      any = true
+    }
+  }
+  return any ? out : undefined
+}
+
+export type PositionComplexSettlement = {
+  completed: boolean
+  wing?: PositionFacilityId
+  level?: number
+}
+
+/** 检查并结算已完工的专项场馆施工任务（单机按存档时间、联机按服务器时间）。 */
+export function settlePositionComplex(economy: EconomyState | undefined | null, now = Date.now()): PositionComplexSettlement {
+  if (!economy?.positionComplex?.activeJob) return { completed: false }
+  const job = economy.positionComplex.activeJob
+  if (!isPositionFacilityId(job.wing)) {
+    delete economy.positionComplex.activeJob
+    return { completed: false }
+  }
+  if (now < job.finishAt) return { completed: false }
+  const nextLv = clampWingLevel(Math.max(positionWingLevel(economy.positionComplex, job.wing) + 1, job.targetLevel))
+  economy.positionComplex.levels = { ...economy.positionComplex.levels, [job.wing]: nextLv }
+  delete economy.positionComplex.activeJob
+  return { completed: true, wing: job.wing, level: nextLv }
+}
+
+/**
+ * 玩家发起专项位置馆升级（全局固定单施工队，消耗俱乐部现金，不占 FFP 工资帽与原有 facilityBudget）。
+ * @param minCashReserve 欠薪防线：升级后至少保留的现金（如 1 轮工资）。
+ */
+export function startPositionWingUpgrade(
+  game: GameState,
+  wing: PositionFacilityId,
+  now = Date.now(),
+  minCashReserve = 0,
+): { ok: boolean; error?: string; wing?: PositionFacilityId; targetLevel?: number; cost?: number; finishAt?: number } {
+  const seasonIndex = game.season?.index ?? 1
+  if (!isPositionComplexUnlocked(seasonIndex) || seasonIndex < POSITION_FACILITIES[wing].unlockSeason) {
+    return { ok: false, error: '该专项训练场馆暂未开放' }
+  }
+  const eco = economyOf(game)
+  settlePositionComplex(eco, now)
+  const complex = positionComplexOf(eco)
+  if (complex.activeJob) {
+    const busyDef = POSITION_FACILITIES[complex.activeJob.wing]
+    return { ok: false, error: `施工队正在扩建${busyDef.name}（LV${complex.activeJob.targetLevel}），完工后方可开启下一项施工` }
+  }
+  const current = positionWingLevel(complex, wing)
+  if (current >= POSITION_FACILITY_MAX_LEVEL) {
+    return { ok: false, error: `${POSITION_FACILITIES[wing].name}已升至满级` }
+  }
+  const targetLevel = current + 1
+  const cost = positionWingUpgradeCost(targetLevel)
+  const reserve = Math.max(0, minCashReserve)
+  if (eco.balance < cost) {
+    return { ok: false, error: `俱乐部现金不足（需要 ${cost.toLocaleString()}，当前余额 ${Math.floor(eco.balance).toLocaleString()}）` }
+  }
+  if (reserve > 0 && eco.balance - cost < reserve) {
+    return { ok: false, error: `升级后余额将低于工资安全线（至少需预留 ${Math.ceil(reserve).toLocaleString()} 支付下轮工资）` }
+  }
+  const hours = positionWingUpgradeHours(targetLevel)
+  const finishAt = now + hours * HOUR_MS
+  eco.balance -= cost
+  eco.positionComplex = {
+    levels: { ...complex.levels },
+    activeJob: { wing, targetLevel, startedAt: now, finishAt },
+  }
+  return { ok: true, wing, targetLevel, cost, finishAt }
+}
+
+/** 按 AI 战术风格与阵型确定子馆优先级顺序。 */
+function aiWingPriority(style?: StyleId, formationId?: FormationId): PositionFacilityId[] {
+  if (style === 'wingPlay' || style === 'fluidCounter') return ['w', 'st', 'cm', 'cb', 'gk']
+  if (style === 'highPress' || style === 'directCounter' || style === 'longBall') return ['st', 'cb', 'w', 'cm', 'gk']
+  if (style === 'catenaccio' || style === 'parkBus') return ['cb', 'gk', 'cm', 'st', 'w']
+  if (style === 'tikiTaka' || style === 'control' || style === 'verticalTiki') return ['cm', 'st', 'w', 'cb', 'gk']
+  if (formationId === '5-3-2' || formationId === '4-1-4-1') return ['cb', 'gk', 'w', 'cm', 'st']
+  return ['st', 'cm', 'cb', 'w', 'gk']
+}
+
+/**
+ * 所有 AI 俱乐部同步推进专项训练综合体（与玩家同套单施工队、真实工期与费用规则）。
+ * 限制单馆领先其他已解锁馆不超过 5 级，避免偏科。
+ */
+export function advanceAiPositionComplex(
+  ai: AIClubState,
+  seasonIndex: number,
+  now: number,
+  cashReserve: number,
+  style?: StyleId,
+  formationId?: FormationId,
+): { completed: boolean; started?: PositionFacilityId } {
+  if (!isPositionComplexUnlocked(seasonIndex)) return { completed: false }
+  const eco = ai.economy
+  const settled = settlePositionComplex(eco, now)
+  const complex = positionComplexOf(eco)
+  if (complex.activeJob) return { completed: settled.completed }
+  const wings = availablePositionWings(seasonIndex)
+  if (wings.length === 0) return { completed: settled.completed }
+
+  const levels = wings.map((w) => positionWingLevel(complex, w))
+  const minLv = Math.min(...levels)
+  const order = aiWingPriority(style, formationId).filter((w) => wings.includes(w))
+  // 优先选未满级、且不领先最低馆超过 5 级的场馆
+  const candidate = order.find((w) => {
+    const lv = positionWingLevel(complex, w)
+    return lv < POSITION_FACILITY_MAX_LEVEL && lv - minLv < 5
+  })
+  if (!candidate) return { completed: settled.completed }
+
+  const targetLevel = positionWingLevel(complex, candidate) + 1
+  const cost = positionWingUpgradeCost(targetLevel)
+  if (eco.balance - cost < Math.max(0, cashReserve)) return { completed: settled.completed }
+
+  const hours = positionWingUpgradeHours(targetLevel)
+  eco.balance -= cost
+  eco.positionComplex = {
+    levels: { ...complex.levels },
+    activeJob: { wing: candidate, targetLevel, startedAt: now, finishAt: now + hours * HOUR_MS },
+  }
+  return { completed: settled.completed, started: candidate }
+}
+
+/**
+ * 比赛内核非属性微调系数（按球员场上实际大位置计算，严格控制在 5 馆全满 ≈ +10% 综合强度）。
+ * 所有返回值均在 LV0 时退化为 0（或乘法系数 1），绝不改变面板属性、CA 与 FFP。
+ */
+export interface PositionComplexMatchBonus {
+  level: number
+  /** 主线性执行增量（0..0.05，对应 +0.25%/级，满级 +5.0%）。 */
+  exec: number
+  // ST
+  stBoxOnTarget: number
+  stPressRelief: number
+  stOneVOneBoost: number
+  stBoxVolleyGoal: number
+  // CB
+  cbBoxBlock: number
+  cbCleanTackle: number
+  cbAerialDef: number
+  cbCoverIntercept: number
+  // CM
+  cmPressPass: number
+  cmSecondBall: number
+  cmThroughLong: number
+  cmTransitionPass: number
+  // W
+  wCrossAcc: number
+  wStaminaScale: number
+  wWideDribble: number
+  wCrossAssist: number
+  // GK
+  gkParryReduction: number
+  gkLongShotSave: number
+  gkCrossClaim: number
+  gkOneVOneSave: number
+}
+
+const ZERO_BONUS: PositionComplexMatchBonus = {
+  level: 0,
+  exec: 0,
+  stBoxOnTarget: 0,
+  stPressRelief: 0,
+  stOneVOneBoost: 0,
+  stBoxVolleyGoal: 0,
+  cbBoxBlock: 0,
+  cbCleanTackle: 0,
+  cbAerialDef: 0,
+  cbCoverIntercept: 0,
+  cmPressPass: 0,
+  cmSecondBall: 0,
+  cmThroughLong: 0,
+  cmTransitionPass: 0,
+  wCrossAcc: 0,
+  wStaminaScale: 1,
+  wWideDribble: 0,
+  wCrossAssist: 0,
+  gkParryReduction: 0,
+  gkLongShotSave: 0,
+  gkCrossClaim: 0,
+  gkOneVOneSave: 0,
+}
+
+export function positionComplexBonusFor(
+  levels: Partial<Record<PositionFacilityId, number>> | undefined | null,
+  position: Position,
+): PositionComplexMatchBonus {
+  if (!levels) return ZERO_BONUS
+  const wing = wingForPosition(position)
+  const lv = clampWingLevel(levels[wing])
+  if (lv <= 0) return ZERO_BONUS
+  const exec = lv * 0.0025 // 满级 +5.0%
+  const m5 = lv >= 5
+  const m10 = lv >= 10
+  const m15 = lv >= 15
+  const m20 = lv >= 20
+  return {
+    level: lv,
+    exec,
+    stBoxOnTarget: wing === 'st' && m5 ? 0.020 : 0,
+    stPressRelief: wing === 'st' && m10 ? 0.04 : 0,
+    stOneVOneBoost: wing === 'st' && m15 ? 0.022 : 0,
+    stBoxVolleyGoal: wing === 'st' && m20 ? 0.020 : 0,
+    cbBoxBlock: wing === 'cb' && m5 ? 0.022 : 0,
+    cbCleanTackle: wing === 'cb' && m10 ? 0.020 : 0,
+    cbAerialDef: wing === 'cb' && m15 ? 0.028 : 0,
+    cbCoverIntercept: wing === 'cb' && m20 ? 0.022 : 0,
+    cmPressPass: wing === 'cm' && m5 ? 0.022 : 0,
+    cmSecondBall: wing === 'cm' && m10 ? 0.05 : 0,
+    cmThroughLong: wing === 'cm' && m15 ? 0.024 : 0,
+    cmTransitionPass: wing === 'cm' && m20 ? 0.024 : 0,
+    wCrossAcc: wing === 'w' && m5 ? 0.024 : 0,
+    wStaminaScale: wing === 'w' ? (m20 ? 0.93 : m10 ? 0.96 : 1) : 1,
+    wWideDribble: wing === 'w' && m15 ? 0.022 : 0,
+    wCrossAssist: wing === 'w' && m20 ? 0.020 : 0,
+    gkParryReduction: wing === 'gk' ? (m20 ? 0.08 : m5 ? 0.04 : 0) : 0,
+    gkLongShotSave: wing === 'gk' && m10 ? 0.018 : 0,
+    gkCrossClaim: wing === 'gk' && m15 ? 0.030 : 0,
+    gkOneVOneSave: wing === 'gk' && m20 ? 0.022 : 0,
+  }
+}
+
+/** 格式化剩余施工时间（例如 "14 小时 30 分" 或 "45 分钟"）。 */
+export function formatConstructionRemaining(ms: number): string {
+  const clamped = Math.max(0, Math.ceil(ms / 60_000))
+  const hours = Math.floor(clamped / 60)
+  const mins = clamped % 60
+  if (hours <= 0) return `${Math.max(1, mins)} 分钟`
+  return mins > 0 ? `${hours} 小时 ${mins} 分` : `${hours} 小时`
+}

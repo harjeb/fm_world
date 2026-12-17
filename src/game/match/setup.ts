@@ -1,5 +1,6 @@
 import type { Chemistry, GameState, Lineup, MatchContext, MatchRecord, MatchTeamStats, Player, RoleId } from '../types.ts'
 import { chemistryBondSnapshot, chemistrySnapshot, inferPlayerPrimaryRole, sanitizeChemistryLocks } from '../chemistry.ts'
+import { isPositionComplexUnlocked, positionComplexSnapshot, settlePositionComplex } from '../position-complex.ts'
 import { GAME_DAY_MS } from '../calendar.ts'
 import type { AITeam } from '../types.ts'
 import type { MatchTeamInput } from './types.ts'
@@ -531,6 +532,18 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
       if (typeof aiWeather === 'number' && aiWeather > 0) aiInput.weatherStage = aiWeather
       if (context.homeAway === 'home') playerInput.weatherHomeAdvantage = true
       else aiInput.weatherHomeAdvantage = true
+    }
+  }
+  // S6 绿茵专项训练综合体：联赛、杯赛、友谊赛、传奇挑战与巅峰之路生效；经典杯等独立公平模式不经过此入口。
+  if (isPositionComplexUnlocked(seasonIndex)) {
+    settlePositionComplex(game.economy, now)
+    const playerComplex = positionComplexSnapshot(game.economy, seasonIndex)
+    if (playerComplex) playerInput.positionComplex = playerComplex
+    const aiEco = game.aiClubs?.[ai.id]?.economy
+    if (aiEco) {
+      settlePositionComplex(aiEco, now)
+      const aiComplex = positionComplexSnapshot(aiEco, seasonIndex)
+      if (aiComplex) aiInput.positionComplex = aiComplex
     }
   }
   if (rulesVersion === undefined) {

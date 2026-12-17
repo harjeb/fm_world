@@ -11,6 +11,7 @@ import { GOAL_WIDTH, GOAL_Y, PITCH_LENGTH, PITCH_WIDTH, skillTierMultiplier } fr
 import { legendMultiplier } from '../legend-bonus.ts'
 import { ageProfileOf, lowStaminaStabilityDelta } from '../age-profile.ts'
 import { CHEMISTRY_PASS_CROSS_FACTOR, CHEMISTRY_PASS_LONG_FACTOR, CHEMISTRY_PASS_MAX_BONUS } from '../chemistry.ts'
+import { positionComplexBonusFor } from '../position-complex.ts'
 import { clamp, dirOf, distance, distanceToSegment, goalXOf, inBox, logit, ownGoalXOf, progressOf, sigmoid, weakFoot, wideZone } from './pitch.ts'
 import {
   reserveAerialBonus,
@@ -143,6 +144,8 @@ export interface KernelHooks {
   readonly environment?: import('./environment.ts').MatchEnvironment | null
   /** D5 满意度随机浮动：返回 [-1,1] 的独立派生随机数；缺省/关闭时不消耗任何 RNG。 */
   satisfactionVariance?(player: MatchPlayerState, action: 'pass' | 'shot' | 'dribble'): number | undefined
+  /** S6 绿茵专项训练综合体：按球队返回各位置馆等级（0–20），缺省为中性。 */
+  positionComplexOf?(side: MatchSide): Partial<Record<import('../types.ts').PositionFacilityId, number>> | undefined
 }
 
 export class SettlementKernel {
@@ -303,6 +306,38 @@ export class SettlementKernel {
           defBondPct += this.ratings.chemistryBondBonusPct(main, ['counter_press'], (mate) => distance(main, mate) <= 18)
         }
         if (defBondPct > 0) d *= 1 + Math.min(20, defBondPct) / 100
+      }
+    }
+    // S6 绿茵专项训练综合体（中场节拍馆 / 两翼走廊馆 / 防线协同馆）：非属性传控与拦截执行微调
+    if (!this.hooks.legacyRules && this.hooks.positionComplexOf) {
+      const atkComplex = this.hooks.positionComplexOf(carrier.side)
+      if (atkComplex) {
+        const b = positionComplexBonusFor(atkComplex, carrier.position)
+        if (b.level > 0) {
+          let mul = 1
+          if (carrier.position === 'CM') {
+            mul += b.exec * 0.30
+            if (pressure >= 0.8 && type !== 'long' && type !== 'cross') mul += b.cmPressPass * 0.65
+            if (type === 'through' || type === 'long') mul += b.cmThroughLong * 0.65
+            if (progressOf(carrier.side, from.x) < 0.65 && progressOf(carrier.side, to.x) > progressOf(carrier.side, from.x) + 0.05) {
+              mul += b.cmTransitionPass * 0.35
+            }
+          } else if (carrier.position === 'W') {
+            mul += b.exec * 0.28
+            if (type === 'cross' && carrierFinalThird) mul += b.wCrossAcc * 0.65
+          }
+          if (mul > 1) a *= mul
+        }
+      }
+      if (main) {
+        const defComplex = this.hooks.positionComplexOf(main.side)
+        if (defComplex) {
+          const b = positionComplexBonusFor(defComplex, main.position)
+          if (b.level > 0) {
+            if (main.position === 'CB') d *= 1 + b.exec * 0.25 + b.cbCoverIntercept * 0.65
+            else if (main.position === 'CM') d *= 1 + b.exec * 0.22 + b.cmSecondBall * 0.32
+          }
+        }
       }
     }
     const nearestToReceiver = this.nearestOpponent(opp, receiver)
@@ -673,6 +708,19 @@ export class SettlementKernel {
         if (defProg >= 0.4) defBondPct += this.ratings.chemistryBondBonusPct(defender, ['counter_press'], (mate) => distance(defender, mate) <= 18)
         if (defProg < 0.28) defBondPct += this.ratings.chemistryBondBonusPct(defender, ['box_block'])
         if (defBondPct > 0) d *= 1 + Math.min(20, defBondPct) / 100
+      }
+      // S6 绿茵专项训练综合体（两翼走廊馆 1v1 摆脱 / 防线协同馆干净断球）
+      if (this.hooks.positionComplexOf) {
+        const atkComplex = this.hooks.positionComplexOf(carrier.side)
+        if (atkComplex && carrier.position === 'W') {
+          const b = positionComplexBonusFor(atkComplex, 'W')
+          if (b.level > 0) a *= 1 + b.exec * 0.28 + (wing ? b.wWideDribble * 0.65 : 0)
+        }
+        const defComplex = this.hooks.positionComplexOf(defender.side)
+        if (defComplex && defender.position === 'CB') {
+          const b = positionComplexBonusFor(defComplex, 'CB')
+          if (b.level > 0) d *= 1 + b.exec * 0.30 + b.cbCleanTackle * 0.65
+        }
       }
     }
     if (debuffContact) {
@@ -1317,6 +1365,38 @@ export class SettlementKernel {
     // 失位的门将不能隔空扑救，特性也一样；空门本来就没有扑救。
     const keeper = gk ? starTraitOf(gk.traitId) : undefined
     if (gk && keeperInPosition && chance.type !== 'open_goal' && keeper?.kind === 'save' && this.shotScopeMatches(keeper.scope, chance, inBoxShot, opts) && this.ratings.traitConditionMet(gk, keeper.when)) goalGiven -= keeper.goal / 100
+    // S6 绿茵专项训练综合体（锋线终结馆 / 防线协同馆 / 门将反应实验室）：非属性射门与扑救微调（全满严格控制在 ~10% 强度上限）
+    if (!this.hooks.legacyRules && !opts.penalty) {
+      const atkComplex = team.positionComplex ?? this.hooks.positionComplexOf?.(team.side)
+      if (atkComplex && shooter.position === 'ST') {
+        const b = positionComplexBonusFor(atkComplex, 'ST')
+        if (b.level > 0) {
+          onTarget += b.exec * 0.11 + (inBoxShot ? b.stBoxOnTarget * 0.42 : 0)
+          goalGiven += b.exec * 0.12 + (chance.type === 'clear_chance' ? b.stOneVOneBoost * 0.42 : 0) + (inBoxShot && opts.header ? b.stBoxVolleyGoal * 0.42 : 0)
+          if (b.stPressRelief > 0 && chance.pressure > 0.2) {
+            goalGiven += b.stPressRelief * 0.14 * chance.pressure
+          }
+        }
+      }
+      const defComplex = opp.positionComplex ?? this.hooks.positionComplexOf?.(opp.side)
+      if (defComplex) {
+        if (gk && keeperInPosition && chance.type !== 'open_goal') {
+          const gkb = positionComplexBonusFor(defComplex, 'GK')
+          if (gkb.level > 0) {
+            goalGiven -= gkb.exec * 0.13
+            if (!inBoxShot) goalGiven -= gkb.gkLongShotSave * 0.42
+            if (chance.type === 'clear_chance') goalGiven -= gkb.gkOneVOneSave * 0.42
+            if (inBoxShot && opts.header) goalGiven -= gkb.gkCrossClaim * 0.28
+          }
+        }
+        if (inBoxShot) {
+          const cbb = positionComplexBonusFor(defComplex, 'CB')
+          if (cbb.level > 0) {
+            onTarget -= cbb.exec * 0.07 + cbb.cbBoxBlock * 0.18 + (opts.header ? cbb.cbAerialDef * 0.20 : 0)
+          }
+        }
+      }
+    }
     if (simV2) {
       const clutch = opts.penalty || chance.type === 'clear_chance' || (this.ratings.matchProgress?.() ?? 0) >= 75 / 90
       if (shooter.age !== undefined) {

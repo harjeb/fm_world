@@ -1444,6 +1444,7 @@ export class MatchEngine {
           return self.state.environment
         },
         satisfactionVariance: (player, action) => satisfactionVariance(self.state.seed, player, action, self.state.step),
+        positionComplexOf: (side) => self.getTeam(side).positionComplex,
       })
     }
     return this.kernelCache

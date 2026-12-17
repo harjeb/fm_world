@@ -262,6 +262,8 @@ export interface PesTeam {
   weatherStage?: number
   /** 联赛/杯赛主队标记，启用 LV4+ 主场专属环境适应加深。 */
   weatherHomeAdvantage?: boolean
+  /** S6 绿茵专项训练综合体各位置馆等级（用于边路体力经济性等物理层微调）。 */
+  positionComplex?: Partial<Record<import('../types.ts').PositionFacilityId, number>>
 }
 
 export type BallMetaType = 'pass' | 'cross' | 'shot' | 'blocked' | 'clear' | 'loose' | 'save'
