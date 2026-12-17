@@ -248,7 +248,7 @@ export const ROLES: Record<RoleId, RoleDef> = {
     position: 'ST',
     label: '跑位前锋',
     desc: '冲击身后、拉开防线、接直塞',
-    weights: { acceleration: 0.25, speed: 0.2, offBall: 0.25, shooting: 0.2, composure: 0.1, dribbling: 0.1 },
+    weights: { acceleration: 0.25, speed: 0.2, offBall: 0.25, shooting: 0.2, composure: 0.05, dribbling: 0.05 },
     holdBack: false,
     forwardRun: 1,
     pressBias: 0.45,

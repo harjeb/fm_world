@@ -29,7 +29,7 @@ import { evaluateShoutReactions, isShoutKind, normalizeScheduledShouts, pickAuto
 import { MATCH_TACTICS, MATCH_MENTALITY_LABELS, executeTeamAutoSubs, validateLiveAutoSubPlan } from './management.ts'
 import { evaluateAICoachTactics, executeAICoachSubs } from '../ai-tactics.ts'
 import { FORMATIONS } from '../data/formations.ts'
-import { preferenceValue } from '../action-preferences.ts'
+import { effectiveSlotPreferences, preferenceValue } from '../action-preferences.ts'
 import { MAX_SUBS } from '../squad.ts'
 import { ROLES, ROLES_BY_POSITION } from '../data/roles.ts'
 import { SKILLS, TRAITS } from '../data/skills.ts'
@@ -123,6 +123,11 @@ type DecisionResult = {
 
 /** 0.1 秒基础步的量化：避免 0.30000000000000004 这类时钟误差累积。 */
 const toTick = (value: number): number => Math.round(value * 10) / 10
+
+const smoothstep = (value: number): number => {
+  const t = clamp(value, 0, 1)
+  return t * t * (3 - 2 * t)
+}
 
 function rngState(rng: PCG32): RngState {
   return rng.toJSON()
@@ -1541,11 +1546,28 @@ export class MatchEngine {
     let missed = 0
     let recognized = 0
     const dir = dirOf(carrier.side)
-    const prefs = team.aiCoach ? carrier.actionPreferences : undefined
+    const prefs = this.rolePreferences(carrier)
     const carrierGoalDistance = distance(carrier, { x: goalXOf(carrier.side), y: GOAL_Y })
     const nearestOpp = this.nearestOpponent(opp, carrier)
     const pressure = nearestOpp ? Math.max(0, 9 - distance(nearestOpp, carrier)) / 9 : 0
     const teammates = team.players.filter((player) => player.onPitch && player.id !== carrier.id)
+    // W/CM/CB/FB 的职责专属偏好：无槽位覆盖时由 ROLE_PREFERENCE_BASELINE 提供默认档位，
+    // 显式覆盖仍按 effectiveSlotPreferences 裁剪后生效。
+    const prefLongSwitch = preferenceValue(prefs, 'longSwitch')
+    const prefTempoSwitch = preferenceValue(prefs, 'tempoSwitch')
+    const prefKillerPass = preferenceValue(prefs, 'killerPass')
+    const prefHalfSpace = preferenceValue(prefs, 'halfSpace')
+    const prefByline = preferenceValue(prefs, 'byline')
+    const prefEarlyCross = preferenceValue(prefs, 'earlyCross')
+    const prefHighOverlap = preferenceValue(prefs, 'highOverlap')
+    const prefOverlap = preferenceValue(prefs, 'overlap')
+    const prefHugLine = preferenceValue(prefs, 'hugLine')
+    const prefCutInside = preferenceValue(prefs, 'cutInside')
+    const prefCurlShot = preferenceValue(prefs, 'curlShot')
+    const prefLongShot = preferenceValue(prefs, 'longShot')
+    const prefLateRun = preferenceValue(prefs, 'lateRun')
+    const prefTuckIn = preferenceValue(prefs, 'tuckIn')
+    const carrierDepth = progressOf(carrier.side, carrier.x)
 
     const passChoices: ActionChoice[] = []
     for (const receiver of teammates) {
@@ -1576,10 +1598,74 @@ export class MatchEngine {
       if (team.tactics.tempo === 'fast' && (type === 'through' || forward > 8)) tactical += 0.008
       if (carrier.role === 'cm_organizer' && type !== 'cross') tactical += 0.008
       if (carrier.role === 'st_target' && receiverInBox) tactical += 0.012
-      if (receiver.role === 'st_runner' && type === 'through') tactical += 0.018
+      if (carrier.role === 'st_target' && pressure > 0.15 && (type === 'short' || forward <= 2)) tactical += 0.014
+      if (carrier.role === 'st_target' && type === 'short') tactical += 0.008
+      if (carrier.role === 'ss_shadow' && (type === 'short' || type === 'through')) tactical += 0.009
+      if (carrier.role === 'st_pressing' && type === 'short') tactical += 0.012
+      // 接球目标：支点回撤背身要球最优先；影锋在空当接应次之；直塞优先找跑位前锋；禁区里找终结前锋。
+      if (receiver.role === 'st_target' && receiverDist <= 28 && (type === 'short' || forward <= 4)) tactical += 0.042
+      else if (receiver.role === 'st_target' && type === 'long' && receiverDist <= 45) tactical += 0.016
+      if (receiver.role === 'ss_shadow' && type === 'short' && receiverDist <= 22) tactical += 0.006
+      if (receiver.role === 'st_runner' && type === 'through') tactical += 0.042
+      if (receiver.role === 'st_finisher' && (receiverInBox || forward > 5)) tactical += 0.012
+      else if (receiver.role === 'st_finisher' && type === 'long' && forward > 10) tactical += 0.015
       if (type === 'through' || forward > 8) tactical += preferenceValue(prefs, 'passRisk') * 0.014
       if (type === 'cross') tactical += preferenceValue(prefs, 'cross') * 0.016
       if (carrier.position === 'GK') tactical += preferenceValue(prefs, 'gkDistribution') * (type === 'short' ? -0.012 : 0.012)
+      // W/CM/CB/FB 的职责习惯：出球中卫/节拍器长传转移、组织中场致命直塞、
+      // 边锋/翼卫下底传中、边路接应 45° 早传、肋部前腰半空间接应。
+      if (prefLongSwitch > 0) {
+        if (type === 'long') {
+          const switchSide = receiver.y < 22 || receiver.y > 46
+          tactical += prefLongSwitch * (switchSide ? 0.060 : 0.034)
+        } else if (type !== 'cross' && (forward > 8 || receiverInBox)) {
+          tactical += prefLongSwitch * 0.012
+        }
+      }
+      if (type === 'long' && prefTempoSwitch > 0) tactical += prefTempoSwitch * 0.060
+      if (type === 'through' && prefKillerPass > 0) tactical += prefKillerPass * 0.004
+      if (prefHalfSpace > 0) {
+        const destWidth = Math.abs(intended.y - GOAL_Y)
+        if (destWidth >= 10 && destWidth < 20) tactical += prefHalfSpace * 0.026
+        if (type === 'through' || (forward > 6 && carrierDepth > 0.4)) tactical += prefHalfSpace * 0.008
+      }
+      if (type === 'cross' && wideZone(carrier)) {
+        if (prefByline > 0 && carrierDepth >= 0.62) tactical += prefByline * 0.004
+        if (prefEarlyCross > 0 && carrierDepth >= 0.45 && carrierDepth < 0.8) tactical += prefEarlyCross * 0.026
+        if (prefHighOverlap > 0 && carrierDepth >= 0.55) tactical += prefHighOverlap * 0.020
+        if (prefOverlap > 0 && carrierDepth >= 0.55) tactical += prefOverlap * 0.010
+      }
+      if (prefTuckIn > 0 && (type === 'short' || forward <= 2)) tactical += prefTuckIn * 0.008
+      // 接球目标：肋部前腰在肋部半空间接球；边锋/边后卫套边接应；
+      // 边路接应内收到肋部接短传；出球中卫作为后场短传出口。
+      if (receiver.role === 'cm_mezzala') {
+        const destWidth = Math.abs(intended.y - GOAL_Y)
+        if (destWidth >= 10 && destWidth < 20) tactical += 0.024
+        else if (destWidth < 10) tactical += 0.006
+      }
+      if (receiver.role === 'w_support') {
+        const destWidth = Math.abs(intended.y - GOAL_Y)
+        if (destWidth >= 10 && destWidth < 20) tactical += 0.030
+        else if (type === 'short' && receiverDist <= 24) tactical += 0.020
+      }
+      const receiverLateRun = preferenceValue(this.rolePreferences(receiver), 'lateRun')
+      if (receiverLateRun > 0 && receiverInBox) tactical += receiverLateRun * 0.010
+      const receiverHoldUp = preferenceValue(this.rolePreferences(receiver), 'holdUp')
+      if (receiverHoldUp > 0 && type === 'short' && receiverDist <= 28 && Math.abs(intended.y - GOAL_Y) < 10) tactical += receiverHoldUp * 0.032
+      const receiverAerial = preferenceValue(this.rolePreferences(receiver), 'aerialTarget')
+      if (receiverAerial > 0 && (type === 'long' || type === 'cross') && forward > 4) tactical += receiverAerial * 0.012
+      const receiverPocket = preferenceValue(this.rolePreferences(receiver), 'pocket')
+      if (receiverPocket > 0) {
+        // 游弋影锋偏好在线间/肋部空当接球。
+        const destWidth = Math.abs(intended.y - GOAL_Y)
+        if (type === 'short' && receiverDist <= 26) tactical += receiverPocket * 0.014
+        if (destWidth >= 10 && destWidth < 20) tactical += receiverPocket * 0.045
+        else if (type === 'short' && receiverDist <= 22) tactical += receiverPocket * 0.003
+      }
+      if (receiver.role === 'w_wingback' && wideZone(receiver) && forward > 2) tactical += 0.010
+      if (receiver.role === 'w_cover_back' && type === 'short' && forward <= 4) tactical += 0.060
+      if (receiver.role === 'w_inside' && receiverInBox) tactical += 0.012
+      if (receiver.role === 'cb_ball' && type === 'short' && forward <= 4) tactical += 0.024
       const time = type === 'short' ? 4 : 6
       passChoices.push({
         kind: 'pass',
@@ -1609,9 +1695,10 @@ export class MatchEngine {
       [0.25, -1, '向左侧突破'],
       [-0.6, 0, '回撤护球'],
     ] as [number, number, string][]) {
+      const lateralStep = prefHalfSpace > 0 && Math.abs(dy) > 0.5 ? 11 : 8
       const point = {
         x: clamp(carrier.x + dir * dx * (7 + this.eff(carrier, 'dribbling') / 18), 2, PITCH_LENGTH - 2),
-        y: clamp(carrier.y + dy * 8, 2, PITCH_WIDTH - 2),
+        y: clamp(carrier.y + dy * lateralStep, 2, PITCH_WIDTH - 2),
       }
       if (distance(point, carrier) < 2) continue
       const defender = this.nearestOpponent(opp, carrier)
@@ -1624,8 +1711,33 @@ export class MatchEngine {
       let tactical = 0
       if (team.tactics.tempo === 'fast' && dx > 0.5) tactical += 0.01
       if (team.tactics.attack === 'wing' && wideZone(carrier)) tactical += 0.012
+      if (carrier.role === 'st_target') tactical -= 0.014
+      if (carrier.role === 'cm_organizer') tactical -= 0.020
       tactical += preferenceValue(prefs, 'dribble') * 0.012
       if (this.state.rebalanceV2 && dx > 0) tactical += 0.018
+      // 职责专属持球方向：内切边锋斜向肋部/中路切入，突击边路贴边下底，
+      // 翼卫/边后卫套边向前，肋部前腰向半空间带球，边路接应向肋部内收。
+      const diagonal = Math.abs(dy) > 0.5
+      const towardCenter = (GOAL_Y - carrier.y) * dy > 0
+      const carrierWidth = Math.abs(carrier.y - GOAL_Y)
+      const pointWidth = Math.abs(point.y - GOAL_Y)
+      if (wideZone(carrier)) {
+        if (prefCutInside > 0) {
+          if (diagonal && towardCenter) tactical += prefCutInside * 0.026
+          else if (dx > 0.5 && !diagonal) tactical -= prefCutInside * 0.008
+        }
+        if (prefHugLine > 0) {
+          if (diagonal && towardCenter) tactical -= prefHugLine * 0.010
+          else if (dx > 0.5) tactical += prefHugLine * 0.006
+        }
+        if (prefByline > 0 && dx > 0.5) tactical += prefByline * 0.006
+        if (prefHighOverlap > 0 && dx > 0.5) tactical += prefHighOverlap * 0.012
+        if (prefOverlap > 0 && dx > 0.5) tactical += prefOverlap * 0.008
+      }
+      if (prefHalfSpace > 0) {
+        if (pointWidth > carrierWidth + 3 && pointWidth <= 22) tactical += prefHalfSpace * 0.028
+        if (carrierWidth >= 10 && carrierWidth < 20 && dx > 0.5) tactical += prefHalfSpace * 0.016
+      }
       const choice: ActionChoice = {
         kind: 'dribble',
         start: { x: carrier.x, y: carrier.y },
@@ -1645,8 +1757,19 @@ export class MatchEngine {
       const goal = { x: goalXOf(carrier.side), y: GOAL_Y }
       const model = this.shotModel(carrier, team, opp, { point: carrier, header: false, penalty: false, freeKick: false })
       const p = model.pGoal
-      const tactical = (carrier.role === 'st_finisher' ? 0.02 : 0)
+      const tactical = (carrier.role === 'st_finisher' ? (carrierGoalDistance <= 24 ? 0.100 : 0.020) : 0)
+        + (carrier.role === 'ss_shadow' ? (carrierGoalDistance <= 14 ? -0.010 : -0.030) : 0)
+        + (carrier.role === 'st_pressing' ? (carrierGoalDistance <= 24 ? -0.050 : carrierGoalDistance > 22 ? -0.020 : 0) : 0)
+        + (carrier.role === 'st_runner' && carrierGoalDistance <= 24 ? -0.050 : 0)
+        + (carrier.role === 'st_target' ? (carrierGoalDistance > 22 ? -0.022 : 0) : 0)
         + preferenceValue(prefs, 'shoot') * (carrierGoalDistance > 20 ? 0.025 : 0.010)
+        + (prefCurlShot > 0 && carrierGoalDistance >= 16 && carrierGoalDistance <= 30 && Math.abs(carrier.y - GOAL_Y) >= 8 && Math.abs(carrier.y - GOAL_Y) <= 26 ? prefCurlShot * 0.008 : 0)
+        + (prefLongShot > 0 && carrierGoalDistance > 18 && carrierGoalDistance <= 32 ? prefLongShot * 0.008 : 0)
+        + (prefHalfSpace > 0 && carrierGoalDistance <= 28 && Math.abs(carrier.y - GOAL_Y) >= 8 ? prefHalfSpace * 0.016 : 0)
+        + (prefLateRun > 0 && inBox(carrier.side, carrier) ? prefLateRun * 0.004 : 0)
+        + (prefByline > 0 && carrierGoalDistance <= 28 && Math.abs(carrier.y - GOAL_Y) <= 24 ? prefByline * 0.024 : 0)
+        + (prefHugLine > 0 && carrierGoalDistance <= 28 && Math.abs(carrier.y - GOAL_Y) <= 24 ? prefHugLine * 0.012 : 0)
+        - (carrier.role === 'w_support' && carrierGoalDistance > 14 ? 0.025 : 0)
       const opportunist = carrier.skills.includes('lg_opportunist') ? (carrier.skillTiers?.lg_opportunist === 'rainbow' ? 1.5 : 1.35) : 1
       const chanceValue = this.shotChanceValue(model.chance.type) * opportunist
       const choice: ActionChoice = {
@@ -1736,8 +1859,12 @@ export class MatchEngine {
       const lineDepth = this.attackingLineDepth(carrier.side, opp)
       const receiverDepth = this.depthFromOwnGoal(carrier.side, receiver.x)
       // 直塞落点在接球人身前、防线身后，但不直接送出底线/门将。
-      const desired = Math.max(receiverDepth + 7, lineDepth + 3)
-      const depth = clamp(Math.min(desired, 92, receiverDepth + 15), receiverDepth + 4, 94)
+      const desired = Math.max(receiverDepth + (receiver.role === 'st_runner' ? 10 : 7), lineDepth + 3)
+      const depth = clamp(
+        Math.min(desired, receiver.role === 'st_runner' ? 93 : 92, receiverDepth + (receiver.role === 'st_runner' ? 18 : 15)),
+        receiverDepth + 4,
+        94,
+      )
       return { x: this.xFromDepth(carrier.side, depth), y: clamp(receiver.y + (receiver.y - GOAL_Y) * 0.05, 5, PITCH_WIDTH - 5) }
     }
     if (type === 'cross') {
@@ -1979,8 +2106,88 @@ export class MatchEngine {
       (runningForward || spaceBehindLine < 12)
     )
       return 'through'
-    if (dist > 30) return 'long'
+    if (dist > 30 || (dist > 26 && preferenceValue(this.rolePreferences(carrier), 'tempoSwitch') > 0)) return 'long'
     return 'short'
+  }
+
+  private rolePreferences(player: MatchPlayerState) {
+    return effectiveSlotPreferences(player.role, player.actionPreferences, player.position === 'GK')
+  }
+
+  /**
+   * 引擎层的职责无球修正：pitch.ts 负责阵型/球位基础形状，这里把 W/CM/CB/FB
+   * 的职责专属偏好（套边、内切、肋部穿插、后插上、出球前提、上抢/拖后等）叠加到目标点上。
+   * ST/SS 的偏好键不在这里处理，保持现有前锋行为不变。
+   */
+  private roleOffBallAdjustment(
+    player: MatchPlayerState,
+    target: { x: number; y: number },
+    attacking: boolean,
+    ball: { x: number; y: number },
+    progress: number,
+    anchorY: number,
+  ): { x: number; y: number } {
+    const prefs = this.rolePreferences(player)
+    const dir = dirOf(player.side)
+    const sideSign = anchorY >= GOAL_Y ? 1 : -1
+    let x = target.x
+    let y = target.y
+    if (attacking) {
+      // 基础站位/套边/内切/肋部/后插形状由 pitch.ts 按 roleId 统一负责。
+      // 引擎只叠加与决策偏好直接相关的小幅目标修正，避免与阵型形状双重放大。
+      const longSwitch = preferenceValue(prefs, 'longSwitch')
+      const tempoSwitch = preferenceValue(prefs, 'tempoSwitch')
+      const backlineCover = preferenceValue(prefs, 'backlineCover')
+      const invert = preferenceValue(prefs, 'invert')
+      const tuckIn = preferenceValue(prefs, 'tuckIn')
+      const highOverlap = preferenceValue(prefs, 'highOverlap')
+      const halfSpace = preferenceValue(prefs, 'halfSpace')
+      const lateRun = preferenceValue(prefs, 'lateRun')
+      if (longSwitch > 0) x += dir * (1.5 + 2.5 * progress)
+      if (tempoSwitch > 0 && progress < 0.45) x -= dir * 3.2
+      if (tuckIn > 0) {
+        const tuckY = GOAL_Y + sideSign * (13 + 2 * progress)
+        y += (tuckY - y) * 0.18
+      }
+      if (highOverlap > 0 && progress > 0.25) {
+        const overlapX = ball.x + dir * (10 + 12 * progress)
+        if ((overlapX - x) * dir > 0) x = overlapX
+      }
+      if (halfSpace > 0) {
+        const ballSide = Math.abs(ball.y - GOAL_Y) >= 6 ? (ball.y >= GOAL_Y ? 1 : -1) : sideSign
+        const hsY = GOAL_Y + ballSide * (15 + 2 * progress)
+        y += (hsY - y) * 0.65
+      }
+      if (lateRun > 0 && progress > 0.6) {
+        const boxX = this.xFromDepth(player.side, 84)
+        x += (boxX - x) * 0.35
+      }
+      if (backlineCover > 0) {
+        const cap = player.side === 'home' ? 46 : 54
+        x = player.side === 'home' ? Math.min(x, cap) : Math.max(x, cap)
+        y += (GOAL_Y + sideSign * 11 - y) * 0.25
+      }
+      if (invert > 0) {
+        const invertY = GOAL_Y + sideSign * 9
+        y += (invertY - y) * 0.45
+      }
+    } else {
+      const screen = preferenceValue(prefs, 'screen')
+      const trackBack = preferenceValue(prefs, 'trackBack')
+      const backlineCover = preferenceValue(prefs, 'backlineCover')
+      // 防守中场屏障中路并在防线身前主动顶出去靠近球侧；内收边卫回收更深；边锋/边前卫按 trackBack 意愿回收到更深/更前的第二道线。
+      if (screen > 0) {
+        y += (GOAL_Y - y) * 0.35
+        const aheadToBall = (ball.x - x) * dir
+        if (aheadToBall > 0) x += dir * Math.min(4, aheadToBall * 0.5)
+      }
+      if (backlineCover > 0) x -= dir * 1.5
+      if (player.position === 'W' && !this.isFullback(player)) {
+        if (trackBack > 0) x -= dir * Math.min(2.5, trackBack * 1.1)
+        else if (trackBack < 0) x += dir * Math.min(2, -trackBack * 1.1)
+      }
+    }
+    return { x: clamp(x, 4, PITCH_LENGTH - 4), y: clamp(y, 3, PITCH_WIDTH - 3) }
   }
 
   private desiredTarget(
@@ -2045,36 +2252,37 @@ export class MatchEngine {
       mentalityShift,
       offBall: this.eff(player, 'offBall'),
       defPos: this.eff(player, 'defPos'),
-      runPreference: team.aiCoach ? preferenceValue(player.actionPreferences, 'forwardRun') : 0,
+      runPreference: preferenceValue(this.rolePreferences(player), 'forwardRun'),
       opponents: opp.players.filter((p) => p.onPitch).map((p) => ({ id: p.id, x: p.x, y: p.y, position: p.position })),
       marked: markedPlayer ? { x: markedPlayer.x, y: markedPlayer.y } : null,
     }
 
     if (attacking) {
-      const target = attackingOffBallTarget(shape)
-      // 支点/影锋在后场组织阶段回撤到中场接应，随球推进平滑前插，避免在 0.58 处跳变。
-      const dropRole = player.position === 'ST' && (player.role === 'st_target' || player.role === 'ss_shadow')
-      if (dropRole) {
-        const dropWeight = clamp((0.58 - progress) / 0.18, 0, 1)
-        if (dropWeight > 0) {
-          const ballDepth = this.depthFromOwnGoal(player.side, ball.x)
-          const dropDepth = clamp(ballDepth + 10 + role.supportBias * 7 + (player.role === 'ss_shadow' ? 2 : 0), 34, 56)
-          const dropX = this.xFromDepth(player.side, dropDepth)
-          const dropY = GOAL_Y + (anchorY - GOAL_Y) * 0.4 + (ball.y - GOAL_Y) * (player.role === 'ss_shadow' ? 0.12 : 0.05)
-          target.x = target.x * (1 - dropWeight) + dropX * dropWeight
-          target.y = target.y * (1 - dropWeight) + dropY * dropWeight
-        }
-      }
+      // ST 职责站位形状由 pitch.ts 的 attackingOffBallTarget 统一负责，引擎负责间距修正与 W/CM/CB/FB 职责修正。
+      const target = this.roleOffBallAdjustment(player, attackingOffBallTarget(shape), true, ball, progress, anchorY)
       const spaced = this.spacingAdjust(player, target, team)
       return { x: clamp(spaced.x, 4, PITCH_LENGTH - 4), y: clamp(spaced.y, 3, PITCH_WIDTH - 3) }
     }
 
     if (player.id === presser) {
-      const targetX = carrier.x - dir * 1.4
+      const pressDepth = player.role === 'st_pressing' ? 2.2 : 1.4
+      const targetX = carrier.x - dir * pressDepth
       const targetY = carrier.y
       return { x: clamp(targetX, 3, PITCH_LENGTH - 3), y: clamp(targetY, 3, PITCH_WIDTH - 3) }
     }
-    return defendingOffBallTarget(shape)
+    // ST 防守站位形状由 pitch.ts 的 defendingOffBallTarget 按 roleId 区分，引擎负责压迫者选择与少量偏好修正。
+    let defendingTarget = defendingOffBallTarget(shape)
+    if (preferenceValue(this.rolePreferences(player), 'sweepCover') > 0) {
+      // 拖后中卫职责：盯防/补位时向最近的对手再压近半步，保持贴身。
+      const nearest = this.nearestOpponent(opp, defendingTarget)
+      if (nearest) {
+        defendingTarget = {
+          x: defendingTarget.x + (nearest.x - defendingTarget.x) * 0.08,
+          y: defendingTarget.y + (nearest.y - defendingTarget.y) * 0.08,
+        }
+      }
+    }
+    return this.roleOffBallAdjustment(player, defendingTarget, false, ball, progress, anchorY)
   }
 
   private pickPresser(team: MatchTeamState, carrier: MatchPlayerState): string | null {
@@ -2089,8 +2297,24 @@ export class MatchEngine {
     for (const player of team.players) {
       if (!player.onPitch || player.position === 'GK') continue
       const dist = distance(player, carrier)
-      if (dist > range + 12) continue
-      let score = dist - ROLES[player.role].pressBias * 4 - level * 3
+      const role = ROLES[player.role]
+      const playerPrefs = this.rolePreferences(player)
+      const pressPref = preferenceValue(playerPrefs, 'press')
+      const maxRange = range + 12 + (player.role === 'st_pressing' ? 3 : 0)
+      if (dist > maxRange) continue
+      let score = dist - role.pressBias * 4 - level * 3 - pressPref * 1.0
+      // 中卫职责分工：上抢中卫更早离开防线上抢，拖后中卫优先留在深位覆盖。
+      const stepUp = preferenceValue(playerPrefs, 'stepUp')
+      const sweepCover = preferenceValue(playerPrefs, 'sweepCover')
+      if (stepUp > 0) score -= stepUp * 3.0
+      if (sweepCover > 0) score += sweepCover * 2.5
+      if (preferenceValue(playerPrefs, 'longSwitch') > 0) score += 0.8
+      // 防守中场职责：更主动顶上去压迫持球人。
+      if (player.role === 'cm_destroyer') score -= 1.1
+      // 边锋/边前卫的回防意愿：愿意回追的边路球员更积极参与就地反抢。
+      if (player.position === 'W' && !this.isFullback(player)) {
+        score -= preferenceValue(playerPrefs, 'trackBack') * 0.9
+      }
       // 追 vs 补：对方已有中路身后威胁时，中卫优先留在覆盖位置；
       // 持球人还在对方半场时，中卫也不应该第一个冲出去上抢。
       if (player.position === 'CB') {
@@ -2098,7 +2322,16 @@ export class MatchEngine {
         else if (threat?.inBehind && carrier.id !== threat.runner.id) score += 8
       }
       if (player.position === 'CM' && threat?.inBehind) score -= 1.5
-      // 本方防守三区内优先让后卫/中场落位防守，不靠前锋/边锋回追当第一压迫点。
+      // 前锋压迫分工：逼抢前锋在对方后场组织时主动领抢，其他前锋留在前面等反击。
+      if (player.position === 'ST') {
+        if (carrierDepth > 50) {
+          if (player.role === 'st_pressing') score -= 0.5
+          else score += 5 - role.pressBias * 4
+        } else if (player.role === 'st_pressing') {
+          score -= 1
+        }
+      }
+      // 本方防守三区内优先让后卫/中场落位防守，不靠前锋回追当第一压迫点。
       if (carrierDepth < 38 && (player.position === 'ST' || (player.position === 'W' && !this.isFullback(player)))) score += 8
       if (score < bestScore) {
         bestScore = score
@@ -2382,7 +2615,18 @@ export class MatchEngine {
   }
 
   private resolveDribble(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, time: number): MatchLogEntry | null {
-    const defender = this.nearestOpponent(opp, carrier)
+    let defender = this.nearestOpponent(opp, carrier)
+    let hardTacklerSelected = false
+    if (defender) {
+      // 防守中场/凶搶职责更愿意主动跨一步上抢对位持球人。
+      const hardTackler = opp.players
+        .filter((p) => p.onPitch && p.id !== defender!.id && (p.role === 'cm_destroyer' || preferenceValue(this.rolePreferences(p), 'tackleHard') > 0) && distance(p, carrier) <= 12)
+        .sort((a, b) => distance(a, carrier) - distance(b, carrier))[0]
+      if (hardTackler) {
+        defender = hardTackler
+        hardTacklerSelected = true
+      }
+    }
     const preserved = this.state.ball.imprintWindow
     const outlet =
       preserved?.owner === carrier.id &&
@@ -2392,7 +2636,7 @@ export class MatchEngine {
     const inTackleRange = defender
       ? (this.state.rebalanceV2
         ? (distance(defender, carrier) < 6.5 || (choice.start ? distanceToSegment(defender, choice.start, carrier) < 5.8 : false))
-        : distance(defender, carrier) < 4.2)
+        : (distance(defender, carrier) < 4.2 || (hardTacklerSelected && distance(defender, carrier) < 12)))
       : false
     if (!defender || !inTackleRange) {
       carrier.stats.touches++
