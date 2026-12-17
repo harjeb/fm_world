@@ -38,6 +38,9 @@ export const emptyMatchBook = (): MatchBook => ({ injuries: {}, suspensions: {},
 export type LockedTeam = {
   team: AITeam
   chemistry?: Record<string, number>
+  chemistryBonds?: Record<string, import('../src/game/types.ts').PairChemistryBond>
+  chemistryLocks?: Record<string, string[]>
+  chemistryBondVersion?: 1
   autoSubs?: AutoSubPlan
   injuries: Record<string, number>
   suspended: string[]
@@ -162,6 +165,9 @@ export function computeMatchJobWithTrace(
       ...(locked.setPieceRoutines ? { setPieceRoutines: locked.setPieceRoutines } : {}),
     })
     if (locked.chemistry) team.chemistry = { ...locked.chemistry }
+    if (locked.chemistryBonds) team.chemistryBonds = structuredClone(locked.chemistryBonds)
+    if (locked.chemistryLocks) team.chemistryLocks = structuredClone(locked.chemistryLocks)
+    if (locked.chemistryBondVersion) team.chemistryBondVersion = locked.chemistryBondVersion
     if (locked.autoSubs) team.autoSubs = job.classicFixtureId
       ? sanitizeAutoSubPlan(squad.players, { ...squad.lineup,
           starters: team.starters.map(({ player, role, slotId }) => ({ playerId: player.id, role, slotId })), bench: team.bench.map(p => p.id) }, locked.autoSubs)

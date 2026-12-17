@@ -1,11 +1,17 @@
 import { starTraitOf } from '../data/star-traits.ts'
 import type { TraitCondition } from '../data/star-traits.ts'
-import type { AttrKey, BaseTraitId } from '../types.ts'
+import type { AttrKey, BaseTraitId, ChemistryBondEffectId } from '../types.ts'
 import { MAIN_ATTR_SCALE, isMainAttr, MAX_ATTR_RATING } from '../scale.ts'
 import { TRAITS } from '../data/skills.ts'
 import { effectiveAttr } from '../ca.ts'
 import { detailedPositionValue } from '../detailed-positions.ts'
-import { chemistryAttrMultiplier, chemistryKey } from '../chemistry.ts'
+import {
+  chemistryAttrMultiplier,
+  chemistryKey,
+  selectActiveChemistryBonds,
+  sumMatchingBondPct,
+  type ActivePlayerBond,
+} from '../chemistry.ts'
 import { derivedRng } from '../rng.ts'
 import { legendMultiplier } from '../legend-bonus.ts'
 import { COACH_BOND_ATTR_MULTIPLIER } from '../legend-coach-bond.ts'
@@ -67,6 +73,50 @@ export class MatchRatings {
     if (a.side !== b.side || a.sourceId === b.sourceId) return 0
     const team = this.stateOf().teams[a.side === 'home' ? 0 : 1]
     return team.chemistry?.[chemistryKey(a.sourceId, b.sourceId)] ?? 0
+  }
+
+  /** 新版默契羁绊：返回该球员当前在场激活的最多 3 条职责小类羁绊（优先手动锁定，其余按百分比高到低补齐）。 */
+  activeChemistryBonds(player: MatchPlayerState): ActivePlayerBond[] {
+    if (!player.onPitch || player.sentOff) return []
+    const team = this.stateOf().teams[player.side === 'home' ? 0 : 1]
+    if (!team?.chemistryBonds) return []
+    const onPitchMateIds: string[] = []
+    for (let i = 0; i < team.players.length; i++) {
+      const mate = team.players[i]
+      if (!mate.onPitch || mate.sentOff || mate.sourceId === player.sourceId) continue
+      onPitchMateIds.push(mate.sourceId)
+    }
+    return selectActiveChemistryBonds(
+      player.sourceId,
+      onPitchMateIds,
+      team.chemistry,
+      team.chemistryBonds,
+      team.chemistryLocks,
+      chemistryKey,
+    )
+  }
+
+  /** 新版默契技能：在给定触发机制集合与搭档条件（如距离/接球人/区域）下，汇总该球员激活的前 3 条羁绊增益百分比。 */
+  chemistryBondBonusPct(
+    player: MatchPlayerState,
+    effectIds: readonly ChemistryBondEffectId[],
+    partnerFilter?: (mate: MatchPlayerState) => boolean,
+  ): number {
+    if (!player.onPitch || player.sentOff) return 0
+    const team = this.stateOf().teams[player.side === 'home' ? 0 : 1]
+    if (team?.chemistryBondVersion !== 1 || !team.chemistryBonds) return 0
+    const active = this.activeChemistryBonds(player)
+    if (!active.length) return 0
+    if (!partnerFilter) return sumMatchingBondPct(active, effectIds)
+    const mateById = new Map<string, MatchPlayerState>()
+    for (let i = 0; i < team.players.length; i++) {
+      const m = team.players[i]
+      if (m.onPitch && !m.sentOff) mateById.set(m.sourceId, m)
+    }
+    return sumMatchingBondPct(active, effectIds, (partnerId) => {
+      const mate = mateById.get(partnerId)
+      return !!mate && partnerFilter(mate)
+    })
   }
 
   /** 球员与当前在场其余队友的平均默契（0–100）；换人或红牌离场时实时重算。 */
@@ -221,9 +271,13 @@ export class MatchRatings {
       value += routeAttrDelta(player, key, ctx)
     }
     let rating = clamp(value * (player.injured ? 0.7 : 1), 1, bondedMain ? MAX_ATTR_RATING * COACH_BOND_ATTR_MULTIPLIER : MAX_ATTR_RATING)
-    // 场上队友默契加成（最高 +4%）：在 2000 常规上限之后乘算，满属性球员也能完整吃到；不改面板属性、CA 与 FFP。
-    const chemAvg = this.onPitchChemistry(player)
-    if (chemAvg > 0) rating *= chemistryAttrMultiplier(chemAvg)
+    // 旧版回放兼容：无 chemistryBondVersion 时保持旧全属性 +4%；新版（chemistryBondVersion === 1）已改为
+    // 技能书式条件触发双人默契技（在 resolution.ts 各动作结算中按场景触发），不再统一加静态属性。
+    const team = this.stateOf().teams[player.side === 'home' ? 0 : 1]
+    if (team?.chemistryBondVersion !== 1) {
+      const chemAvg = this.onPitchChemistry(player)
+      if (chemAvg > 0) rating *= chemistryAttrMultiplier(chemAvg)
+    }
     // 巅峰之旅的教练场上加成：在常规上限**之后**叠加，满属性球员也不会把加点吃掉。
     // 首发开球即获得、替补上场即获得；换下或被罚下后不再进入结算。
     const coachPoints = player.coachBonus?.[key]

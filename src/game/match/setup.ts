@@ -1,5 +1,5 @@
-import type { Chemistry, GameState, Lineup, MatchContext, MatchRecord, MatchTeamStats, Player } from '../types.ts'
-import { chemistrySnapshot } from '../chemistry.ts'
+import type { Chemistry, GameState, Lineup, MatchContext, MatchRecord, MatchTeamStats, Player, RoleId } from '../types.ts'
+import { chemistryBondSnapshot, chemistrySnapshot, inferPlayerPrimaryRole, sanitizeChemistryLocks } from '../chemistry.ts'
 import { GAME_DAY_MS } from '../calendar.ts'
 import type { AITeam } from '../types.ts'
 import type { MatchTeamInput } from './types.ts'
@@ -35,9 +35,24 @@ const ABSTRACT_MATCH_BALANCE = {
 
 export type TeamIdentity = { id: string; name: string; color: string; accent: string }
 
-export function withChemistry(input: MatchTeamInput, store: Chemistry | undefined, now: number, gameDayMs = GAME_DAY_MS): MatchTeamInput {
-  const scores = chemistrySnapshot(store, [...input.starters.map(p => p.player.id), ...input.bench.map(p => p.id)], now, gameDayMs)
+export function withChemistry(
+  input: MatchTeamInput,
+  store: Chemistry | undefined,
+  now: number,
+  gameDayMs = GAME_DAY_MS,
+  locks?: Record<string, string[]>,
+): MatchTeamInput {
+  const ids = [...input.starters.map(p => p.player.id), ...input.bench.map(p => p.id)]
+  const rolesByPlayer: Record<string, RoleId> = {}
+  for (const s of input.starters) rolesByPlayer[s.player.id] = s.role
+  for (const b of input.bench) if (!rolesByPlayer[b.id]) rolesByPlayer[b.id] = inferPlayerPrimaryRole(b)
+  const scores = chemistrySnapshot(store, ids, now, gameDayMs)
+  const bonds = chemistryBondSnapshot(store, ids, now, gameDayMs, rolesByPlayer)
+  const cleanLocks = sanitizeChemistryLocks(locks, new Set(ids))
   if (Object.keys(scores).length) input.chemistry = scores
+  if (Object.keys(bonds).length) input.chemistryBonds = bonds
+  if (cleanLocks) input.chemistryLocks = cleanLocks
+  input.chemistryBondVersion = 1
   return input
 }
 
@@ -500,7 +515,7 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
       .map(([id]) => id),
   )
   const aiInput = teamInputFromAI(ai, suspended, { rotate: true, injured: aiInjured, repairLineup: context.isLeague, tacticsStage: aiClubTactics, ...(aiBondIds.length ? { coachBondIds: aiBondIds } : {}) })
-  withChemistry(playerInput, game.chemistry, now, game.season.gameDayMs)
+  withChemistry(playerInput, game.chemistry, now, game.season.gameDayMs, game.chemistryLocks)
   withChemistry(aiInput, game.chemistry, now, game.season.gameDayMs)
   // 联赛与杯赛启用主队球场氛围加成；中立挑战赛/巅峰之路不施加。
   if (context.isLeague || context.mode === 'cup') {

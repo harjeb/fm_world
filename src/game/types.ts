@@ -1305,6 +1305,8 @@ export type PlayerMatchStats = {
   side: 'home' | 'away'
   /** 本场出场位置（详细球场位置或大区位置，旧战报可缺省）。 */
   position?: DetailedPosition | Position
+  /** 本场出场职责小类（用于首次达 50% 默契时按职责组合随机羁绊，旧战报可缺省）。 */
+  role?: RoleId
   number?: number
   height?: number
   appearanceId?: string
@@ -1921,6 +1923,45 @@ export type PveState = {
   legacyCupCeilings?: Record<string, Attributes>
   trophies: TrophyRecord[]
 }
+export type ChemistryBondTier = 1 | 2 | 3
+
+export type ChemistryBondEffectId =
+  | 'through_feed'
+  | 'one_two_wall'
+  | 'first_time_finish'
+  | 'long_launch'
+  | 'cutback_strike'
+  | 'aerial_link'
+  | 'hold_layoff'
+  | 'flank_drive'
+  | 'box_decoy'
+  | 'counter_press'
+  | 'cover_tackle'
+  | 'aerial_wall'
+  | 'box_block'
+  | 'offside_cut'
+  | 'press_buildup'
+  | 'clutch_link'
+
+export type PairChemistryBond = {
+  /** 首次达 50% 觉醒时两位球员的职责小类（与 PairChemistry.players [a, b] 一一对应）。 */
+  roles: [RoleId, RoleId]
+  /** 该职责小类组合池中随机抽中的流派 ID（永久绑定该对球员）。 */
+  variantId: string
+  /** 技能书式触发机制 ID。 */
+  effectId: ChemistryBondEffectId
+  /** 默契技能中文名（如「断球快发」「手术刀喂饼」「防空双塔」）。 */
+  label: string
+  /** 触发条件说明（展示于 UI）。 */
+  condition: string
+  /** 效果说明（不含具体百分比数字，UI 拼接 `+pct%` 展示）。 */
+  desc: string
+  /** 当前已解锁档位（1: 50%+, 2: 80%+, 3: 100%）。 */
+  tier: ChemistryBondTier
+  /** 当前生效技能增益百分比（保留 1 位小数，如 2.4、6.8、11.3 表示 +2.4%、+6.8%、+11.3%）。 */
+  pct: number
+}
+
 export type PairChemistry = {
   players: [string, string]
   minutes: number
@@ -1928,6 +1969,12 @@ export type PairChemistry = {
   lastAt: number
   trainingAt?: number
   trainingToday?: number
+  /** 2 = 已折算至 5 赛季满 100 曲线；缺省 = 旧版曲线存档。 */
+  curveV?: 2
+  /** 旧曲线无损折算到新曲线的等效分钟偏移（仅用于计算默契度，不篡改真实共同上场分钟数）。 */
+  minutesOffset?: number
+  /** 首次达到 50% 时按双方职责小类随机生成的羁绊，80%/100% 时升级百分比。 */
+  bond?: PairChemistryBond
 }
 
 export type Chemistry = Record<string, PairChemistry>
@@ -2165,6 +2212,8 @@ export type GameState = {
   injuries?: Record<string, number>
   /** Sparse relationships between player instances, independent of equipped cards. */
   chemistry?: Chemistry
+  /** 每名球员手动锁定的默契搭档 ID 列表（每人最多锁定 3 个，优先激活）。 */
+  chemistryLocks?: Record<string, string[]>
   /** 内部机制：玩家俱乐部本赛季的教练磨合名单缓存（见 legend-coach-bond.ts），按赛季号失效重算。 */
   coachBond?: CoachBondDesignation
   /** 最近 20 场的出场分钟（按球员 id，玩家和本联赛 AI 球队的都记），俱乐部判断放不放人用。 */

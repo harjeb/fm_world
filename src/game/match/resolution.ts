@@ -3,7 +3,7 @@ import { ROLES } from '../data/roles.ts'
 import type { DebuffChannel } from '../data/shop-debuff-skills.ts'
 import { injuryRecoveryDaysWithSkills, injuryRiskScale, type InjuryContactKind } from './injury-skills.ts'
 import { hasShopDebuff, strongestDebuff, type DebuffContact } from './shop-debuffs.ts'
-import type { GoalDetail, ShotChanceDetail, SkillId } from '../types.ts'
+import type { ChemistryBondEffectId, GoalDetail, ShotChanceDetail, SkillId } from '../types.ts'
 import { injuryProneness, injuryRecoveryDays, injuryRisk } from '../injury.ts'
 import type { PCG32 } from '../rng.ts'
 import { chooseShotFoot, chooseShotTarget, isWeakShotFoot } from './shooting.ts'
@@ -126,7 +126,7 @@ function sealAngleBonus(xp: number, oneOnOneWeight: number, reflexWeight: number
 }
 
 /** 内核对评分的依赖：有效属性和特性触发条件。MatchRatings 满足它。 */
-export type KernelRatings = Pick<MatchRatings, 'eff' | 'traitConditionMet'> & Partial<Pick<MatchRatings, 'pairChemistry' | 'matchProgress' | 'teamHighIntensity' | 'teamOf' | 'opponentTeamOf' | 'scoreOf'>>
+export type KernelRatings = Pick<MatchRatings, 'eff' | 'traitConditionMet'> & Partial<Pick<MatchRatings, 'pairChemistry' | 'chemistryBondBonusPct' | 'matchProgress' | 'teamHighIntensity' | 'teamOf' | 'opponentTeamOf' | 'scoreOf'>>
 
 /** 内核对调用方的依赖：技能触发统计（只在 markSkills 为真时调用）和旧存档规则开关。 */
 export interface KernelHooks {
@@ -155,6 +155,15 @@ export class SettlementKernel {
     const effect = contact && strongestDebuff(channel, contact, victim, source, alternate)
     if (effect && mark) this.hooks.markSkill(effect.player, effect.id, true, true)
     return effect ? effect.amount : 0
+  }
+
+  private isChemistryClutch(side: MatchSide): boolean {
+    const progress = this.ratings.matchProgress?.() ?? 0
+    if (progress >= 70 / 90) return true
+    if (!this.ratings.scoreOf) return false
+    const own = this.ratings.scoreOf(side)
+    const opp = this.ratings.scoreOf(side === 'home' ? 'away' : 'home')
+    return own < opp || (progress >= 55 / 90 && own > opp)
   }
 
   shotScopeMatches(scope: ShotScope, chance: ShotChanceDetail, inBoxShot: boolean, opts: { header: boolean; penalty: boolean; freeKick: boolean }): boolean {
@@ -268,6 +277,34 @@ export class SettlementKernel {
     let c = -Math.max(0, dist - 12) * 0.35
     const cooperation = this.ratings.pairChemistry?.(carrier, receiver) ?? 0
     c += CHEMISTRY_PASS_MAX_BONUS * clamp(cooperation, 0, 100) / 100 * (type === 'long' ? CHEMISTRY_PASS_LONG_FACTOR : type === 'cross' ? CHEMISTRY_PASS_CROSS_FACTOR : 1)
+    // 新版技能书式双人默契技（传球穿透 / 撞墙 / 倒三角 / 破逼抢出球 / 拦截封线）
+    if (!this.hooks.legacyRules && this.ratings.chemistryBondBonusPct) {
+      const passEffects: ChemistryBondEffectId[] = []
+      const carrierProg = progressOf(carrier.side, carrier.x)
+      const receiverProg = progressOf(carrier.side, receiver.x)
+      if (receiverProg > carrierProg + 0.04 && type !== 'cross') passEffects.push('through_feed')
+      if (type !== 'long' && type !== 'cross' && dist <= 20) passEffects.push('one_two_wall')
+      if (type === 'long' || dist >= 20) passEffects.push('long_launch')
+      if (type === 'cross' || (wideZone(carrier) && !wideZone(receiver) && receiverProg >= 0.6)) passEffects.push('cutback_strike')
+      if (type === 'cross' || type === 'long') passEffects.push('aerial_link')
+      if (carrierProg >= 0.5 && pressure >= 0.8 && dist <= 18) passEffects.push('hold_layoff')
+      if (carrierProg < 0.5 && pressure >= 0.8) passEffects.push('press_buildup')
+      if (this.isChemistryClutch(carrier.side)) passEffects.push('clutch_link')
+      if (passEffects.length) {
+        const atkBondPct = this.ratings.chemistryBondBonusPct(carrier, passEffects, (mate) => mate.sourceId === receiver.sourceId)
+        if (atkBondPct > 0) a *= 1 + atkBondPct / 100
+      }
+      if (main) {
+        let defBondPct = 0
+        if (type === 'long' || receiverProg > carrierProg + 0.06) {
+          defBondPct += this.ratings.chemistryBondBonusPct(main, ['offside_cut'])
+        }
+        if (progressOf(main.side, main.x) >= 0.4) {
+          defBondPct += this.ratings.chemistryBondBonusPct(main, ['counter_press'], (mate) => distance(main, mate) <= 18)
+        }
+        if (defBondPct > 0) d *= 1 + Math.min(20, defBondPct) / 100
+      }
+    }
     const nearestToReceiver = this.nearestOpponent(opp, receiver)
     const receiverPressure = nearestToReceiver ? distance(nearestToReceiver, receiver) : Infinity
     const halfTurnReception = imprint?.groundReception && halfTurnAt(receiver, receiverPressure)
@@ -617,6 +654,26 @@ export class SettlementKernel {
       const rDrib = reserveDribbleAdjustments(carrier, defender, this.ratings.teamOf?.(carrier.side), this.ratings.teamOf?.(defender.side), pressure, markSkills ? this.hooks.markSkill : undefined)
       a += rDrib.a
       d += rDrib.d
+      // 新版双人默契技（边路强突 / 撞墙摆脱 / 背身护球 / 上抢兜底 / 中路合围 / 禁区铁壁）
+      if (this.ratings.chemistryBondBonusPct) {
+        const carrierProg = progressOf(carrier.side, carrier.x)
+        let atkBondPct = 0
+        if (wing || carrierProg >= 0.5) {
+          atkBondPct += this.ratings.chemistryBondBonusPct(carrier, ['flank_drive'], (mate) => distance(carrier, mate) <= 18)
+        }
+        atkBondPct += this.ratings.chemistryBondBonusPct(carrier, ['one_two_wall'], (mate) => distance(carrier, mate) <= 16) * 0.75
+        if (pressure > 0 && carrierProg >= 0.5) {
+          atkBondPct += this.ratings.chemistryBondBonusPct(carrier, ['hold_layoff'], (mate) => distance(carrier, mate) <= 18) * 0.75
+        }
+        if (atkBondPct > 0) a *= 1 + Math.min(20, atkBondPct) / 100
+
+        const defProg = progressOf(defender.side, defender.x)
+        let defBondPct = 0
+        if (defProg < 0.55) defBondPct += this.ratings.chemistryBondBonusPct(defender, ['cover_tackle'])
+        if (defProg >= 0.4) defBondPct += this.ratings.chemistryBondBonusPct(defender, ['counter_press'], (mate) => distance(defender, mate) <= 18)
+        if (defProg < 0.28) defBondPct += this.ratings.chemistryBondBonusPct(defender, ['box_block'])
+        if (defBondPct > 0) d *= 1 + Math.min(20, defBondPct) / 100
+      }
     }
     if (debuffContact) {
       a -= this.debuffPenalty('duelAttack', debuffContact, carrier, markSkills, defender)
@@ -1281,6 +1338,45 @@ export class SettlementKernel {
       const marker = this.nearestOpponent(opp, opts.point, true)
       onTarget -= this.debuffPenalty('shotAim', debuffContact, shooter, markSkills, marker, gk) / 100
     }
+    // 新版双人默契技（射门终结 / 双锋牵制 / 门线协防 / 关键时段扑救）
+    let decoyBondPct = 0
+    let boxBlockBondPct = 0
+    if (!this.hooks.legacyRules && !opts.penalty && !opts.freeKick && this.ratings.chemistryBondBonusPct) {
+      const inAttThird = (mate: MatchPlayerState) => progressOf(mate.side, mate.x) >= 0.65
+      const inAttHalf = (mate: MatchPlayerState) => progressOf(mate.side, mate.x) >= 0.5
+      let shotBondPct = 0
+      decoyBondPct = this.ratings.chemistryBondBonusPct(shooter, ['box_decoy'], inAttThird)
+      shotBondPct += decoyBondPct
+      if (inBoxShot || chance.type === 'clear_chance' || chance.type === 'box_open') {
+        shotBondPct += this.ratings.chemistryBondBonusPct(
+          shooter,
+          ['through_feed', 'first_time_finish', 'cutback_strike', 'long_launch', 'hold_layoff'],
+          inAttHalf,
+        )
+      }
+      if (opts.header) {
+        shotBondPct += this.ratings.chemistryBondBonusPct(shooter, ['aerial_link'])
+      }
+      if (this.isChemistryClutch(shooter.side)) {
+        shotBondPct += this.ratings.chemistryBondBonusPct(shooter, ['clutch_link'])
+      }
+      const cappedShotPct = Math.min(20, shotBondPct)
+      if (cappedShotPct > 0) {
+        onTarget += cappedShotPct * 0.003
+        goalGiven += cappedShotPct * 0.0035
+      }
+      if (gk && keeperInPosition && chance.type !== 'open_goal') {
+        if (inBoxShot || dist <= 14) {
+          boxBlockBondPct = this.ratings.chemistryBondBonusPct(gk, ['box_block'], (mate) => progressOf(mate.side, mate.x) < 0.35)
+        }
+        let gkBondPct = boxBlockBondPct
+        if (this.isChemistryClutch(gk.side)) {
+          gkBondPct += this.ratings.chemistryBondBonusPct(gk, ['clutch_link'])
+        }
+        const cappedGkPct = Math.min(20, gkBondPct)
+        if (cappedGkPct > 0) goalGiven -= cappedGkPct * 0.0035
+      }
+    }
     onTarget = clamp(onTarget, chance.floor, chance.ceiling)
     let wallId: string | undefined
     goalGiven = clamp(goalGiven, 0.05, noKeeper || chance.type === 'open_goal' ? 1 : 0.95)
@@ -1309,6 +1405,8 @@ export class SettlementKernel {
         }
       }
       if (opts.freeKick) block += simV2 ? 0.08 : 0.05
+      if (decoyBondPct > 0) block *= clamp(1 - decoyBondPct * 0.012, 0.78, 1)
+      if (boxBlockBondPct > 0) block *= clamp(1 + boxBlockBondPct * 0.015, 1, 1.25)
     }
     block = clamp(block, 0, 0.45)
     if (shooter.satisfaction) {
@@ -1711,7 +1809,11 @@ export class SettlementKernel {
           (player.skills.includes('ct_aerial_command') && !this.hooks.legacyRules ? 6 * skillTierMultiplier(player, 'ct_aerial_command') : 0) +
           (player.skills.includes('ct_power_tackle') && !this.hooks.legacyRules ? 4.5 * skillTierMultiplier(player, 'ct_power_tackle') : 0) +
           (!this.hooks.legacyRules ? reserveAerialBonus(player, true, defending, point, this.hooks.markSkill) : 0)
-        const weight = simV2 ? Math.max(1, rawWeight) ** 1.35 : rawWeight
+        const atkAerialBondPct = !this.hooks.legacyRules && this.ratings.chemistryBondBonusPct
+          ? this.ratings.chemistryBondBonusPct(player, ['aerial_link'])
+          : 0
+        const adjRawWeight = atkAerialBondPct > 0 ? rawWeight * (1 + atkAerialBondPct / 100) : rawWeight
+        const weight = simV2 ? Math.max(1, adjRawWeight) ** 1.35 : adjRawWeight
         contestants.push({ player, weight: weight * (0.85 + jitter() * 0.3), side: attackingSide })
         if (player.skills.includes('aerial')) this.hooks.markSkill(player, 'aerial', true, true)
         if (!this.hooks.legacyRules && player.skills.includes('sh_target_header')) this.hooks.markSkill(player, 'sh_target_header', true, true)
@@ -1733,7 +1835,11 @@ export class SettlementKernel {
         if (isGk && !this.hooks.legacyRules && player.skills.includes('gk_high_ball')) this.hooks.markSkill(player, 'gk_high_ball', true, true)
         if (simV2 && isGk && !this.hooks.legacyRules && player.skills.includes('gk_sweeper')) this.hooks.markSkill(player, 'gk_sweeper', true, true)
         if (isGk && !this.hooks.legacyRules && player.skills.includes('ct_triangle_jump')) this.hooks.markSkill(player, 'ct_triangle_jump', true, true)
-        const weight = simV2 ? Math.max(1, rawWeight) ** 1.35 : rawWeight
+        const defAerialBondPct = !this.hooks.legacyRules && this.ratings.chemistryBondBonusPct
+          ? this.ratings.chemistryBondBonusPct(player, ['aerial_wall'])
+          : 0
+        const adjDefWeight = defAerialBondPct > 0 ? rawWeight * (1 + defAerialBondPct / 100) : rawWeight
+        const weight = simV2 ? Math.max(1, adjDefWeight) ** 1.35 : adjDefWeight
         contestants.push({ player, weight: weight * (0.85 + jitter() * 0.3), side: defending.side })
         if (!isGk && player.skills.includes('aerial')) this.hooks.markSkill(player, 'aerial', true, true)
         if (!isGk && !this.hooks.legacyRules && player.skills.includes('sh_clear_header')) this.hooks.markSkill(player, 'sh_clear_header', true, true)
@@ -1793,7 +1899,13 @@ export class SettlementKernel {
           if (!gk && !this.hooks.legacyRules && player.skills.includes('sh_counter_press')) this.hooks.markSkill(player, 'sh_counter_press', progress > 0.5, progress > 0.5)
           if (!gk && !this.hooks.legacyRules && player.skills.includes('sh_box_poacher')) this.hooks.markSkill(player, 'sh_box_poacher', progress > 0.72, progress > 0.72)
           if (!gk && !this.hooks.legacyRules && player.skills.includes('ct_silver_poacher') && progress > 0.65) this.hooks.markSkill(player, 'ct_silver_poacher', true, true)
-          const weight = simV2 ? Math.max(1, rawWeight) ** 1.35 : rawWeight
+          const looseBondPct = !this.hooks.legacyRules && this.ratings.chemistryBondBonusPct
+            ? Math.min(20,
+              (progress >= 0.45 ? this.ratings.chemistryBondBonusPct(player, ['counter_press'], (mate) => distance(player, mate) <= 18) : 0)
+              + (progress < 0.55 ? this.ratings.chemistryBondBonusPct(player, ['offside_cut']) : 0))
+            : 0
+          const adjLooseRaw = looseBondPct > 0 ? rawWeight * (1 + looseBondPct / 100) : rawWeight
+          const weight = simV2 ? Math.max(1, adjLooseRaw) ** 1.35 : adjLooseRaw
           candidates.push({ player, weight: weight * (0.75 + jitter() * 0.5) })
         }
       }

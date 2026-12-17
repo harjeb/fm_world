@@ -18,7 +18,8 @@ import { hasPreMatchRotation, repairSuspendedLineup, rotatePreMatch } from '../s
 import { aiMatchLineup } from '../src/game/match/setup.ts'
 import { leagueRoundEnvironment } from '../src/game/match/official-environment.ts'
 import { homeWeatherProtection, seasonMatchEnvironment } from '../src/game/match/environment.ts'
-import { chemistrySnapshot, pruneChemistry, recordMatchChemistry } from '../src/game/chemistry.ts'
+import { chemistryBondSnapshot, chemistrySnapshot, inferPlayerPrimaryRole, pruneChemistry, recordMatchChemistry, sanitizeChemistryLocks } from '../src/game/chemistry.ts'
+import type { RoleId } from '../src/game/types.ts'
 import { awardStyleImprintXp, ensureAIStyleImprints, STYLE_IMPRINT_SEASON } from '../src/game/style-imprint.ts'
 import { FFP_START_SEASON, evaluateClubFfp, ffpDeductionsForTable, isFfpActive, resolveRegisteredIds } from '../src/game/ffp.ts'
 import { repairLineup } from '../src/game/squad.ts'
@@ -181,7 +182,7 @@ export class MatchScheduler {
         } else {
           this.rotateCoached(locked, kickoffAt, ffpEligible)
         }
-        locked.chemistry = chemistrySnapshot(this.shared.matchBook!.chemistry, [...locked.team.lineup.starters.map(p => p.playerId), ...locked.team.lineup.bench], kickoffAt, job.gameDayMs)
+        this.attachLockedChemistry(locked, kickoffAt, job.gameDayMs)
         if (isFfpActive(world.seasonIndex, division.tier) && division.tier) {
           const meta = locked.ffpMeta
           if (ffpEligible) {
@@ -290,7 +291,7 @@ export class MatchScheduler {
           } else {
             this.rotateCoached(locked, round.kickoffAt)
           }
-          locked.chemistry = chemistrySnapshot(this.shared.matchBook!.chemistry, [...locked.team.lineup.starters.map(player => player.playerId), ...locked.team.lineup.bench], round.kickoffAt, world.divisions[0].gameDayMs)
+          this.attachLockedChemistry(locked, round.kickoffAt, world.divisions[0].gameDayMs)
         }
         const plannedEnv = seasonCupRoundEnvironment(cup, round.round)
         const environment = plannedEnv
@@ -438,6 +439,23 @@ export class MatchScheduler {
       }
     }
     return published
+  }
+
+  private attachLockedChemistry(locked: LockedTeam, at: number, gameDayMs: number): void {
+    const ids = [...locked.team.lineup.starters.map(p => p.playerId), ...locked.team.lineup.bench]
+    const rolesByPlayer: Record<string, RoleId> = {}
+    for (const s of locked.team.lineup.starters) rolesByPlayer[s.playerId] = s.role
+    for (const p of locked.team.players) if (!rolesByPlayer[p.id]) rolesByPlayer[p.id] = inferPlayerPrimaryRole(p)
+    const store = this.shared.matchBook!.chemistry
+    const scores = chemistrySnapshot(store, ids, at, gameDayMs)
+    const bonds = chemistryBondSnapshot(store, ids, at, gameDayMs, rolesByPlayer)
+    const locks = sanitizeChemistryLocks(locked.chemistryLocks, new Set(ids))
+    locked.chemistry = scores
+    if (Object.keys(bonds).length) locked.chemistryBonds = bonds
+    else delete locked.chemistryBonds
+    if (locks) locked.chemistryLocks = locks
+    else delete locked.chemistryLocks
+    locked.chemistryBondVersion = 1
   }
 
   private applyEffects(job: MatchJob, result: MatchJobResult): void {

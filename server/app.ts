@@ -151,7 +151,7 @@ import {
   restoreBoardTrustAfterBug,
   restoreMissedBoardTrustAfterHandover,
 } from '../src/game/compensation.ts'
-import { buildChemistryPlayerIndex, chemistryForPlayersFromIndex, hasExpiredChemistry, mergeChemistryTraining } from '../src/game/chemistry.ts'
+import { buildChemistryPlayerIndex, chemistryForPlayersFromIndex, hasExpiredChemistry, inferPlayerPrimaryRole, mergeChemistryTraining, migrateChemistryCurve, sanitizeChemistryLocks } from '../src/game/chemistry.ts'
 import { isStyleId, tryValidateInstructions } from '../src/game/pes/tactics.ts'
 import { isMatchPlanId, matchPlanConditionFactor } from '../src/game/pes/match-plan.ts'
 import { sanitizeSetPiecePlan } from '../src/game/pes/set-piece-plan.ts'
@@ -998,6 +998,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       Object.assign(sharedWorld.matchBook.appearances, account.game?.appearances)
     }
   }
+  migrateChemistryCurve(sharedWorld.matchBook.chemistry)
   let sharedWorldVersion = 1
   let sharedTeamsPublicVersion = 1
   let sharedMatchBookVersion = 1
@@ -2175,6 +2176,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       ...(game ? { satisfactionEffects: satisfactionMatchEffects(game) } : {}),
       // 锁阵时冻结定位球 v2；旧阵容没有新字段时由旧 plan 迁移，旧锁定任务不受影响。
       ...(game ? { setPieceRoutines: routinesForLineup(game.lineup) } : {}),
+      ...(game?.chemistryLocks ? { chemistryLocks: sanitizeChemistryLocks(game.chemistryLocks, new Set(game.roster.map(p => p.id))) } : {}),
       // 锁定时还欠薪：这场只发挥一半。
       ...(game && matchPerformanceOf(game) < 1 ? { performance: matchPerformanceOf(game) } : {}),
       // 没有教练的电脑球队：开球时体能低于 80 的先休息；超过 3 天未上线的玩家球队则进入 aiTakeover 自动轮换。
@@ -2631,7 +2633,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const book = sharedWorld.matchBook!
     const ownPlayers = new Set(account.game.roster.map((p) => p.id))
     const chemNow = now()
-    if (mergeChemistryTraining(book, account.game.chemistry, ownPlayers, chemNow, account.game.season.gameDayMs, { prune: false })) {
+    const ownRoles: Record<string, import('../src/game/types.ts').RoleId> = {}
+    for (const s of account.game.lineup.starters) ownRoles[s.playerId] = s.role
+    for (const p of account.game.roster) if (!ownRoles[p.id]) ownRoles[p.id] = inferPlayerPrimaryRole(p)
+    if (mergeChemistryTraining(book, account.game.chemistry, ownPlayers, chemNow, account.game.season.gameDayMs, { prune: false, rolesByPlayer: ownRoles })) {
       invalidateChemistryIndex()
       anyChanged = true
       matchBookChanged = true
@@ -8702,6 +8707,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const imprintsRestored = preserveStyleImprints(account.game, body.game, market.pool)
       const hallOfFameRestored = preserveHallOfFame(account.game, body.game)
       const shirtNumbersRestored = preserveShirtNumbers(account.game.roster, body.game.roster, retiredNumberSet(account.game))
+      body.game.chemistryLocks = sanitizeChemistryLocks(body.game.chemistryLocks, new Set(body.game.roster.map(p => p.id)))
       if (account.game.shared) {
         body.game.reserveStars = account.game.reserveStars
         body.game.aiTeams = account.game.aiTeams

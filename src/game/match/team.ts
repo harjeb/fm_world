@@ -87,7 +87,7 @@ export function toMatchPlayer(player: Player, side: MatchSide, role: MatchPlayer
     cameOff: false,
     yellowCards: 0,
     sentOff: false,
-    stats: { ...emptyPlayerStats(player, side), ...(imprint ? { styleImprintId: imprint.id } : {}) },
+    stats: { ...emptyPlayerStats(player, side), role, ...(imprint ? { styleImprintId: imprint.id } : {}) },
   }
 }
 
@@ -203,6 +203,9 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
     autoSubs: input.autoSubs ? structuredClone(input.autoSubs) : undefined,
     subsUsed: 0,
     ...(input.chemistry && Object.keys(input.chemistry).length ? { chemistry: { ...input.chemistry } } : {}),
+    ...(input.chemistryBonds && Object.keys(input.chemistryBonds).length ? { chemistryBonds: structuredClone(input.chemistryBonds) } : {}),
+    ...(input.chemistryLocks && Object.keys(input.chemistryLocks).length ? { chemistryLocks: structuredClone(input.chemistryLocks) } : {}),
+    ...(input.chemistryBondVersion ? { chemistryBondVersion: input.chemistryBondVersion } : {}),
     ...(side === 'home' && typeof input.stadiumStage === 'number' && input.stadiumStage > 0 ? { stadiumStage: input.stadiumStage } : {}),
     ...(typeof input.weatherStage === 'number' && input.weatherStage > 0 ? { weatherStage: input.weatherStage } : {}),
     ...(side === 'home' && input.weatherHomeAdvantage ? { weatherHomeAdvantage: true } : {}),

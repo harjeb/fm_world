@@ -4,6 +4,7 @@ import type { TourReply } from '../game/tours/tour.worker.ts'
 import { submitTourOnline } from '../online.ts'
 
 import { achievementClaimNotice } from './achievement-rewards.ts'
+import { toggleChemistryLock } from '../game/chemistry.ts'
 import { equipClubCosmetics, kitTemplate, type PublicClubCosmetics } from '../game/club-cosmetics.ts'
 import type { AttrKey, AutoTrainingPresetId, DailyBestXIEntry, DetailedPosition, GameState, Lineup, MatchMentality, MatchRecord, Player, Position, RoleId, SkillId, Tactics, TierDailyBestXI, TierId, TrainingSession } from '../game/types.ts'
 import { cacheGameLocally, cacheOnlineGame, loadGame, saveGame, setTeamPickPending, teamPickPending, upgradeLegacySignatures } from '../game/state.ts'
@@ -4594,6 +4595,20 @@ document.addEventListener('click', async (event) => {
         render()
       }
       break
+    case 'toggle-chemistry-lock': {
+      const partnerId = actionEl.dataset.partner
+      if (playerId && partnerId) {
+        const res = toggleChemistryLock(game, playerId, partnerId)
+        if (!res.ok) {
+          showNotice(res.error ?? '无法切换默契锁定')
+        } else {
+          saveGame(game)
+          showNotice(res.locked ? `已锁定该默契羁绊（${res.count}/3）` : `已取消锁定（${res.count}/3）`)
+        }
+        render()
+      }
+      break
+    }
     case 'detail':
       if (playerId && ui.lineupSlot && ui.screen === 'lineup') {
         // 正在选人时点名字就是换人：和横幅上「点击下面的球员替换」一致，不再弹详情。

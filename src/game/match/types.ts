@@ -172,6 +172,10 @@ export type MatchTeamState = {
   shoutHistory?: MatchShoutRecord[]
   subsUsed: number
   chemistry?: Record<string, number>
+  chemistryBonds?: Record<string, import('../types.ts').PairChemistryBond>
+  chemistryLocks?: Record<string, string[]>
+  /** 1 = 启用按职责小类随机的百分比羁绊（每人最多 3 条，移除旧全属性 +4%）；缺省 = 旧版回放兼容。 */
+  chemistryBondVersion?: 1
 }
 
 export type PitchPoint = { x: number; y: number }
@@ -439,6 +443,9 @@ export type MatchTeamInput = {
   coachBondIds?: readonly string[]
   autoSubs?: AutoSubPlan
   chemistry?: Record<string, number>
+  chemistryBonds?: Record<string, import('../types.ts').PairChemistryBond>
+  chemistryLocks?: Record<string, string[]>
+  chemistryBondVersion?: 1
   slotPreferences?: Partial<Record<string, SlotActionPreferences>>
   /** 锁阵时冻结的满意度效应；键为球员 id。 */
   satisfactionEffects?: Readonly<Record<string, import('../satisfaction-effects.ts').SatisfactionMatchEffect>>

@@ -27,7 +27,7 @@ import { emptyAutoSubs, sanitizeAutoSubPlan, validateAutoSubPlan } from './match
 import { injuryUntil, recordMatchInjuries } from './injury.ts'
 import { economyOf } from './economy.ts'
 import { isCooperativeActivity, isOverseasCampAction, partnerAssignment, trainingDate, trainingOptions, type TrainingActivity } from './training-calendar.ts'
-import { recordTrainingChemistry } from './chemistry.ts'
+import { inferPlayerPrimaryRole, recordTrainingChemistry } from './chemistry.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { leagueMatchClockAt } from './realtime.ts'
 import { eventById } from './data/events.ts'
@@ -411,7 +411,10 @@ export function trainingAction(game: GameState, playerId: string, request: Train
     Object.assign(game.training[prepared.ids[i]], staged[i])
     syncCandidate(game, prepared.ids[i])
   }
-  recordTrainingChemistry(game, trainingPairs, now, game.season.gameDayMs)
+  const trainingRoles: Record<string, import('./types.ts').RoleId> = {}
+  for (const s of game.lineup.starters) trainingRoles[s.playerId] = s.role
+  for (const p of game.roster) if (!trainingRoles[p.id]) trainingRoles[p.id] = inferPlayerPrimaryRole(p)
+  recordTrainingChemistry(game, trainingPairs, now, game.season.gameDayMs, { rolesByPlayer: trainingRoles })
   if (persist) saveGame(game)
   return exchange ? { ...primaryResult!, exchange } : primaryResult!
 }
