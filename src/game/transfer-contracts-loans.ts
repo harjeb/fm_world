@@ -35,7 +35,10 @@ import {
 import {
   YOUNG_STARTER_LOW_SHARE,
   aiUntouchableIds,
+  computeBuyerTransferTax,
   noteAIBuy,
+  recordSeasonTransferSpend,
+  seasonTransferSpendOf,
   transferWindowOpen,
   type ReleaseAssessment,
 } from './transfer-rules.ts'
@@ -534,13 +537,19 @@ export function exerciseLoanBuyOption(
   if (!player) return { ok: false, error: '租入球员不在队中' }
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player, outgoingPlayerIds: [player.id] })
   if (ffpErr) return { ok: false, error: ffpErr }
-  const budget = checkTransferBudget(game, agreement.futureFee)
+  const buyerTax = computeBuyerTransferTax({
+    amount: agreement.futureFee,
+    tier: game.season?.tier,
+    spentBefore: seasonTransferSpendOf(game),
+  })
+  const budget = checkTransferBudget(game, buyerTax.totalCost)
   if (!budget.ok) return budget
   const wageCheck = checkWageCapForSigning(game, player)
   if (!wageCheck.ok) return wageCheck
 
   consumeFfpTransferExemption(game, { incoming: player, outgoingPlayerIds: [player.id] })
-  spendTransferFunds(game, agreement.futureFee)
+  spendTransferFunds(game, buyerTax.totalCost)
+  recordSeasonTransferSpend(game, agreement.futureFee)
   const seller = (aiClubs ?? game.aiClubs)?.[agreement.fromClubId]
   if (seller) seller.economy.balance += agreement.futureFee
 

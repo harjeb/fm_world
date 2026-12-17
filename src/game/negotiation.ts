@@ -68,6 +68,8 @@ export type NegotiationInput = {
   answers: NegotiationAnswers
   clubTier: TierId
   clubId: string
+  /** 博斯曼免签 / 自由市场按基础 CA 计算的硬性最低签字费（与跨级要求取最大值）。 */
+  minFreeSigningFee?: number
 }
 
 export type NegotiationTerms = {
@@ -179,7 +181,9 @@ export function negotiationTerms(input: NegotiationInput): NegotiationTerms {
   const clauseDiscount = hasSweetReleaseClause ? (tierGap > 0 ? 0.15 : 0.10) : 0
   const tierWageMult = 1 + tierGap * 0.15
   const requiredWage = Math.max(500, Math.round((demands.expectedWage * tierWageMult * (1 - clauseDiscount)) / 50) * 50)
-  const requiredSigningFee = tierGap > 0 ? Math.max(demands.expectedSigningFee, Math.round(requiredWage * 38 * 0.20 / 1000) * 1000) : 0
+  const tierSigningFee = tierGap > 0 ? Math.max(demands.expectedSigningFee, Math.round(requiredWage * 38 * 0.20 / 1000) * 1000) : 0
+  const freeSigningFloor = Math.max(0, Math.round(input.minFreeSigningFee ?? 0))
+  const requiredSigningFee = Math.max(tierSigningFee, freeSigningFloor)
 
   const offeredWage = answers.wage ?? demands.expectedWage
   const offeredSigningFee = answers.signingFee ?? requiredSigningFee
@@ -219,11 +223,20 @@ export function negotiationTerms(input: NegotiationInput): NegotiationTerms {
 
   if (offeredSigningFee >= requiredSigningFee && requiredSigningFee > 0) {
     score += 0.08
-    reasons.push(`签字费 ${offeredSigningFee.toLocaleString()} 满足跨级加盟诚意`)
+    reasons.push(
+      freeSigningFloor > tierSigningFee
+        ? `签字费 ${offeredSigningFee.toLocaleString()} 满足高阶球星免签诉求`
+        : `签字费 ${offeredSigningFee.toLocaleString()} 满足跨级加盟诚意`,
+    )
   } else if (requiredSigningFee > 0) {
     score -= 0.18
-    hard.push(`低级别跳板需附带至少 ${requiredSigningFee.toLocaleString()} 签字费`)
-    reasons.push(`期望踢${TIER_LABELS[demands.minTier!]}：需提供 ${requiredSigningFee.toLocaleString()} 签字费与核心定位`)
+    if (freeSigningFloor > tierSigningFee) {
+      hard.push(`高阶球星免签需支付至少 ${requiredSigningFee.toLocaleString()} 签字费`)
+      reasons.push(`高基础 CA 球星免签要求一次性签字费 ≥ ${requiredSigningFee.toLocaleString()}`)
+    } else {
+      hard.push(`低级别跳板需附带至少 ${requiredSigningFee.toLocaleString()} 签字费`)
+      reasons.push(`期望踢${TIER_LABELS[demands.minTier!]}：需提供 ${requiredSigningFee.toLocaleString()} 签字费与核心定位`)
+    }
   }
 
   if (tierGap > 0) {

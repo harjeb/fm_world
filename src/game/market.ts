@@ -23,6 +23,10 @@ import {
   sellerSquadError,
   transferWindowOpen,
   type ReleaseAssessment,
+  computeBuyerTransferTax,
+  recordSeasonTransferSpend,
+  requiredFreeSigningFee,
+  seasonTransferSpendOf,
 } from './transfer-rules.ts'
 export { isSwapOnlySquadBlock, sellerSquadError, transferWindowOpen } from './transfer-rules.ts'
 import { aiTermsForTarget } from './transfer-negotiation.ts'
@@ -321,8 +325,17 @@ export type NegotiationOutcome = MarketOutcome & {
 
 export type { NegotiationAnswers, NegotiationDemands } from './negotiation.ts'
 
-function completeSigning(game: GameState, player: Player, fee: number, seller?: string, answers?: NegotiationAnswers): void {
-  spendTransferFunds(game, fee)
+function completeSigning(
+  game: GameState,
+  player: Player,
+  fee: number,
+  seller?: string,
+  answers?: NegotiationAnswers,
+  extraCost = 0,
+  spendForAllowance = fee,
+): void {
+  spendTransferFunds(game, fee + Math.max(0, extraCost))
+  if (spendForAllowance > 0) recordSeasonTransferSpend(game, spendForAllowance)
   joinRoster(game, player, fee, false, answers)
   recordTransfer(game, player, game.clubName, fee, seller ? 'club' : 'free', seller)
 }
@@ -508,11 +521,13 @@ export function buyFreeAgent(game: GameState, playerId: string): MarketOutcome {
   if (ffpErr) return fail(ffpErr)
   const economy = economyOf(game)
   if (!economy || !validBalance(economy.balance)) return fail('余额数据无效')
-  const budgetCheck = checkTransferBudget(game, price)
+  const freeSigningFee = requiredFreeSigningFee(player, price)
+  const buyerTax = computeBuyerTransferTax({ amount: price, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })
+  const budgetCheck = checkTransferBudget(game, price + freeSigningFee + buyerTax.totalTax)
   if (!budgetCheck.ok) return fail(budgetCheck.error)
   const wageCheck = checkWageCapForSigning(game, player)
   if (!wageCheck.ok) return fail(wageCheck.error)
-  completeSigning(game, player, price)
+  completeSigning(game, player, price, undefined, undefined, freeSigningFee + buyerTax.totalTax, price + freeSigningFee)
   game.freeStars = game.freeStars.filter(p => p.id !== playerId)
   return { ok: true }
 }
@@ -639,12 +654,13 @@ export function buyFromClub(game: GameState, clubId: string, playerId: string): 
   if (!positive(price)) return fail('该球员目前是非卖品')
   const economy = economyOf(game)
   if (!validBalance(economy.balance)) return fail('余额数据无效')
-  const budgetCheck = checkTransferBudget(game, price)
+  const buyerTax = computeBuyerTransferTax({ amount: price, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })
+  const budgetCheck = checkTransferBudget(game, buyerTax.totalCost)
   if (!budgetCheck.ok) return fail(budgetCheck.error)
   const wageCheck = checkWageCapForSigning(game, player)
   if (!wageCheck.ok) return fail(wageCheck.error)
   breakYouthLoyalty(player)
-  completeSigning(game, player, price, team.name)
+  completeSigning(game, player, price, team.name, undefined, buyerTax.totalTax, price)
   team.players = team.players.filter((item) => item.id !== playerId)
   team.starPlayerIds = team.starPlayerIds.filter((id) => id !== playerId)
   team.playerNames = team.playerNames.filter((name) => name !== player.name)

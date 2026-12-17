@@ -14,7 +14,7 @@
  * AI 的赛季买人名额按赛季与每日限额放开：S1–S3 每队每赛季最多 5 人，S4 每队最多 10 人，S5 起半个赛季最多 10 人、全季共 20 人；
  * 同时每支 AI 球队每天（按北京时间 22:30 自由市场日界）最多买进 3 人。竞拍、直接签自由球员、挖人均共用该限额（见 aiSeasonBuyLimit）。
  */
-import { isRealStarValuation } from './pricing.ts'
+import { basePlayerMarketValue, isRealStarValuation } from './pricing.ts'
 import type { AIClubState, AITeam, GameState, Lineup, Player, TierId } from './types.ts'
 import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { caOf } from './ca.ts'
@@ -67,6 +67,38 @@ export const YOUNG_STARTER_LOW_SHARE = 0.35
 export const DEPTH_SHORTAGE_PREMIUM = 0.45
 /** S5 真实 AI 转会成交统一扣除的团结机制与经纪人佣金（直接销毁回收）。 */
 export const TRANSFER_SOLIDARITY_TAX_RATE = 0.08
+/**
+ * S6 买方阶梯转会印花税（超额累进，仅抽买方大额成交，低价免税以保护穷队/弱队）：
+ * - 0 – 300 万：0%
+ * - 300 – 800 万：超额 8%
+ * - 800 – 1,500 万：超额 15%
+ * - > 1,500 万：超额 22%
+ */
+export const BUYER_TRANSFER_STAMP_BRACKETS: ReadonlyArray<{ readonly upTo: number; readonly rate: number }> = [
+  { upTo: 3_000_000, rate: 0 },
+  { upTo: 8_000_000, rate: 0.08 },
+  { upTo: 15_000_000, rate: 0.15 },
+  { upTo: Infinity, rate: 0.22 },
+]
+/** S6 单季累计引援现金支出免税额（按当前联赛级别分档）。 */
+export const TIER_SEASON_TRANSFER_ALLOWANCE: Record<TierId, number> = {
+  division2: 6_000_000,
+  division1: 12_000_000,
+  champions: 20_000_000,
+}
+/** S6 单季累计引援超出免税额后的附加税率。 */
+export const SEASONAL_TRANSFER_SURTAX_RATE = 0.12
+/**
+ * S6 博斯曼免签 / 自由市场签约按基础 CA（门将对等换算后）分档的硬性签字费比例：
+ * - 基础等效 CA <= 250：0%（保护弱队低成本捡漏）
+ * - 基础等效 CA 251 – 275：身价的 10%
+ * - 基础等效 CA >= 276：身价的 20%
+ */
+export const FREE_SIGNING_FEE_CA_BRACKETS: ReadonlyArray<{ readonly maxCa: number; readonly rate: number }> = [
+  { maxCa: 250, rate: 0 },
+  { maxCa: 275, rate: 0.10 },
+  { maxCa: Infinity, rate: 0.20 },
+]
 /** 防短炒门槛：持有至少 20 轮或正式赛出场至少 10 场，否则 AI 最高出价封顶买入价 0.85 倍。 */
 export const SHORT_FLIP_MIN_ROUNDS = 20
 export const SHORT_FLIP_MIN_APPS = 10
@@ -489,6 +521,126 @@ export function applySolidarityTax(grossAmount: number): { gross: number; tax: n
   const gross = Math.max(0, Math.round(grossAmount))
   const tax = Math.round(gross * TRANSFER_SOLIDARITY_TAX_RATE)
   return { gross, tax, net: gross - tax }
+}
+
+export type BuyerTransferTaxBreakdown = {
+  baseAmount: number
+  stampTax: number
+  seasonalSurtax: number
+  totalTax: number
+  totalCost: number
+  tier: TierId
+  seasonAllowance: number
+  spentBefore: number
+  spentAfter: number
+}
+
+/** 计算单笔买方转会阶梯印花税（超额累进，≤ 300 万为 0）。 */
+export function computeBuyerTransferStampTax(amount: number): number {
+  let remaining = Math.max(0, Math.round(amount))
+  let prev = 0
+  let total = 0
+  for (const bracket of BUYER_TRANSFER_STAMP_BRACKETS) {
+    if (remaining <= 0) break
+    const span = bracket.upTo === Infinity ? remaining : Math.max(0, bracket.upTo - prev)
+    const take = Math.min(remaining, span)
+    total += take * bracket.rate
+    remaining -= take
+    prev = bracket.upTo
+  }
+  return Math.round(total)
+}
+
+/** 计算买方综合转会税（单笔阶梯印花税 + 单季累计引援超额附加税），税款直接销毁退出循环。 */
+export function computeBuyerTransferTax(input: {
+  amount: number
+  tier?: TierId
+  spentBefore?: number
+}): BuyerTransferTaxBreakdown {
+  const baseAmount = Math.max(0, Math.round(input.amount))
+  const tier: TierId = input.tier ?? 'division2'
+  const seasonAllowance = TIER_SEASON_TRANSFER_ALLOWANCE[tier] ?? TIER_SEASON_TRANSFER_ALLOWANCE.division2
+  const spentBefore = Math.max(0, Math.round(input.spentBefore ?? 0))
+  const spentAfter = spentBefore + baseAmount
+  const stampTax = computeBuyerTransferStampTax(baseAmount)
+  const excessStart = Math.max(spentBefore, seasonAllowance)
+  const taxableExcess = Math.max(0, spentAfter - excessStart)
+  const seasonalSurtax = Math.round(taxableExcess * SEASONAL_TRANSFER_SURTAX_RATE)
+  const totalTax = stampTax + seasonalSurtax
+  return {
+    baseAmount,
+    stampTax,
+    seasonalSurtax,
+    totalTax,
+    totalCost: baseAmount + totalTax,
+    tier,
+    seasonAllowance,
+    spentBefore,
+    spentAfter,
+  }
+}
+
+/** 读取玩家本赛季已累计的买人现金支出（换季自动归零）。 */
+export function seasonTransferSpendOf(game: Pick<GameState, 'transferLedger' | 'season' | 'world'>): number {
+  const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
+  const record = game.transferLedger?.seasonTransferSpend
+  if (!record || record.seasonIndex !== seasonIndex) return 0
+  return Math.max(0, Math.round(record.amount))
+}
+
+/** 累加玩家本赛季的买人现金支出（不含税款本身，按成交现金计入免税额消耗）。 */
+export function recordSeasonTransferSpend(
+  game: Pick<GameState, 'transferLedger' | 'season' | 'world'>,
+  amount: number,
+): number {
+  const add = Math.max(0, Math.round(amount))
+  const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
+  const ledger = game.transferLedger ?? (game.transferLedger = {
+    installmentsOut: [],
+    installmentsIn: [],
+    addOnsPending: [],
+    sellOnClauses: [],
+    preContracts: [],
+    activeLoans: [],
+  })
+  const prev = ledger.seasonTransferSpend?.seasonIndex === seasonIndex
+    ? Math.max(0, Math.round(ledger.seasonTransferSpend.amount))
+    : 0
+  const next = prev + add
+  ledger.seasonTransferSpend = { seasonIndex, amount: next }
+  return next
+}
+
+/** 按基础等效 CA（门将对等换算后）返回博斯曼免签 / 自由市场硬性签字费比例。 */
+export function freeSigningFeeRateForBaseCa(baseEffectiveCa: number): number {
+  const ca = Math.round(baseEffectiveCa)
+  for (const bracket of FREE_SIGNING_FEE_CA_BRACKETS) {
+    if (ca <= bracket.maxCa) return bracket.rate
+  }
+  return 0.20
+}
+
+/**
+ * 计算博斯曼免签 / 自由市场签约的硬性基础签字费（严格按基础 CA 计算，含门将对等换算）：
+ * - 基础等效 CA <= 250：0
+ * - 基础等效 CA 251–275：基础身价 × 10%（取整到千位）
+ * - 基础等效 CA >= 276：基础身价 × 20%（取整到千位）
+ */
+export function requiredFreeSigningFee(
+  player: Player,
+  baseValueOverride?: number,
+): number {
+  const positions = player.basePositions ?? player.positions
+  const attrs = player.baseAttrs ?? player.attrs
+  const isGk = positions.GK > 0
+  const baseCa = caOf(attrs, isGk)
+  const rate = freeSigningFeeRateForBaseCa(baseCa)
+  if (rate <= 0) return 0
+  const baseValue = baseValueOverride !== undefined
+    ? Math.max(0, baseValueOverride)
+    : basePlayerMarketValue({ ...player, attrs, positions })
+  if (baseValue <= 0) return 0
+  return Math.max(1_000, Math.round((baseValue * rate) / 1_000) * 1_000)
 }
 
 /* ---------- AI 一赛季的买人名额 ---------- */

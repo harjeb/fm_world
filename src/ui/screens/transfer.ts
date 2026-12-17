@@ -16,12 +16,16 @@ import {
   MAX_OFFERS_PER_ROUND,
   MAX_PENDING_OFFERS,
   OFFER_PLAYER_COOLDOWN_HOURS,
+  SEASONAL_TRANSFER_SURTAX_RATE,
   SQUAD_STATUS_LABELS,
   STARTER_HIGH_OFFER_RATIO,
+  TIER_SEASON_TRANSFER_ALLOWANCE,
   TRANSFER_SOLIDARITY_TAX_RATE,
   UNHAPPY_ENERGY_RATE,
   UNHAPPY_HOURS,
   antiFlipCapForPlayer,
+  computeBuyerTransferTax,
+  seasonTransferSpendOf,
   type ReleaseAssessment,
   type SquadStatus,
 } from '../../game/transfer-rules.ts'
@@ -365,17 +369,19 @@ function auctionTab(): string {
   const pageSize = 20
   const pages = Math.max(1, Math.ceil(agents.length / pageSize))
   ui.clubPage = Math.min(ui.clubPage, pages - 1)
+  const spentThisSeason = seasonTransferSpendOf(game)
   const rows = agents.slice(ui.clubPage * pageSize, ui.clubPage * pageSize + pageSize).map(({ player, ca, price: opening }) => {
     const isRegular = !player.starKey && !isTsubasaPlayer(player)
     const retiring = isRetiringThisSeason(game, player)
+    const openingTax = computeBuyerTransferTax({ amount: opening, tier: game.season?.tier, spentBefore: spentThisSeason })
     const disabledReason = retiring
       ? retiringLockReason(player)
       : opening <= 0
         ? '球员估值无效'
         : !canTrade
           ? '比赛进行中不能出价'
-          : totalAvailable < opening
-            ? (committed > 0 ? `可用转会预算与余额合计不足（其他竞拍已占用 ${committed.toLocaleString()}）` : boardTransfer > 0 ? '转会预算与余额合计不足' : '余额不足')
+          : totalAvailable < openingTax.totalCost
+            ? (committed > 0 ? `可用转会预算与余额合计不足（含税需 ${openingTax.totalCost.toLocaleString()}，其他竞拍已占 ${committed.toLocaleString()}）` : boardTransfer > 0 ? `转会预算与余额合计不足（含税需 ${openingTax.totalCost.toLocaleString()}）` : `余额不足（含税需 ${openingTax.totalCost.toLocaleString()}）`)
             : ''
     return `<tr class="clickable" data-action="detail" data-player="${esc(player.id)}" data-key="${esc(player.id)}">
       <td>${playerPositionBadge(player)}</td>
@@ -761,10 +767,16 @@ function boardBudgetStrip(): string {
   const transferPool = Math.max(0, mandate.transferBudget)
   const totalAvail = Math.max(0, transferPool + economy.balance - committed)
   const wages = worldWageBill(game)
+  const tier = game.season?.tier ?? 'division2'
+  const spentThisSeason = seasonTransferSpendOf(game)
+  const seasonAllowance = TIER_SEASON_TRANSFER_ALLOWANCE[tier] ?? TIER_SEASON_TRANSFER_ALLOWANCE.division2
+  const surtaxPct = Math.round(SEASONAL_TRANSFER_SURTAX_RATE * 100)
+  const spendHtml = `<span><small class="muted">本季引援免税额（超额 +${surtaxPct}%）</small><b class="num-text ${spentThisSeason > seasonAllowance ? 'down' : ''}">${spentThisSeason.toLocaleString()} / ${seasonAllowance.toLocaleString()}</b><small class="muted">（单笔 >300 万另收阶梯印花税）</small></span>`
   if (isBoardWageCapReplacedByFfp(game)) {
     const ffpEval = previewGameFfp(game, isOnlineMode() ? onlineState.user?.id : undefined)
     return `<div class="board-budget-strip">
       <span><small class="muted">可用转会预算（优先抵扣）</small><b class="num-text">${transferPool.toLocaleString()}</b><small class="muted">（含自有余额共可买 ${totalAvail.toLocaleString()}${committed > 0 ? ` · 竞拍占 ${committed.toLocaleString()}` : ''}）</small></span>
+      ${spendHtml}
       <span><small class="muted">FFP 薪资帽（S5 统一接管）</small><b class="num-text ${ffpEval.tierLevel >= 3 ? 'down' : ''}">${ffpEval.totalCapHit.toLocaleString()} / ${ffpEval.capLimit.toLocaleString()}</b><small class="${ffpEval.tierLevel >= 2 ? 'down' : 'muted'}">（${ffpEval.tierLevel} 档 · 合同周薪 ${wages.toLocaleString()}/轮）</small></span>
       <button class="btn small ghost" data-action="go-club" data-tab="ffp">查看 FFP 面板</button>
     </div>`
@@ -773,6 +785,7 @@ function boardBudgetStrip(): string {
   const headroom = cap - wages
   return `<div class="board-budget-strip">
     <span><small class="muted">可用转会预算（优先抵扣）</small><b class="num-text">${transferPool.toLocaleString()}</b><small class="muted">（含自有余额共可买 ${totalAvail.toLocaleString()}${committed > 0 ? ` · 竞拍占 ${committed.toLocaleString()}` : ''}）</small></span>
+    ${spendHtml}
     <span><small class="muted">每轮工资 / 有效工资帽</small><b class="num-text ${headroom < 0 ? 'down' : ''}">${wages.toLocaleString()} / ${cap.toLocaleString()}</b><small class="${headroom < 0 ? 'down' : 'muted'}">（${headroom >= 0 ? `余 +${headroom.toLocaleString()}` : `超 ${(-headroom).toLocaleString()}`} · 超帽不可签人）</small></span>
     <button class="btn small ghost" data-action="go-club" data-tab="board">去董事会调滑块</button>
   </div>`

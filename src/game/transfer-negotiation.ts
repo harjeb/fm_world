@@ -15,9 +15,13 @@ import {
   aiUntouchableIds,
   applySolidarityTax,
   assessRelease,
+  computeBuyerTransferTax,
   grantAISaleReplacementCredit,
   isSwapOnlySquadBlock,
   recordAIStarterSale,
+  recordSeasonTransferSpend,
+  requiredFreeSigningFee,
+  seasonTransferSpendOf,
   sellerSquadError,
   type ReleaseAssessment,
 } from './transfer-rules.ts'
@@ -509,7 +513,12 @@ export function submitClubNegotiationRound(input: {
   const evaluated = evaluateStructuredOffer({ game, targetTeam: team, targetPlayer: player, offer, wantedPositions: wanted })
   if (!evaluated.valid) return fail(evaluated.error ?? '报价结构无效')
 
-  const budgetCheck = checkTransferBudget(game, evaluated.upfront)
+  const upfrontTax = computeBuyerTransferTax({
+    amount: evaluated.upfront,
+    tier: game.season?.tier,
+    spentBefore: seasonTransferSpendOf(game),
+  })
+  const budgetCheck = checkTransferBudget(game, upfrontTax.totalCost)
   if (!budgetCheck.ok) return fail(budgetCheck.error)
 
   const { asking, terms } = reservationPriceWithSwap(game, team, player, evaluated.swapWaivesDepthShortage, now)
@@ -616,7 +625,11 @@ export function submitPlayerContractStage(input: {
 
   const offerCash = session.direction === 'pre-contract' ? 0 : Math.max(0, session.currentOffer.upfront)
   const signingFee = Math.max(0, Math.round(answers.signingFee ?? 0))
-  const totalUpfrontNeeded = offerCash + signingFee
+  const tier = game.season?.tier ?? 'division2'
+  const buyerTax = session.direction === 'buy'
+    ? computeBuyerTransferTax({ amount: offerCash, tier, spentBefore: seasonTransferSpendOf(game) })
+    : null
+  const totalUpfrontNeeded = offerCash + signingFee + (buyerTax?.totalTax ?? 0)
   const budgetCheck = checkTransferBudget(game, totalUpfrontNeeded)
   if (!budgetCheck.ok) return { ok: false, error: budgetCheck.error, session }
 
@@ -631,7 +644,7 @@ export function submitPlayerContractStage(input: {
 
   const value = basePlayerMarketValue(player)
   const demands = negotiationDemands(game, player)
-  const tier = game.season?.tier ?? 'division2'
+  const minFreeSigningFee = session.direction === 'pre-contract' ? requiredFreeSigningFee(player) : 0
   const terms = negotiationTerms({
     demands,
     value,
@@ -640,6 +653,7 @@ export function submitPlayerContractStage(input: {
     answers,
     clubTier: tier,
     clubId: 'player',
+    minFreeSigningFee,
   })
 
   session.round += 1
@@ -688,7 +702,10 @@ export function submitPlayerContractStage(input: {
     if (countThisSeason >= MAX_BOSMAN_PRE_CONTRACTS_PER_SEASON) {
       return { ok: false, error: `每赛季最多签订 ${MAX_BOSMAN_PRE_CONTRACTS_PER_SEASON} 份免签预签协议`, session }
     }
-    if (signingFee > 0) spendTransferFunds(game, signingFee)
+    if (signingFee > 0) {
+      spendTransferFunds(game, signingFee)
+      recordSeasonTransferSpend(game, signingFee)
+    }
     ledger.preContracts.push({
       id: `bosman-${seasonIdx}-${player.id}`,
       playerId: player.id,
@@ -714,6 +731,7 @@ export function submitPlayerContractStage(input: {
   // 立即成交
   if (ffpCtx) consumeFfpTransferExemption(game, ffpCtx)
   if (totalUpfrontNeeded > 0) spendTransferFunds(game, totalUpfrontNeeded)
+  if (offerCash + signingFee > 0) recordSeasonTransferSpend(game, offerCash + signingFee)
   const signed = untrainedPlayer(player)
   if (team) breakYouthLoyalty(signed)
   delete signed.marketDay
@@ -843,7 +861,10 @@ export function submitPlayerContractStage(input: {
 
   session.stage = 'agreed'
   session.playerTerms = { role: answers.role, years, wage, signingFee, releaseClause: answers.releaseClause, ...(answers.goal ? { goal: answers.goal } : {}) }
-  session.aiFeedback = `双方正式签字！${signed.name} 加盟本队（合同至第 ${seasonIdx + years} 赛季）。`
+  const taxNote = buyerTax && buyerTax.totalTax > 0
+    ? `（含买方转会税 ${buyerTax.totalTax.toLocaleString()}${buyerTax.seasonalSurtax > 0 ? `，其中超额附加税 ${buyerTax.seasonalSurtax.toLocaleString()}` : ''}）`
+    : ''
+  session.aiFeedback = `双方正式签字！${signed.name} 加盟本队（合同至第 ${seasonIdx + years} 赛季）${taxNote}。`
   return { ok: true, session }
 }
 
@@ -868,7 +889,12 @@ export function startReleaseClauseNegotiation(input: {
   if (!(clause && clause > 0)) {
     return { ok: false, error: `${player.name} 当前合同没有生效的解约金条款` }
   }
-  const budgetCheck = checkTransferBudget(game, clause)
+  const clauseTax = computeBuyerTransferTax({
+    amount: clause,
+    tier: game.season?.tier,
+    spentBefore: seasonTransferSpendOf(game),
+  })
+  const budgetCheck = checkTransferBudget(game, clauseTax.totalCost)
   if (!budgetCheck.ok) return { ok: false, error: budgetCheck.error }
   const demands = negotiationDemands(game, player)
   const session: TransferNegotiationSession = {
@@ -934,6 +960,8 @@ export function startBosmanNegotiation(input: {
     return { ok: false, error: `每赛季最多签订 ${MAX_BOSMAN_PRE_CONTRACTS_PER_SEASON} 份免签预签协议` }
   }
   const demands = negotiationDemands(game, player)
+  const freeSigningFloor = requiredFreeSigningFee(player)
+  const previewSigningFee = Math.max(demands.expectedSigningFee, freeSigningFloor)
   const session: TransferNegotiationSession = {
     id: `bosman-nego-${game.seed}-${player.id}-${now}`,
     direction: 'pre-contract',
@@ -952,10 +980,12 @@ export function startBosmanNegotiation(input: {
       role: demands.role,
       minYears: 3,
       wage: demands.expectedWage,
-      signingFee: demands.expectedSigningFee,
+      signingFee: previewSigningFee,
       needsReleaseClause: demands.asksReleaseClause,
     },
-    aiFeedback: `${player.name} 合同将于本季末到期，0 转会费直接商谈下季免签条款！`,
+    aiFeedback: freeSigningFloor > 0
+      ? `${player.name} 合同将于本季末到期，0 转会费商谈下季免签（高基础 CA 球星需签字费 ≥ ${freeSigningFloor.toLocaleString()}）！`
+      : `${player.name} 合同将于本季末到期，0 转会费直接商谈下季免签条款！`,
     expiresAt: now + 24 * 3600_000,
   }
   ;(game.negotiationSessions ??= []).unshift(session)

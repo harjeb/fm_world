@@ -5,6 +5,7 @@ import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { FFP_START_SEASON, ffpTransferRestrictionError } from './ffp.ts'
 import { recordTransfer } from './transfer-news.ts'
+import { computeBuyerTransferTax, recordSeasonTransferSpend, requiredFreeSigningFee, seasonTransferSpendOf } from './transfer-rules.ts'
 import type { GameState, MarketReport, Player } from './types.ts'
 
 /**
@@ -167,7 +168,8 @@ export function placeBid(market: FreeMarket, game: GameState, accountId: string,
   const committed = committedFunds(market.auctions, accountId, playerId)
   const wageCheck = checkWageCapForSigning(game, player)
   if (!wageCheck.ok) return fail(wageCheck.error)
-  const budgetCheck = checkTransferBudget(game, amount, committed, 0)
+  const bidTax = computeBuyerTransferTax({ amount, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })
+  const budgetCheck = checkTransferBudget(game, bidTax.totalCost, committed, 0)
   if (!budgetCheck.ok) return fail(budgetCheck.error)
   const bid: AuctionBid = { accountId, club: game.clubName, amount, at: now }
   if (!auction) {
@@ -199,7 +201,8 @@ export function placeProxyBid(market: FreeMarket, game: GameState, accountId: st
   const wageCheck = checkWageCapForSigning(game, player)
   if (!wageCheck.ok) return fail(wageCheck.error)
   const committed = committedFunds(market.auctions, accountId, playerId)
-  const budgetCheck = checkTransferBudget(game, maxBid, committed, 0)
+  const proxyTax = computeBuyerTransferTax({ amount: maxBid, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })
+  const budgetCheck = checkTransferBudget(game, proxyTax.totalCost, committed, 0)
   if (!budgetCheck.ok) return fail(budgetCheck.error)
 
   if (!auction) {
@@ -244,12 +247,16 @@ export function directSignRegularFreeAgent(market: FreeMarket, game: GameState, 
   if (game.roster.some((item) => item.id === playerId)) return { ok: false, error: '他已经在你的阵容里' }
   const amount = basePlayerMarketValue(player)
   if (!(amount > 0)) return { ok: false, error: '球员估值无效' }
-  const budgetCheck = checkTransferBudget(game, amount)
+  const freeSigningFee = requiredFreeSigningFee(player, amount)
+  const buyerTax = computeBuyerTransferTax({ amount, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })
+  const totalCost = amount + freeSigningFee + buyerTax.totalTax
+  const budgetCheck = checkTransferBudget(game, totalCost)
   if (!budgetCheck.ok) return { ok: false, error: budgetCheck.error }
   const wageCheck = checkWageCapForSigning(game, player)
   if (!wageCheck.ok) return { ok: false, error: wageCheck.error }
 
-  spendTransferFunds(game, amount)
+  spendTransferFunds(game, totalCost)
+  recordSeasonTransferSpend(game, amount + freeSigningFee)
   joinRoster(game, player, amount, false)
   recordTransfer(game, player, game.clubName, amount, 'free', undefined, now)
   market.pool = market.pool.filter((item) => item.id !== playerId)
@@ -291,8 +298,9 @@ export function settleAuctions(market: FreeMarket, gameOf: (accountId: string) =
         && (ai.available?.(clubId, auction.playerId) ?? ai.balance(clubId)) >= bid.amount
         && ai.canSign(clubId, player, auction, bid)
       const game = gameOf(bid.accountId)
-      return !!game
-        && checkTransferBudget(game, bid.amount).ok
+      if (!game) return false
+      const settleTax = computeBuyerTransferTax({ amount: bid.amount, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })
+      return checkTransferBudget(game, settleTax.totalCost).ok
         && (!player || (!ffpTransferRestrictionError(game, { incoming: player }) && checkWageCapForSigning(game, player).ok))
     })
     const busy = eligible && !isAIBid(eligible.accountId) ? gameOf(eligible.accountId)?.activeMatch : undefined
@@ -305,7 +313,9 @@ export function settleAuctions(market: FreeMarket, gameOf: (accountId: string) =
         ai!.sign(clubId, player, eligible.amount)
       } else {
         const game = gameOf(eligible.accountId)!
-        spendTransferFunds(game, eligible.amount)
+        const settleTax = computeBuyerTransferTax({ amount: eligible.amount, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })
+        spendTransferFunds(game, settleTax.totalCost)
+        recordSeasonTransferSpend(game, eligible.amount)
         joinRoster(game, player, eligible.amount, false)
       }
       market.pool = market.pool.filter((item) => item.id !== player.id)
