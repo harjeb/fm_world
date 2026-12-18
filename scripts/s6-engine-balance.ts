@@ -511,10 +511,11 @@ export function renderDigest(summary: {
   lines.push('')
   lines.push('判定口径：`|Δ|` 的 95% CI 整体落在容差内 = within；p 值为配对 t 的正态近似，`pAdj` 为全部 20 个指标的 Holm–Bonferroni 修正。')
   lines.push('')
-  lines.push('| 场景 | 指标 | n | PES | fast | Δ | 95% CI | pAdj | 显著 | 容差 | 判定 |')
-  lines.push('|---|---|---:|---|---|---|---|---|---:|---|---|')
+  lines.push('| 场景 | 指标 | n | PES | fast | Δ | 95% CI | 相对差 | pAdj | 显著 | 容差 | 判定 |')
+  lines.push('|---|---|---:|---|---|---|---|---|---:|---:|---|---|')
   for (const row of summary.deltas.filter((entry) => entry.scenario === 'mirror65' || entry.scenario === 'world')) {
-    lines.push(`| ${row.scenario} | ${row.label} | ${row.n} | ${row.pesMean} | ${row.fastMean} | ${row.delta} | ${mdCI(row.ci95)} | ${row.pAdjusted === null ? '—' : row.pAdjusted.toExponential(1)} | ${row.significant ? '是' : '否'} | ±${row.tolerance} | ${row.withinTolerance ? 'within' : 'OUT'} |`)
+    const relative = row.relativeDeltaPct === null ? '—' : `${row.relativeDeltaPct.toFixed(1)}% / ${row.relativeTolerance}%`
+    lines.push(`| ${row.scenario} | ${row.label} | ${row.n} | ${row.pesMean} | ${row.fastMean} | ${row.delta} | ${mdCI(row.ci95)} | ${relative} | ${row.pAdjusted === null ? '—' : row.pAdjusted.toExponential(1)} | ${row.significant ? '是' : '否'} | ±${row.tolerance} | ${row.withinTolerance ? 'within' : 'OUT'} |`)
   }
   lines.push('')
   lines.push('## 5. §九 绝对目标判定（docs/match-engine-attribute-skill-rebalance-plan.md §4.2）')

@@ -147,8 +147,10 @@ import { summarizeScenarioEngine, dualEngineDeltas, absoluteChecks, meanCI, holm
 - `absoluteChecks`：按 `docs/match-engine-attribute-skill-rebalance-plan.md §4.2` 的绝对目标
   （总进球 2.8–3.6、射门 18–30、射正 8–14、主客胜率差 ±5pp）逐场景判定（区间整体落入才算 PASS）。
 
-> 仓库里没有独立的「§九 数值表」文档。`stats.ts` 的 `METRICS[].tolerance` 是**本测试提出的双引擎一致性容差**
-> （来源与理由写在各条 `toleranceNote` 里），绝对目标沿用 `§4.2`；报告会明确标注这一点，避免把提议当既有标准。
+> 仓库里没有独立的「§九 数值表」文档。已确认并采用的 §九 阈值为 **|Δ场均总进球| ≤ 0.20**、
+> **射门相对差 ≤ 15%**（由 coordinator 从原目标文档转述，写进 `METRICS[].tolerance` / `relativeTolerance`）；
+> 其余指标的容差是**本测试提出的双引擎一致性容差**（理由写在各条 `toleranceNote` 里，报告会标注为提议）。
+> 绝对目标沿用 `docs/match-engine-attribute-skill-rebalance-plan.md §4.2`。
 
 ---
 

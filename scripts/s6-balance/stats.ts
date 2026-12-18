@@ -120,6 +120,8 @@ export type MetricDef = {
    * 双引擎一致性容差（仓库里没有独立的 §九 数值表，报告里会明确标注这一点）。
    */
   tolerance: number
+  /** 相对容差（%）：|Δ| / |PES 均值| 必须不超过它；用于 §九 的「射门差 ≤15%」类口径。 */
+  relativeTolerance?: number
   toleranceNote: string
 }
 
@@ -129,8 +131,9 @@ export const METRICS: MetricDef[] = [
     label: '场均总进球',
     unit: 'perMatch',
     value: (row) => row.score.home + row.score.away,
-    tolerance: 0.5,
-    toleranceNote: '§4.2 目标 2.8–3.6 球；两引擎差值容差 ±0.5 球（提议）',
+    // §九（coordinator 转述）：两引擎场均总进球差 ≤ 0.20。
+    tolerance: 0.2,
+    toleranceNote: '§九：|Δ总进球| ≤ 0.20（coordinator 转述原目标文档）；§4.2 绝对目标 2.8–3.6 球',
   },
   {
     id: 'shotsTotal',
@@ -138,7 +141,8 @@ export const METRICS: MetricDef[] = [
     unit: 'perMatch',
     value: (row) => row.stats.home.shots + row.stats.away.shots,
     tolerance: 3,
-    toleranceNote: '§4.2 目标 18–30 脚；差值容差 ±3 脚（提议）',
+    relativeTolerance: 15,
+    toleranceNote: '§九：射门相对差 ≤ 15%（coordinator 转述）；绝对容差 ±3 脚（提议）；§4.2 目标 18–30 脚',
   },
   {
     id: 'onTargetTotal',
@@ -547,6 +551,11 @@ export type DeltaRow = {
   pAdjusted: number | null
   significant: boolean
   tolerance: number
+  /** |Δ| / |PES 均值| × 100；PES 均值为 0 或无相对容差时为 null。 */
+  relativeDeltaPct: number | null
+  relativeTolerance: number | null
+  withinRelativeTolerance: boolean | null
+  /** 绝对容差与相对容差同时满足才算 within。 */
   withinTolerance: boolean
   note: string
 }
@@ -584,21 +593,29 @@ export function dualEngineDeltas(rows: MatchRow[], scenarios: string[]): DeltaRo
       const ci = meanCI(values)
       const p = pairedP(values)
       const pAdjusted = adjusted[index]
+      const pesMean = ci.n ? pes.reduce((a, b) => a + b, 0) / pes.length : 0
+      const fastMean = ci.n ? fast.reduce((a, b) => a + b, 0) / fast.length : 0
+      const relativeDeltaPct = def.relativeTolerance && pesMean !== 0 ? (Math.abs(ci.mean) / Math.abs(pesMean)) * 100 : null
+      const withinAbsolute = ci.n > 0 && ci.ci95[0] >= -def.tolerance && ci.ci95[1] <= def.tolerance
+      const withinRelative = def.relativeTolerance && relativeDeltaPct !== null ? relativeDeltaPct <= def.relativeTolerance : null
       out.push({
         scenario,
         metric: def.id,
         label: def.label,
         unit: def.unit,
         n: ci.n,
-        pesMean: ci.n ? round(pes.reduce((a, b) => a + b, 0) / pes.length) : 0,
-        fastMean: ci.n ? round(fast.reduce((a, b) => a + b, 0) / fast.length) : 0,
+        pesMean: round(pesMean),
+        fastMean: round(fastMean),
         delta: ci.mean,
         ci95: ci.ci95,
         p,
         pAdjusted,
         significant: pAdjusted !== null && pAdjusted < 0.05,
         tolerance: def.tolerance,
-        withinTolerance: ci.n > 0 && ci.ci95[0] >= -def.tolerance && ci.ci95[1] <= def.tolerance,
+        relativeDeltaPct: relativeDeltaPct === null ? null : round(relativeDeltaPct),
+        relativeTolerance: def.relativeTolerance ?? null,
+        withinRelativeTolerance: withinRelative,
+        withinTolerance: withinAbsolute && (withinRelative ?? true),
         note: def.toleranceNote,
       })
     })
@@ -647,12 +664,19 @@ export function deviationRanking(deltas: DeltaRow[]): DeviationEntry[] {
   for (const [metric, rows] of byMetric) {
     const usable = rows.filter((row) => row.n > 0)
     if (!usable.length) continue
-    const normalized = usable.map((row) => Math.abs(row.delta) / row.tolerance)
+    const normalized = usable.map((row) => Math.max(
+      Math.abs(row.delta) / row.tolerance,
+      row.relativeTolerance && row.relativeDeltaPct !== null ? row.relativeDeltaPct / row.relativeTolerance : 0,
+    ))
     const sorted = [...normalized].sort((a, b) => a - b)
     const median = sorted.length % 2
       ? sorted[(sorted.length - 1) / 2]
       : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2
-    const worst = usable.reduce((best, row) => (Math.abs(row.delta) / row.tolerance > Math.abs(best.delta) / best.tolerance ? row : best), usable[0])
+    const normOf = (row: DeltaRow) => Math.max(
+      Math.abs(row.delta) / row.tolerance,
+      row.relativeTolerance && row.relativeDeltaPct !== null ? row.relativeDeltaPct / row.relativeTolerance : 0,
+    )
+    const worst = usable.reduce((best, row) => (normOf(row) > normOf(best) ? row : best), usable[0])
     out.push({
       metric,
       label: usable[0].label,
@@ -660,7 +684,7 @@ export function deviationRanking(deltas: DeltaRow[]): DeviationEntry[] {
       tolerance: usable[0].tolerance,
       scenarios: usable.length,
       medianNormalized: round(median, 2),
-      worstNormalized: round(Math.abs(worst.delta) / worst.tolerance, 2),
+      worstNormalized: round(normOf(worst), 2),
       worstScenario: worst.scenario,
       worstDelta: worst.delta,
       worstCi95: worst.ci95,
@@ -863,13 +887,14 @@ export function summaryToCsv(summaries: ScenarioEngineSummary[]): string {
 }
 
 export function deltasToCsv(deltas: DeltaRow[]): string {
-  const header = ['scenario', 'metric', 'label', 'unit', 'n', 'pesMean', 'fastMean', 'delta', 'ciLow', 'ciHigh', 'p', 'pAdjusted', 'significant', 'tolerance', 'withinTolerance']
+  const header = ['scenario', 'metric', 'label', 'unit', 'n', 'pesMean', 'fastMean', 'delta', 'ciLow', 'ciHigh', 'p', 'pAdjusted', 'significant', 'tolerance', 'relativeDeltaPct', 'relativeTolerance', 'withinTolerance']
   const lines = [header.join(',')]
   for (const row of deltas) {
     lines.push([
       row.scenario, row.metric, row.label, row.unit, row.n,
       row.pesMean, row.fastMean, row.delta, row.ci95[0], row.ci95[1], row.p ?? '', row.pAdjusted ?? '',
-      row.significant ? 'yes' : 'no', row.tolerance, row.withinTolerance ? 'yes' : 'no',
+      row.significant ? 'yes' : 'no', row.tolerance, row.relativeDeltaPct ?? '', row.relativeTolerance ?? '',
+      row.withinTolerance ? 'yes' : 'no',
     ].map(csvCell).join(','))
   }
   return lines.join('\n')
