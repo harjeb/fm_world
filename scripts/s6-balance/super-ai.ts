@@ -118,7 +118,7 @@ type DecisionStory = {
 const drain = (from: number, to: number) => (minute: number) =>
   minute <= 0 ? from : from + ((to - from) * Math.min(90, minute)) / 90
 
-const STORIES: DecisionStory[] = [
+export const DECISION_STORIES: DecisionStory[] = [
   {
     id: 'lead2-protect',
     label: '领先2球降速保体',
@@ -230,7 +230,7 @@ function scoreDiffAt(story: DecisionStory, minute: number): number {
   return diff
 }
 
-function runDecisionStory(story: DecisionStory, conserveStamina: boolean): DecisionRun {
+export function runDecisionStory(story: DecisionStory, conserveStamina: boolean): DecisionRun {
   const rules: MatchPlanRule[] = buildSuperAiMatchPlanRules(conserveStamina)
   let state: MatchPlanRuleRuntimeState | undefined
   const firings: Firing[] = []
@@ -1039,128 +1039,140 @@ function writeOut(name: string, content: string): void {
 
 /* ==================== main ==================== */
 
-const started = Date.now()
-const decisions: DecisionRun[] = []
-const hardening: HardeningRun[] = []
-const autoSubs: AutoSubSnapshot[] = []
-const schedule = runScheduleSnapshots()
+/* ==================== 入口（被测试 import 时不执行） ==================== */
 
-if (shouldRun('decisions')) {
-  for (const story of STORIES) {
-    for (const conserve of [false, true]) decisions.push(runDecisionStory(story, conserve))
+function isMainModule(): boolean {
+  const entry = process.argv[1]?.replace(/\\/g, '/')
+  return Boolean(entry && entry.endsWith('/super-ai.ts'))
+}
+
+if (isMainModule()) {
+  const started = Date.now()
+  const decisions: DecisionRun[] = []
+  const hardening: HardeningRun[] = []
+  const autoSubs: AutoSubSnapshot[] = []
+  const schedule = runScheduleSnapshots()
+
+  if (shouldRun('decisions')) {
+    for (const story of DECISION_STORIES) {
+      for (const conserve of [false, true]) decisions.push(runDecisionStory(story, conserve))
+    }
   }
-}
-if (shouldRun('decisions')) {
-  hardening.push(...runHardeningSnapshots())
-  autoSubs.push(...runAutoSubSnapshots())
-}
-
-let observations: MatchObservation[] = []
-let controls: IdentityControl[] = []
-if (shouldRun('engine')) {
-  const res = runEngineScenarios()
-  observations = res.observations
-  controls = res.controls
-}
-const consistency = shouldRun('consistency') ? runConsistency(Math.max(2, Math.min(PAIRS, 6))) : []
-const wiring = shouldRun('wiring') ? runWiringProbe() : []
-const aggregates = aggregate(observations)
-const deltas = pairedDeltas(observations)
-const sourceScan = shouldRun('audit') ? scanEngineSources() : []
-
-const decisionCsv = decisions.flatMap((run) => {
-  const rows: Record<string, unknown>[] = []
-  for (const firing of run.firings) {
-    rows.push({
-      storyId: run.storyId,
-      scenario: run.scenario,
-      conserveStamina: run.conserveStamina,
-      shootoutOffsetDiff: run.shootoutOffsetDiff,
-      minute: firing.minute,
-      ruleId: firing.ruleId,
-      ruleName: firing.ruleName,
-      mentality: firing.mentality,
-      action: firing.actionKeys.join(';'),
-      recoveredToBase: firing.recoveredToBase,
-    })
+  if (shouldRun('decisions')) {
+    hardening.push(...runHardeningSnapshots())
+    autoSubs.push(...runAutoSubSnapshots())
   }
-  return rows
-})
-const observationCsv: Record<string, unknown>[] = observations.map((row) => ({
-  scenario: row.scenario,
-  engine: row.engine,
-  pair: row.pair,
-  leg: row.leg,
-  seed: row.seed,
-  superSide: row.superSide,
-  goalsFor: row.goalsFor,
-  goalsAgainst: row.goalsAgainst,
-  shotsFor: row.shotsFor,
-  shotsOnTargetFor: row.shotsOnTargetFor,
-  xgFor: row.xgFor,
-  possessionFor: row.possessionFor,
-  ruleFirings: row.ruleFirings.length,
-  rules: row.ruleFirings.map((f) => `${f.ruleName}@${f.minute}'`).join('|'),
-  subs: row.subs.length,
-  subMinutes: row.subs.map((s) => `${s.minute}${s.autoReason ? `(${s.autoReason})` : ''}`).join('|'),
-  shouts: row.shouts.length,
-  recoveredAt: row.recoveredAtMinute,
-}))
 
-const payload = {
-  generatedAt: new Date().toISOString(),
-  seedBase: SEED_BASE,
-  pairs: PAIRS,
-  engines: ENGINES,
-  wallMs: Date.now() - started,
-  decisions,
-  hardening,
-  autoSubs,
-  schedule,
-  observations,
-  aggregates,
-  deltas,
-  controls,
-  consistency,
-  wiring,
-  sourceScan,
-  notes: [
-    '决策层与赛前层都是纯函数 + 固定快照，不调用任何外部 LLM。',
-    '引擎层两套引擎均按 scripts/s6-balance/README.md §2 的正式赛参数运行（PES 直播 / fast rulesVersion 2）。',
-    'fast 引擎不读 matchPlanRules（src/game/match/engine.ts 的 applyMatchPlans 只处理 matchPlan 与 aiCoach），因此规则触发次数为 0 属于引擎差异，不是本脚本没跑。',
-    'hidden-bonus control：同一份决策以 super / manual 两种方式挂载，同种子结果必须逐位一致。',
-  ],
+  let observations: MatchObservation[] = []
+  let controls: IdentityControl[] = []
+  if (shouldRun('engine')) {
+    const res = runEngineScenarios()
+    observations = res.observations
+    controls = res.controls
+  }
+  const consistency = shouldRun('consistency') ? runConsistency(Math.max(2, Math.min(PAIRS, 6))) : []
+  const wiring = shouldRun('wiring') ? runWiringProbe() : []
+  const aggregates = aggregate(observations)
+  const deltas = pairedDeltas(observations)
+  const sourceScan = shouldRun('audit') ? scanEngineSources() : []
+
+  const decisionCsv = decisions.flatMap((run) => {
+    const rows: Record<string, unknown>[] = []
+    for (const firing of run.firings) {
+      rows.push({
+        storyId: run.storyId,
+        scenario: run.scenario,
+        conserveStamina: run.conserveStamina,
+        shootoutOffsetDiff: run.shootoutOffsetDiff,
+        minute: firing.minute,
+        ruleId: firing.ruleId,
+        ruleName: firing.ruleName,
+        mentality: firing.mentality,
+        action: firing.actionKeys.join(';'),
+        recoveredToBase: firing.recoveredToBase,
+      })
+    }
+    return rows
+  })
+  const observationCsv: Record<string, unknown>[] = observations.map((row) => ({
+    scenario: row.scenario,
+    engine: row.engine,
+    pair: row.pair,
+    leg: row.leg,
+    seed: row.seed,
+    superSide: row.superSide,
+    goalsFor: row.goalsFor,
+    goalsAgainst: row.goalsAgainst,
+    shotsFor: row.shotsFor,
+    shotsOnTargetFor: row.shotsOnTargetFor,
+    xgFor: row.xgFor,
+    possessionFor: row.possessionFor,
+    ruleFirings: row.ruleFirings.length,
+    rules: row.ruleFirings.map((f) => `${f.ruleName}@${f.minute}'`).join('|'),
+    subs: row.subs.length,
+    subMinutes: row.subs.map((s) => `${s.minute}${s.autoReason ? `(${s.autoReason})` : ''}`).join('|'),
+    shouts: row.shouts.length,
+    recoveredAt: row.recoveredAtMinute,
+  }))
+
+  const payload = {
+    generatedAt: new Date().toISOString(),
+    seedBase: SEED_BASE,
+    pairs: PAIRS,
+    engines: ENGINES,
+    wallMs: Date.now() - started,
+    decisions,
+    hardening,
+    autoSubs,
+    schedule,
+    observations,
+    aggregates,
+    deltas,
+    controls,
+    consistency,
+    wiring,
+    sourceScan,
+    notes: [
+      '决策层与赛前层都是纯函数 + 固定快照，不调用任何外部 LLM。',
+      '引擎层两套引擎均按 scripts/s6-balance/README.md §2 的正式赛参数运行（PES 直播 / fast rulesVersion 2）。',
+      'fast 引擎不读 matchPlanRules（src/game/match/engine.ts 的 applyMatchPlans 只处理 matchPlan 与 aiCoach），因此规则触发次数为 0 属于引擎差异，不是本脚本没跑。',
+      'hidden-bonus control：同一份决策以 super / manual 两种方式挂载，同种子结果必须逐位一致。',
+    ],
+  }
+
+  writeOut(`${OUT_NAME}.json`, JSON.stringify(payload, null, 2))
+  writeOut(`${OUT_NAME}.csv`, toCsv([...decisionCsv, ...observationCsv]))
+
+  /* ---- 控制台摘要 ---- */
+  const line = (s: string) => process.stdout.write(`${s}\n`)
+  line(`[s6 super-ai] seed=${SEED_BASE} pairs=${PAIRS} engines=${ENGINES.join(',')} wall=${r2((Date.now() - started) / 1000)}s`)
+  line(`[s6 super-ai] decisions=${decisions.length} stories, engine rows=${observations.length}, controls=${controls.length}`)
+  for (const run of decisions.filter((d) => !d.conserveStamina)) {
+    const triggers = Object.entries(run.firstTriggerMinute)
+      .map(([id, minute]) => `${id}=${minute === null ? '未触发' : `${minute}'`}`)
+      .join(' ')
+    line(`  ${run.storyId.padEnd(30)} ${triggers}`)
+  }
+  for (const agg of aggregates) {
+    line(
+      `  ${agg.scenario.padEnd(30)} ${agg.engine} n=${agg.n} 进球=${agg.goalsFor.mean} [${agg.goalsFor.ci95.join(',')}] ` +
+      `规则触发/场=${agg.ruleFiringsPerMatch.mean} 换人/场=${agg.subsPerMatch.mean} 喊话/场=${agg.shoutsPerMatch.mean}`,
+    )
+  }
+  line(`[s6 super-ai] 隐藏加成对照 identical=${controls.filter((c) => c.identical).length}/${controls.length}`)
+  for (const row of consistency) {
+    line(
+      `  consistency ${row.engine} seed=${row.seed} 进球(stat/log)=${row.goalsStatHome + row.goalsStatAway}/${row.goalsLogHome + row.goalsLogAway} ` +
+      `射门(stat/log)=${row.shotsStatHome + row.shotsStatAway}/${row.shotsLogHome + row.shotsLogAway} 控球和=${row.possessionSum} ` +
+      `planEntries=${row.aiPlanTacticEntries} aiCoachEntries=${row.aiCoachEntries}`,
+    )
+  }
+  for (const probe of wiring) {
+    line(`  wiring ${probe.engine} seed=${probe.seed} ${probe.score} planTactic=${probe.planTactics} aiCoachTactic=${probe.aiCoachTactics} subs=${probe.subInstructions}`)
+  }
+  for (const scan of sourceScan) line(`  scan ${scan.file}: ${scan.hits.length} 命中`)
+  line(`[s6 super-ai] out → ${OUT_DIR}`)
+
 }
 
-writeOut(`${OUT_NAME}.json`, JSON.stringify(payload, null, 2))
-writeOut(`${OUT_NAME}.csv`, toCsv([...decisionCsv, ...observationCsv]))
-
-/* ---- 控制台摘要 ---- */
-const line = (s: string) => process.stdout.write(`${s}\n`)
-line(`[s6 super-ai] seed=${SEED_BASE} pairs=${PAIRS} engines=${ENGINES.join(',')} wall=${r2((Date.now() - started) / 1000)}s`)
-line(`[s6 super-ai] decisions=${decisions.length} stories, engine rows=${observations.length}, controls=${controls.length}`)
-for (const run of decisions.filter((d) => !d.conserveStamina)) {
-  const triggers = Object.entries(run.firstTriggerMinute)
-    .map(([id, minute]) => `${id}=${minute === null ? '未触发' : `${minute}'`}`)
-    .join(' ')
-  line(`  ${run.storyId.padEnd(30)} ${triggers}`)
-}
-for (const agg of aggregates) {
-  line(
-    `  ${agg.scenario.padEnd(30)} ${agg.engine} n=${agg.n} 进球=${agg.goalsFor.mean} [${agg.goalsFor.ci95.join(',')}] ` +
-    `规则触发/场=${agg.ruleFiringsPerMatch.mean} 换人/场=${agg.subsPerMatch.mean} 喊话/场=${agg.shoutsPerMatch.mean}`,
-  )
-}
-line(`[s6 super-ai] 隐藏加成对照 identical=${controls.filter((c) => c.identical).length}/${controls.length}`)
-for (const row of consistency) {
-  line(
-    `  consistency ${row.engine} seed=${row.seed} 进球(stat/log)=${row.goalsStatHome + row.goalsStatAway}/${row.goalsLogHome + row.goalsLogAway} ` +
-    `射门(stat/log)=${row.shotsStatHome + row.shotsStatAway}/${row.shotsLogHome + row.shotsLogAway} 控球和=${row.possessionSum} ` +
-    `planEntries=${row.aiPlanTacticEntries} aiCoachEntries=${row.aiCoachEntries}`,
-  )
-}
-for (const probe of wiring) {
-  line(`  wiring ${probe.engine} seed=${probe.seed} ${probe.score} planTactic=${probe.planTactics} aiCoachTactic=${probe.aiCoachTactics} subs=${probe.subInstructions}`)
-}
-for (const scan of sourceScan) line(`  scan ${scan.file}: ${scan.hits.length} 命中`)
-line(`[s6 super-ai] out → ${OUT_DIR}`)
+export { aggregate, runDecisionStory as evaluateDecisionStory, runHardeningSnapshots, runAutoSubSnapshots, runScheduleSnapshots }
