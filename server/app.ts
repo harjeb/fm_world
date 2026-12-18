@@ -2026,6 +2026,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (countAuctions && market.auctions.length) {
       const poolById = new Map(market.pool.map(p => [p.id, p]))
       for (const auction of market.auctions) {
+        if (!auction.bids.length) continue
         const lead = leadingBid(auction), buyer = aiClubIdOf(lead.accountId)
         const player = buyer && poolById.get(auction.playerId)
         if (!buyer || !player) continue
@@ -6225,15 +6226,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         price: minimumBid(player, auction),
       }
     })
-    ;(view.market as Record<string, unknown>).auctions = market.auctions.map((auction) => ({
-      playerId: auction.playerId,
-      playerName: auction.playerName,
-      endsAt: auction.endsAt,
-      secondsLeft: Math.max(0, Math.ceil((auction.endsAt - now()) / 1000)),
-      currentBid: leadingBid(auction).amount,
-      leadingClub: leadingBid(auction).club,
-      leadingIsYou: leadingBid(auction).accountId === account.id,
-    }))
+    ;(view.market as Record<string, unknown>).auctions = market.auctions.map((auction) => {
+      const lead = auction.bids.length ? leadingBid(auction) : null
+      return {
+        playerId: auction.playerId,
+        playerName: auction.playerName,
+        endsAt: auction.endsAt,
+        secondsLeft: Math.max(0, Math.ceil((auction.endsAt - now()) / 1000)),
+        currentBid: lead ? lead.amount : (auction.listing?.askingPrice ?? 0),
+        leadingClub: lead ? lead.club : (auction.listing?.sellerClubName ?? ''),
+        leadingIsYou: lead ? lead.accountId === account.id : false,
+      }
+    })
     // 转会页“最近成交”：谁以多少钱签下了谁，或者流拍。
     ;(view.market as Record<string, unknown>).recentDeals = market.log.slice(0, 8)
     return view

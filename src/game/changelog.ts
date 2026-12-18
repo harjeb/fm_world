@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.4.8'
+export const APP_VERSION = 'v1.4.9'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.4.9',
+    date: '2026-12-18',
+    headline: '优化 AI 球队买人与定价逻辑，修复转会报价与球探报告异常',
+    summary: '优化 AI 俱乐部在转会市场的选人比价与定价逻辑，修复市场挂牌无人出价时接受报价报错及球探报告无法删除的问题。',
+    items: [
+      {
+        badge: 'AI 转会',
+        tone: 'gold',
+        title: '优化 AI 球队买人与定价逻辑',
+        desc: 'AI 俱乐部在评估转会目标时，现会综合对比市场上其他可签球员的性价比后再决定是否竞价，并同步优化新援买入后的转售定价逻辑。',
+      },
+      {
+        badge: '问题修复',
+        tone: 'warn',
+        title: '修复接受报价报错与球探报告删除问题',
+        desc: '修复存在无人出价的市场挂牌时，接受转会报价出现服务器内部错误的问题；同步修复球探报告点击删除后无法真正移除的问题。',
+      },
+    ],
+  },
   {
     version: 'v1.4.8',
     date: '2026-12-18',

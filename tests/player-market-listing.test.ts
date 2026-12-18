@@ -15,7 +15,7 @@ import {
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
 import { createAIClub } from '../src/game/ai-club.ts'
 import { createInitialGame } from '../src/game/state.ts'
-import { aiBuyDayOf } from '../src/game/transfer-rules.ts'
+import { aiBuyDayOf, assessRelease } from '../src/game/transfer-rules.ts'
 
 describe('全服俱乐部市场挂牌（24h 展示 / 出价后 2h 成交 / 80%-150% 起拍 / 48h 冷却）', () => {
   it('校验 80%–150% 起拍区间、无人出价可撤回、有人出价后缩短至 2 小时且锁定不可撤回', () => {
@@ -150,5 +150,87 @@ describe('全服俱乐部市场挂牌（24h 展示 / 出价后 2h 成交 / 80%-1
     const listingAuction = market.auctions.find((a) => a.playerId === star.id)
     expect(listingAuction?.bids.some((b) => b.accountId === `ai:${aiTeam.id}`)).toBe(true)
     expect(market.auctions.some((a) => a.playerId === freeAgent.id)).toBe(false)
+  })
+
+  it('AI 买入新援后底价锚定买入价（本季 1.15× / 次季 1.05×），防高卖低买套利', () => {
+    const game = createInitialGame(66666, '测试队')
+    const team = game.aiTeams[0]
+    const fringe = structuredClone(team.players.find((p) => !team.lineup.starters.some((s) => s.playerId === p.id))!)
+    fringe.acquiredMeta = { acquiredFee: 5_000_000, acquiredSeason: 5, acquiredRound: 10 }
+    // 冷板凳原本只加 3%（约 309 万），但因为刚花 500 万买进，本季底价保底 ≥ 575 万，次季 ≥ 525 万
+    const sameSeason = assessRelease({
+      player: fringe,
+      lineup: team.lineup,
+      value: 3_000_000,
+      untouchable: false,
+      seasonIndex: 5,
+      round: 12,
+    })
+    expect(sameSeason.asking).toBeGreaterThanOrEqual(5_750_000)
+
+    const nextSeason = assessRelease({
+      player: fringe,
+      lineup: team.lineup,
+      value: 3_000_000,
+      untouchable: false,
+      seasonIndex: 6,
+      round: 5,
+    })
+    expect(nextSeason.asking).toBeGreaterThanOrEqual(5_250_000)
+  })
+
+  it('自由市场存在同位置同 CA 更便宜球员时，AI 不高价接盘玩家挂牌；移除便宜替代后才出价', () => {
+    const seller = createInitialGame(77777, '卖家队')
+    seller.season.index = 5
+    if (seller.world) seller.world.seasonIndex = 5
+
+    const star = structuredClone(seller.aiTeams[0].players.find((p) => p.positions.GK === 0)!)
+    star.id = 'listed-overpriced-star'
+    star.age = 24
+    seller.roster.push(star)
+
+    // 同位置同 CA 的自由市场球员（100% 底价），而玩家把 star 挂在 115% 起拍
+    const cheaperFree = structuredClone(star)
+    cheaperFree.id = 'cheaper-same-ca-free-agent'
+
+    const aiTeam = structuredClone(seller.aiTeams[1])
+    aiTeam.players = aiTeam.players.filter((p) => p.id !== star.id)
+    const aiState = createAIClub(aiTeam, 'champions', 88888)
+    aiState.economy.balance = 120_000_000
+    const now = 1_700_000_000_000
+    const buyDay = aiBuyDayOf(now, 0)
+    // AI 名额用完，只看玩家挂牌，但比价仍应识别自由市场更便宜替代人选
+    aiState.transfers = { season: 5, buys: 20, firstHalfBuys: 10, secondHalfBuys: 10, dayIndex: buyDay, dayBuys: 3 }
+
+    const { value } = playerListingPriceRange(seller, star)
+    const higherAsk = Math.round((value * 1.15) / 1000) * 1000
+    const market: FreeMarket = { pool: [cheaperFree], auctions: [], log: [], version: 1 }
+    expect(createPlayerListing(market, seller, 'seller-1', star.id, higherAsk, now).ok).toBe(true)
+
+    const blocked = runAIAuctionMarket(
+      market,
+      [{ id: aiTeam.id, name: aiTeam.name, tier: 'champions', team: aiTeam, state: aiState }],
+      5,
+      now + 60_000,
+      () => true,
+      25,
+      88888,
+      0,
+    )
+    expect(blocked.bids).toBe(0)
+
+    // 移除便宜自由球员后，AI 找不到更便宜替代品，正常对玩家挂牌出价
+    market.pool = []
+    const unblocked = runAIAuctionMarket(
+      market,
+      [{ id: aiTeam.id, name: aiTeam.name, tier: 'champions', team: aiTeam, state: aiState }],
+      5,
+      now + 120_000,
+      () => true,
+      25,
+      88888,
+      0,
+    )
+    expect(unblocked.bids).toBeGreaterThanOrEqual(1)
   })
 })

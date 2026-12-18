@@ -1,13 +1,16 @@
-import { AI_SQUAD_LIMIT, aiBidFor } from './ai-club.ts'
+import { AI_SQUAD_LIMIT, aiBidFor, primaryPosition } from './ai-club.ts'
 import { aiRecruitmentContext, rankAIRecruitmentCandidates } from './ai-recruitment.ts'
 import { aiAuctionCommitmentId, type AITransferCommitment } from './ai-transfer-commitments.ts'
 import { aiClubIdOf, aiMaxBidsForSeason, auctionRaiseFee, leadingBid, minimumBid, minimumBidFromValue, placeAIBid, type Auction, type FreeMarket } from './auction.ts'
 import { caOf } from './ca.ts'
 import { untrainedPlayer } from './cards.ts'
+import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { FFP_START_SEASON, aiFfpAllowsSigning } from './ffp.ts'
 import { TIER_RANK, negotiationDemands } from './negotiation.ts'
+import { basePlayerMarketValue } from './pricing.ts'
+import { isRetiringThisSeason } from './retirement.ts'
 import { derivedRng } from './rng.ts'
-import { aiBuyDayOf } from './transfer-rules.ts'
+import { aiBuyDayOf, aiUntouchableIds, assessRelease } from './transfer-rules.ts'
 import type { MarketClub } from './transfers.ts'
 import type { GameState, Player, TierId } from './types.ts'
 
@@ -72,6 +75,52 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
     }
   }
   const hasClubListings = market.auctions.some(a => Boolean(a.listing) && a.endsAt > now)
+  // 存在玩家俱乐部挂牌时，预构建同位置更便宜的「自由市场 / 其他 AI 俱乐部可售球员」比价索引：
+  // 若市面上已有同位置、原始 CA 不低于挂牌球员且价格更低的可买替代人选，AI 不会高价接盘玩家挂牌。
+  const freeAltByPos = new Map<string, Array<{ playerId: string; ca: number; price: number }>>()
+  const clubAltByPos = new Map<string, Array<{ clubId: string; ca: number; price: number }>>()
+  if (hasClubListings) {
+    for (const t of targets) {
+      if (!t.value || auctions.get(t.player.id)?.listing) continue
+      const pos = primaryPosition(t.player)
+      const a = auctions.get(t.player.id)
+      const altPrice = a ? minimumBidFromValue(t.value, a) : t.value
+      const list = freeAltByPos.get(pos) ?? []
+      list.push({ playerId: t.player.id, ca: t.ca, price: altPrice })
+      freeAltByPos.set(pos, list)
+    }
+    for (const other of clubs) {
+      const untouchables = aiUntouchableIds(other.team)
+      for (const p of other.team.players) {
+        if (untouchables.has(p.id) || p.loan || isTsubasaPlayer(p) || isRetiringThisSeason(season, p)) continue
+        const otherVal = basePlayerMarketValue(p)
+        if (!(otherVal > 0)) continue
+        const terms = assessRelease({
+          player: p,
+          lineup: other.team.lineup,
+          value: otherVal,
+          untouchable: false,
+          seasonIndex: season,
+          round,
+        })
+        if (terms.asking === null || !(terms.asking > 0)) continue
+        const pos = primaryPosition(p)
+        const otherCa = caOf(p.baseAttrs ?? p.attrs, (p.basePositions ?? p.positions).GK > 0)
+        const list = clubAltByPos.get(pos) ?? []
+        list.push({ clubId: other.id, ca: otherCa, price: terms.asking })
+        clubAltByPos.set(pos, list)
+      }
+    }
+  }
+  const hasCheaperEquivalent = (buyerClubId: string, player: Player, playerCa: number, listingPrice: number): boolean => {
+    const pos = primaryPosition(player)
+    const minCa = playerCa - 2
+    const freeAlts = freeAltByPos.get(pos)
+    if (freeAlts?.some((alt) => alt.playerId !== player.id && alt.ca >= minCa && alt.price < listingPrice)) return true
+    const clubAlts = clubAltByPos.get(pos)
+    if (clubAlts?.some((alt) => alt.clubId !== buyerClubId && alt.ca >= minCa && alt.price < listingPrice)) return true
+    return false
+  }
   for (const club of orderedClubs) {
     const id = `ai:${club.id}`
     const maxBids = aiMaxBidsForSeason(season, club.state.economy.balance)
@@ -101,7 +150,8 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
       }
       if (!candidates.length) break
       let placed = false
-      for (const { candidate: { player, price, value, auction }, priority } of rankAIRecruitmentCandidates(context, candidates)) {
+      for (const { candidate: { player, price, value, ca, auction }, priority } of rankAIRecruitmentCandidates(context, candidates)) {
+        if (auction?.listing && hasCheaperEquivalent(club.id, player, ca, price)) continue
         if (!aiFfpAllowsSigning(club.state, player, priority === 'starter' || priority === 'backup')) continue
         if (demandsMinTierCache && demandsGame) {
           let minTier = demandsMinTierCache.get(player.id)

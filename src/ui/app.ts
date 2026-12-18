@@ -257,12 +257,14 @@ function announceMarket(previous: Auction[], previousLog: AuctionResult[]): void
   const me = onlineState.user?.id
   const before = new Map(previous.map((auction) => [auction.playerId, auction]))
   for (const auction of marketState.auctions) {
+    if (!auction.bids.length) continue
     const lead = leadingBid(auction)
     const old = before.get(auction.playerId)
-    if (old && leadingBid(old).accountId === me && lead.accountId !== me) {
+    const oldLead = old?.bids.length ? leadingBid(old) : null
+    if (oldLead && oldLead.accountId === me && lead.accountId !== me) {
       ui.notice = `你对 ${auction.playerName} 的出价被 ${lead.club} 超过了，现价 ${lead.amount.toLocaleString()}。`
-    } else if (!old && lead.accountId !== me && ui.screen !== 'match') {
-      ui.notice = `全服通告：${lead.club} 对 ${auction.playerName} 出价 ${lead.amount.toLocaleString()}，竞拍开始，1 小时后落槌。`
+    } else if ((!old || !oldLead) && lead.accountId !== me && ui.screen !== 'match') {
+      ui.notice = `全服通告：${lead.club} 对 ${auction.playerName} 出价 ${lead.amount.toLocaleString()}，竞拍开始，${auction.listing ? '2' : '1'} 小时后落槌。`
     }
   }
   const known = new Set(previousLog.map((item) => `${item.playerId}|${item.at}`))
