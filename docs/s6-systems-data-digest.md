@@ -157,6 +157,34 @@
 - 4-4-2（2 前锋）：pes xgΔ 0.062 ptsΔ 0.063；fast xgΔ 0.056 ptsΔ 0.013
 - 4-1-4-1（1 前锋）：pes xgΔ -0.003 ptsΔ 0.250；fast xgΔ 0.068 ptsΔ 0.038
 
+## §七 技能品阶配对差（同种子；xgA 差，95% bootstrap CI）
+- skill-through_ball-gold − skill-through_ball-none（pes）：xgΔ 0.102 [-0.166, 0.364]，n=16
+- skill-through_ball-gold − skill-through_ball-none（fast）：xgΔ -0.113 [-0.281, 0.043]，n=80
+- skill-through_ball-rainbow − skill-through_ball-none（pes）：xgΔ 0.102 [-0.175, 0.389]，n=16
+- skill-through_ball-rainbow − skill-through_ball-none（fast）：xgΔ -0.09 [-0.256, 0.065]，n=80
+- skill-through_ball-dup − skill-through_ball-none（pes）：xgΔ 0 [0, 0]，n=16
+- skill-through_ball-dup − skill-through_ball-none（fast）：xgΔ 0 [0, 0]，n=80
+- skill-wing_cross-rainbow − skill-wing_cross-none（pes）：xgΔ 0.138 [-0.173, 0.435]，n=16
+- skill-wing_cross-rainbow − skill-wing_cross-none（fast）：xgΔ -0.101 [-0.264, 0.073]，n=80
+- skill-cb_intercept-rainbow − skill-cb_intercept-none（pes）：xgΔ 0.133 [-0.256, 0.587]，n=16
+- skill-cb_intercept-rainbow − skill-cb_intercept-none（fast）：xgΔ -0.037 [-0.213, 0.129]，n=80
+- skill-st_breakaway-rainbow − skill-st_breakaway-none（pes）：xgΔ 0.23 [-0.063, 0.532]，n=16
+- skill-st_breakaway-rainbow − skill-st_breakaway-none（fast）：xgΔ -0.072 [-0.226, 0.082]，n=80
+- skill-sh_box_defense-rainbow − skill-sh_box_defense-none（pes）：xgΔ 0.153 [-0.052, 0.357]，n=16
+- skill-sh_box_defense-rainbow − skill-sh_box_defense-none（fast）：xgΔ -0.128 [-0.29, 0.048]，n=80
+
+## §七 技能/烙印触发位置分布（实测 triggerByPosition / imprintByPosition）
+- skill-cb_intercept-rainbow（pes）：技能触发 {"cb_intercept":{"CB":494}}；烙印触发 {}
+- skill-cb_intercept-rainbow（fast）：技能触发 {"cb_intercept":{"CB":366}}；烙印触发 {}
+- skill-st_breakaway-squad（pes）：技能触发 {"st_breakaway":{"CM":3,"W":61,"ST":221}}；烙印触发 {}
+- skill-st_breakaway-squad（fast）：技能触发 {"st_breakaway":{"W":82,"CM":10,"ST":5}}；烙印触发 {}
+- skill-sh_box_defense-squad（pes）：技能触发 {"sh_box_defense":{"W":394,"CB":327,"CM":313,"ST":2}}；烙印触发 {}
+- skill-sh_box_defense-squad（fast）：技能触发 {"sh_box_defense":{"W":235,"CB":67,"CM":87,"GK":29}}；烙印触发 {}
+- imprint-box-wall（pes）：技能触发 {}；烙印触发 {"CB":5}
+- imprint-box-wall（fast）：技能触发 {}；烙印触发 {"CB":14}
+- imprint-claim-cross（pes）：技能触发 {}；烙印触发 {"GK":1}
+- imprint-claim-cross（fast）：技能触发 {}；烙印触发 {"GK":12}
+
 ## §七 专项馆字段接线审计（src/game 中除 position-complex.ts 与测试外的引用次数）
 - `exec`: engineRefs=27 
 - `stBoxOnTarget`: engineRefs=1 
