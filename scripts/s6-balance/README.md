@@ -26,8 +26,11 @@ npx tsx scripts/s6-engine-balance.ts --stage 2
 # 断点续跑（默认开启）：重复执行同一条命令只会补未完成的 (scenario, pair)
 npx tsx scripts/s6-engine-balance.ts --stage 2 --resume
 
+# 只重算聚合 / 生成可提交的数据摘要（不跑仿真）
+npx tsx scripts/s6-engine-balance.ts --stage 2 --summarize --digest scripts/s6-balance/RESULTS.md
+
 # 确定性校验：忽略已有原始记录重跑同一批种子，比较两次 summary.json 的 dataHash
-npx tsx scripts/s6-engine-balance.ts --stage 1 --only mirror65 --ignore-raw
+npx tsx scripts/s6-engine-balance.ts --stage 1 --only mirror65 --pairs 5 --workers 1 --ignore-raw
 ```
 
 参数：`--seed <int>`（默认 `20261218`）、`--stage 1|2`、`--resume`（默认行为）、`--ignore-raw`、
@@ -128,6 +131,8 @@ const [pesRow, fastRow] = playBoth(fixture, 'scenario', pair, leg, seed)
 - `skillTriggers`：每个技能的条件次数 / 实际应用次数 / 携带人数 / 携带分钟（来自 `record.skillStats`）
 - `events`、`failureReasons`
 - `extended.{home,away}`：PES `metrics.ts` 的 PL / CF / W / DW / DL / HLR / EF / 压迫帧 / 决策间隔 / 期末体力
+  （`extended.staminaEndOutfield` 是 PesPlayer 的 0–1 比例；`player.staminaEndOutfield` 是
+  `PlayerMatchStats.staminaLeft` 的 0–100 口径；没有 `instructions` 的比赛 `pressRate`/`pressAssignmentsPerMinute` 为 null）
 - `uncollected`：**该引擎没有采集到的指标名**（快速引擎为 `extended.*`）。报告里必须写 UNTESTED，不能当 0。
 
 ### 3.3 统计（`scripts/s6-balance/stats.ts`）

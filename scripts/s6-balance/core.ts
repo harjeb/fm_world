@@ -76,7 +76,7 @@ export type ExtendedSide = {
   pressRate: number | null
   pressAssignmentsPerMinute: number | null
   decideIntervalSeconds: number | null
-  /** 终场仍在场的外场首发平均剩余体力。 */
+  /** 终场仍在场的外场首发平均剩余体力，0–1 比例（PesPlayer.stamina 口径；×100 即 0–100）。 */
   staminaEndOutfield: number | null
 }
 
@@ -261,7 +261,9 @@ function extendedSide(sample: TeamSample | undefined): ExtendedSide | null {
     hlrPer10: sample.oppPossessionSeconds > 0 ? (sample.highTurnovers / sample.oppPossessionSeconds) * 600 : null,
     efPct: sample.turnoverWindows > 0 ? (sample.forwardTurnovers / sample.turnoverWindows) * 100 : null,
     pressRate: sample.shapeFrames > 0 ? (sample.pressFrames / sample.shapeFrames) * 100 : null,
-    pressAssignmentsPerMinute: defends > 0 ? sample.pressAssignments / (defends / 60) : null,
+    // shapeFrames=0 表示本场没有走「新战术指令」的无球调度分支（没有 instructions），
+    // 此时 pressAssignments 恒为 0，是「没采样」而不是「压迫 0 次」，必须给 null。
+    pressAssignmentsPerMinute: sample.shapeFrames > 0 && defends > 0 ? sample.pressAssignments / (defends / 60) : null,
     decideIntervalSeconds: sample.decideCount > 0 ? sample.decideIntervalSum / sample.decideCount : null,
     staminaEndOutfield: mean(Object.keys(sample.staminaEnd)
       .filter((ref) => sample.onPitchAtEnd[ref] && sample.isOutfield[ref])

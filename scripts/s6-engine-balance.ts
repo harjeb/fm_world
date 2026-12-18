@@ -38,6 +38,9 @@ import {
   rowsToCsv,
   summarizeScenarioEngine,
   summaryToCsv,
+  type AbsoluteCheck,
+  type DeltaRow,
+  type DeviationEntry,
   type ScenarioEngineSummary,
 } from './s6-balance/stats.ts'
 
@@ -313,7 +316,12 @@ async function main(): Promise<void> {
     }
   }
   const deltas = dualEngineDeltas(rows.filter((row) => scenarios.some((scenario) => scenario.id === row.scenario)), scenarios.map((scenario) => scenario.id))
-  const checks = absoluteChecks(summaries, (scenario) => scenario === 'mirror65' || scenario === 'world')
+  const checks = absoluteChecks(
+    summaries,
+    (scenario) => scenario === 'mirror65' || scenario === 'world',
+    // 真实阵容不是 65 评分镜像：按 §4.2 的「真实/高 CA 球队 2–5 红线」判定总进球。
+    { redLineFor: (scenario) => scenario === 'world' },
+  )
   const hash = dataHash(rows)
   const git = gitInfo()
   const wall = (Date.now() - startedAt) / 1000
@@ -326,22 +334,45 @@ async function main(): Promise<void> {
     if (actual < expected) missing.push(`${scenario}: ${actual}/${expected} 对`)
   }
 
+  // 真实跑批时把「运行事实」单独记一份：--summarize 重渲染报告时沿用真实墙钟/commit，
+  // 不会因为只做聚合而把 1304.7s 的仿真说成 0.6s。
+  const runMetaFile = path.join(outDir, 'run-meta.json')
+  let runFacts: Record<string, unknown> | null = null
+  if (summarizeOnly && fs.existsSync(runMetaFile)) {
+    try { runFacts = JSON.parse(fs.readFileSync(runMetaFile, 'utf8')) as Record<string, unknown> } catch { runFacts = null }
+  }
+  const facts = runFacts ?? {
+    commit: git.commit,
+    branch: git.branch,
+    dirtyWorkingTree: git.dirty,
+    stage,
+    seed: seedBase,
+    workers,
+    cpuCount: os.cpus()?.length ?? 1,
+    node: process.version,
+    platform: `${os.platform()} ${os.release()}`,
+    wallTimeSeconds: Math.round(wall * 10) / 10,
+    runFinishedAt: new Date().toISOString(),
+  }
+  if (!summarizeOnly) fs.writeFileSync(runMetaFile, JSON.stringify(facts, null, 2))
+
   const summary = {
     meta: {
       goal: 'S6 双引擎平衡性测试 §四/§五/§九',
-      commit: git.commit,
-      branch: git.branch,
-      dirtyWorkingTree: git.dirty,
+      commit: facts.commit,
+      branch: facts.branch,
+      dirtyWorkingTree: facts.dirtyWorkingTree,
       fixtureWorldSeed: 2024,
       season: S6_SEASON,
-      seed: seedBase,
-      stage,
-      workers,
-      cpuCount: os.cpus()?.length ?? 1,
-      node: process.version,
-      platform: `${os.platform()} ${os.release()}`,
-      generatedAt: new Date().toISOString(),
-      wallTimeSeconds: Math.round(wall * 10) / 10,
+      seed: facts.seed,
+      stage: facts.stage,
+      workers: facts.workers,
+      cpuCount: facts.cpuCount,
+      node: facts.node,
+      platform: facts.platform,
+      generatedAt: facts.runFinishedAt,
+      renderedAt: new Date().toISOString(),
+      wallTimeSeconds: facts.wallTimeSeconds,
       scenarios: scenarios.map((scenario) => ({ id: scenario.id, label: scenario.label, squad: scenario.squad, awayScale: scenario.awayScale, pairs: scenario.pairs, note: scenario.note })),
       engineParams: {
         pes: 'new PesGame({seed,home,away,knockout:false,durationSeconds:900,offside:true,environment,noInjuries:false,metrics:true}) + PesEngine.simulate()',
@@ -368,6 +399,11 @@ async function main(): Promise<void> {
   }
 
   fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2))
+  const digestPath = argValue('digest')
+  if (digestPath) {
+    fs.mkdirSync(path.dirname(path.resolve(repoRoot, digestPath)), { recursive: true })
+    fs.writeFileSync(path.resolve(repoRoot, digestPath), renderDigest(summary as Parameters<typeof renderDigest>[0]))
+  }
   fs.writeFileSync(path.join(outDir, 'summary.csv'), summaryToCsv(summaries))
   fs.writeFileSync(path.join(outDir, 'deltas.csv'), deltasToCsv(deltas))
   fs.writeFileSync(path.join(outDir, 'matches.csv'), rowsToCsv(rows.filter((row) => scenarios.some((scenario) => scenario.id === row.scenario))))
@@ -387,6 +423,155 @@ async function main(): Promise<void> {
   console.log(`[S6 双引擎] 完成：${(rows.length)} 条逐场记录 · 墙钟 ${wall.toFixed(1)}s · 未完成 ${missing.length ? missing.join('; ') : '无'}`)
   console.log(`[S6 双引擎] 输出：${path.relative(repoRoot, path.join(outDir, 'summary.json'))} / summary.csv / deltas.csv / matches.csv`)
   if (missing.length) process.exitCode = 2
+}
+
+const md = (value: number | null | undefined, digits = 2): string => (value === null || value === undefined ? '—' : value.toFixed(digits))
+const mdCI = (ci: [number, number] | undefined, digits = 2): string => (ci ? `${ci[0].toFixed(digits)} ~ ${ci[1].toFixed(digits)}` : '—')
+
+/** 把聚合结果渲染成可提交、可直接被报告引用的 Markdown（数字全部来自本次 summary.json）。 */
+export function renderDigest(summary: {
+  meta: Record<string, unknown>
+  dataHash: string
+  counts: { totalRows: number; missing: string[]; byScenario: Record<string, { pairs: number; rowsPes: number; rowsFast: number }> }
+  summaries: ScenarioEngineSummary[]
+  deltas: DeltaRow[]
+  deviationRanking: DeviationEntry[]
+  absoluteChecks: AbsoluteCheck[]
+}): string {
+  const scenarios = [...new Set(summary.summaries.map((item) => item.scenario))]
+  const lines: string[] = []
+  lines.push('# S6 双引擎平衡性测试 · §四/§五/§九 实测数据')
+  lines.push('')
+  lines.push('> 本文件由 `scripts/s6-engine-balance.ts --summarize --digest scripts/s6-balance/RESULTS.md` 生成，')
+  lines.push('> 所有数字来自同一次真实运行；原始逐场记录在未跟踪的 `scripts/s6-balance/out/`。')
+  lines.push('')
+  lines.push('## 运行信息')
+  lines.push('')
+  lines.push(`- 代码：\`${String(summary.meta.commit)}\`（分支 ${String(summary.meta.branch)}，工作区干净=${!summary.meta.dirtyWorkingTree}）`)
+  lines.push(`- 固定种子：${String(summary.meta.seed)}；stage ${String(summary.meta.stage)}；workers ${String(summary.meta.workers)}`)
+  lines.push(`- 环境：${String(summary.meta.platform)} · node ${String(summary.meta.node)} · ${String(summary.meta.cpuCount)} 逻辑核`)
+  lines.push(`- 真实跑批结束于 ${String(summary.meta.generatedAt)}；本文件由同批原始记录重渲染于 ${String(summary.meta.renderedAt)}（不重跑仿真）`)
+  lines.push(`- 墙钟：${String(summary.meta.wallTimeSeconds)}s；逐场记录 ${summary.counts.totalRows} 条；dataHash \`${summary.dataHash}\``)
+  lines.push(`- 缺失：${summary.counts.missing.length ? summary.counts.missing.join('；') : '无'}`)
+  lines.push(`- 已知缺口：${String(summary.meta.knownGap)}`)
+  lines.push('')
+  lines.push('引擎参数（对齐 `server/match-job.ts`）：')
+  lines.push('')
+  const params = summary.meta.engineParams as Record<string, string>
+  lines.push(`- PES：\`${params.pes}\``)
+  lines.push(`- fast：\`${params.fast}\``)
+  lines.push('')
+  lines.push('## 1. 场景与样本量')
+  lines.push('')
+  lines.push('| 场景 | 球队 | 属性倍率 | 对 | PES 场次 | fast 场次 | 说明 |')
+  lines.push('|---|---|---:|---:|---:|---:|---|')
+  for (const scenario of summary.meta.scenarios as { id: string; label: string; squad: string; awayScale: number; pairs: number; note: string }[]) {
+    const counts = summary.counts.byScenario[scenario.id]
+    lines.push(`| ${scenario.id} | ${scenario.squad} | ×${scenario.awayScale.toFixed(2)} | ${counts?.pairs ?? 0} | ${counts?.rowsPes ?? 0} | ${counts?.rowsFast ?? 0} | ${scenario.note} |`)
+  }
+  lines.push('')
+  lines.push('## 2. 核心统计（每场均值，95% CI）')
+  lines.push('')
+  lines.push('| 场景 | 引擎 | 场次 | 总进球 | 总射门 | 总射正 | 总 xG | 传球成功率 | 主/平/客胜率 | 主队净胜球 | 主−客胜率 | 门将抱稳率 | 场均点球 | 场均伤病 |')
+  lines.push('|---|---|---:|---|---|---|---|---|---|---|---|---|---|---|')
+  const ciFmt = (value: { mean: number; ci95: [number, number] }, digits = 2, suffix = '') =>
+    `${value.mean.toFixed(digits)}${suffix} [${value.ci95[0].toFixed(digits)}, ${value.ci95[1].toFixed(digits)}]`
+  const count = (value: { mean: number; ci95: [number, number] }) => ciFmt(value, 2)
+  const pct = (value: { mean: number; ci95: [number, number] }) => ciFmt(value, 1, '%')
+  const pp = (value: { mean: number; ci95: [number, number] }) => ciFmt(value, 1, 'pp')
+  for (const scenario of scenarios) {
+    for (const engine of ['pes', 'fast'] as const) {
+      const item = summary.summaries.find((entry) => entry.scenario === scenario && entry.engine === engine)
+      if (!item) continue
+      lines.push(`| ${[
+        scenario, engine, item.matches,
+        count(item.totals.totalGoals), count(item.totals.shots), count(item.totals.shotsOnTarget), count(item.totals.xg),
+        pct(item.totals.passAccuracy),
+        `${item.winRates.home.mean.toFixed(0)}/${item.winRates.draw.mean.toFixed(0)}/${item.winRates.away.mean.toFixed(0)}`,
+        count(item.winRates.homeGD), pp(item.winRates.homeMinusAway),
+        item.gk.holdRate ? pct(item.gk.holdRate) : '—',
+        item.totals.penalties.mean.toFixed(2), item.totals.injuries.mean.toFixed(2),
+      ].join(' | ')} |`)
+    }
+  }
+  lines.push('')
+  lines.push('## 3. 实力差距曲线（A 队视角，主客各半）')
+  lines.push('')
+  lines.push('| 场景（B 队倍率） | 引擎 | A 胜/平/负 | A 净胜球 [95% CI] | A 场均进球 | B 场均进球 | 场均总进球 |')
+  lines.push('|---|---|---|---|---|---|---|')
+  for (const scenario of scenarios) {
+    for (const engine of ['pes', 'fast'] as const) {
+      const item = summary.summaries.find((entry) => entry.scenario === scenario && entry.engine === engine)
+      if (!item) continue
+      lines.push(`| ${scenario} | ${engine} | ${item.teamA.winPct.mean.toFixed(0)}/${item.teamA.drawPct.mean.toFixed(0)}/${item.teamA.lossPct.mean.toFixed(0)} | ${count(item.teamA.goalDiff)} | ${item.teamA.goalsFor.mean.toFixed(2)} | ${item.teamA.goalsAgainst.mean.toFixed(2)} | ${item.totals.totalGoals.mean.toFixed(2)} |`)
+    }
+  }
+  lines.push('')
+  lines.push('## 4. 双引擎差值（同场景同对同腿配对，PES − fast）')
+  lines.push('')
+  lines.push('判定口径：`|Δ|` 的 95% CI 整体落在容差内 = within；p 值为配对 t 的正态近似，`pAdj` 为全部 20 个指标的 Holm–Bonferroni 修正。')
+  lines.push('')
+  lines.push('| 场景 | 指标 | n | PES | fast | Δ | 95% CI | pAdj | 显著 | 容差 | 判定 |')
+  lines.push('|---|---|---:|---|---|---|---|---|---:|---|---|')
+  for (const row of summary.deltas.filter((entry) => entry.scenario === 'mirror65' || entry.scenario === 'world')) {
+    lines.push(`| ${row.scenario} | ${row.label} | ${row.n} | ${row.pesMean} | ${row.fastMean} | ${row.delta} | ${mdCI(row.ci95)} | ${row.pAdjusted === null ? '—' : row.pAdjusted.toExponential(1)} | ${row.significant ? '是' : '否'} | ±${row.tolerance} | ${row.withinTolerance ? 'within' : 'OUT'} |`)
+  }
+  lines.push('')
+  lines.push('## 5. §九 绝对目标判定（docs/match-engine-attribute-skill-rebalance-plan.md §4.2）')
+  lines.push('')
+  lines.push('| 场景 | 引擎 | 指标 | 实测 [95% CI] | 目标区间 | 判定 |')
+  lines.push('|---|---|---|---|---|---|')
+  for (const check of summary.absoluteChecks) {
+    lines.push(`| ${check.scenario} | ${check.engine} | ${check.label} | ${check.observed.toFixed(2)} [${check.ci95[0].toFixed(2)}, ${check.ci95[1].toFixed(2)}] | ${check.min}–${check.max} | ${check.pass ? 'PASS' : 'FAIL'} |`)
+  }
+  lines.push('')
+  lines.push('## 6. 偏差排行榜（\|Δ\| / 容差）')
+  lines.push('')
+  lines.push('| # | 指标 | 场景数 | 中位归一化 | 最差场景 | 最差 Δ [95% CI] | 显著场景 | within 场景 |')
+  lines.push('|---:|---|---:|---:|---|---|---|---:|')
+  summary.deviationRanking.forEach((entry, index) => {
+    lines.push(`| ${index + 1} | ${entry.label} | ${entry.scenarios} | ${entry.medianNormalized} | ${entry.worstScenario} | ${entry.worstDelta} [${mdCI(entry.worstCi95)}] | ${entry.significantScenarios}/${entry.scenarios} | ${entry.withinToleranceScenarios}/${entry.scenarios} |`)
+  })
+  lines.push('')
+  lines.push('## 7. PES 专属扩展埋点（metrics.ts，fast 引擎未采集 → UNTESTED）')
+  lines.push('')
+  for (const scenario of ['mirror65', 'world']) {
+    const item = summary.summaries.find((entry) => entry.scenario === scenario && entry.engine === 'pes')
+    if (!item) continue
+    lines.push(`### ${scenario}（n=${item.matches} 场）`)
+    lines.push('')
+    lines.push('| 指标 | 均值 [95% CI] | n |')
+    lines.push('|---|---|---:|')
+    for (const [key, value] of Object.entries(item.extended)) {
+      lines.push(`| ${key} | ${value ? `${value.mean.toFixed(4)} [${value.ci95[0].toFixed(4)}, ${value.ci95[1].toFixed(4)}]` : 'UNTESTED'} | ${value?.n ?? 0} |`)
+    }
+    lines.push('')
+  }
+  lines.push('fast 引擎未采集：' + (summary.summaries.find((entry) => entry.engine === 'fast')?.uncollected.join(', ') ?? ''))
+  lines.push('')
+  lines.push('## 8. 比分分布（mirror65）')
+  lines.push('')
+  for (const engine of ['pes', 'fast'] as const) {
+    const item = summary.summaries.find((entry) => entry.scenario === 'mirror65' && entry.engine === engine)
+    if (!item) continue
+    const total = Object.entries(item.scoreDist.totalGoals).sort((a, b) => Number(a[0]) - Number(b[0]))
+    lines.push(`**${engine}** 总进球分布：` + total.map(([goals, count]) => `${goals}球 ${count}场`).join(' · '))
+    lines.push('')
+    lines.push(`常见比分：` + item.scoreDist.scorelines.slice(0, 8).map((line) => `${line.score}（${line.count}，${line.pct}%）`).join(' · '))
+    lines.push('')
+  }
+  lines.push('## 9. 复现命令')
+  lines.push('')
+  lines.push('```bash')
+  lines.push('npm ci --ignore-scripts')
+  lines.push('npx tsx scripts/s6-engine-balance.ts --stage 1 --seed 20261218 --workers 4   # 每引擎 1200 场')
+  lines.push('npx tsx scripts/s6-engine-balance.ts --stage 2 --seed 20261218 --workers 4   # mirror65 → 每引擎 1000 场 + 其余场景')
+  lines.push('npx tsx scripts/s6-engine-balance.ts --stage 2 --summarize --digest scripts/s6-balance/RESULTS.md')
+  lines.push('```')
+  lines.push('')
+  lines.push('断点续跑是默认行为；`--ignore-raw` 会忽略已有逐场记录重跑（用于确定性校验）。')
+  lines.push('')
+  return lines.join('\n')
 }
 
 function runChildProcess(chunkFile: string, units: number, outDir: string): Promise<void> {

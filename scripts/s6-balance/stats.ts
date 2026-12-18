@@ -482,6 +482,9 @@ export function summarizeScenarioEngine(rows: MatchRow[], scenario: string, engi
     const ci = meanCI(values)
     extended[key] = { mean: ci.mean, ci95: ci.ci95, n: ci.n }
   }
+  // 没有 instructions 的比赛不会走无球压迫调度：pressRate 无分母（null），
+  // 这时 pressAssignments 恒为 0，不能把「没采样」当成「压迫 0 次」。
+  if (!extended.pressRate) extended.pressAssignmentsPerMinute = null
 
   const skills: ScenarioEngineSummary['skillTriggers'] = {}
   for (const row of rows) {
@@ -603,47 +606,73 @@ export function dualEngineDeltas(rows: MatchRow[], scenarios: string[]): DeltaRo
   return out
 }
 
-/** 偏差排行榜：按 |PES−fast| / 容差 归一化排序，便于报告直接引用。 */
+/**
+ * 偏差排行榜：按 |PES−fast| / 容差 的**中位数**跨场景排序（同一指标在 10 档实力差距里
+ * 重复出现，不按场景重复刷榜），同时给出最差场景与显著场景数，便于报告直接引用。
+ */
 export type DeviationEntry = {
-  scenario: string
   metric: MetricId
   label: string
   unit: MetricDef['unit']
-  n: number
-  pesMean: number
-  fastMean: number
-  delta: number
-  ci95: [number, number]
-  p: number | null
-  pAdjusted: number | null
-  significant: boolean
   tolerance: number
-  normalized: number
-  withinTolerance: boolean
+  scenarios: number
+  /** 各场景归一化偏差的中位数。 */
+  medianNormalized: number
+  /** 各场景归一化偏差的最大值。 */
+  worstNormalized: number
+  worstScenario: string
+  /** 最差场景的 |Δ| 与 95% CI。 */
+  worstDelta: number
+  worstCi95: [number, number]
+  /** 该指标在所有场景里的 n 之和（近似总配对样本；场景间 seed 不同）。 */
+  totalPairs: number
+  /** Holm 修正后仍显著的场景数 / 有数据的场景数。 */
+  significantScenarios: number
+  /** CI 整体落在容差内的场景数。 */
+  withinToleranceScenarios: number
+  /** 最差场景里 PES 与 fast 的均值。 */
+  worstPesMean: number
+  worstFastMean: number
   direction: 'PES 更高' | 'fast 更高' | '相同'
 }
 
 export function deviationRanking(deltas: DeltaRow[]): DeviationEntry[] {
-  return deltas
-    .map((row) => ({
-      scenario: row.scenario,
-      metric: row.metric,
-      label: row.label,
-      unit: row.unit,
-      n: row.n,
-      pesMean: row.pesMean,
-      fastMean: row.fastMean,
-      delta: row.delta,
-      ci95: row.ci95,
-      p: row.p,
-      pAdjusted: row.pAdjusted,
-      significant: row.significant,
-      tolerance: row.tolerance,
-      normalized: round(Math.abs(row.delta) / row.tolerance, 2),
-      withinTolerance: row.withinTolerance,
-      direction: (row.delta > 0 ? 'PES 更高' : row.delta < 0 ? 'fast 更高' : '相同') as DeviationEntry['direction'],
-    }))
-    .sort((a, b) => b.normalized - a.normalized)
+  const byMetric = new Map<MetricId, DeltaRow[]>()
+  for (const row of deltas) {
+    const list = byMetric.get(row.metric) ?? []
+    list.push(row)
+    byMetric.set(row.metric, list)
+  }
+  const out: DeviationEntry[] = []
+  for (const [metric, rows] of byMetric) {
+    const usable = rows.filter((row) => row.n > 0)
+    if (!usable.length) continue
+    const normalized = usable.map((row) => Math.abs(row.delta) / row.tolerance)
+    const sorted = [...normalized].sort((a, b) => a - b)
+    const median = sorted.length % 2
+      ? sorted[(sorted.length - 1) / 2]
+      : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2
+    const worst = usable.reduce((best, row) => (Math.abs(row.delta) / row.tolerance > Math.abs(best.delta) / best.tolerance ? row : best), usable[0])
+    out.push({
+      metric,
+      label: usable[0].label,
+      unit: usable[0].unit,
+      tolerance: usable[0].tolerance,
+      scenarios: usable.length,
+      medianNormalized: round(median, 2),
+      worstNormalized: round(Math.abs(worst.delta) / worst.tolerance, 2),
+      worstScenario: worst.scenario,
+      worstDelta: worst.delta,
+      worstCi95: worst.ci95,
+      totalPairs: usable.reduce((sum, row) => sum + row.n, 0),
+      significantScenarios: usable.filter((row) => row.significant).length,
+      withinToleranceScenarios: usable.filter((row) => row.withinTolerance).length,
+      worstPesMean: worst.pesMean,
+      worstFastMean: worst.fastMean,
+      direction: (worst.delta > 0 ? 'PES 更高' : worst.delta < 0 ? 'fast 更高' : '相同') as DeviationEntry['direction'],
+    })
+  }
+  return out.sort((a, b) => b.medianNormalized - a.medianNormalized)
 }
 
 /* ------------------------------ §九 绝对目标 ------------------------------ */
@@ -654,12 +683,15 @@ export type AbsoluteTarget = {
   unit: 'perMatch' | 'pp'
   min: number
   max: number
+  /** 真实/高 CA 球队的「红线」区间：§4.2 允许放宽到 2–5 球，不能要求每场都在理想带。 */
+  redMin?: number
+  redMax?: number
   source: string
 }
 
 /** docs/match-engine-attribute-skill-rebalance-plan.md §4.2 的绝对验收目标。 */
 export const ABSOLUTE_TARGETS: AbsoluteTarget[] = [
-  { id: 'totalGoals', label: '场均总进球', unit: 'perMatch', min: 2.8, max: 3.6, source: 'docs/match-engine-attribute-skill-rebalance-plan.md §4.2（镜像队 2.8–3.6 / 真实队 2–5 红线）' },
+  { id: 'totalGoals', label: '场均总进球', unit: 'perMatch', min: 2.8, max: 3.6, redMin: 2, redMax: 5, source: 'docs/match-engine-attribute-skill-rebalance-plan.md §4.2（镜像队 2.8–3.6 / 真实队 2–5 红线）' },
   { id: 'shotsTotal', label: '合计射门', unit: 'perMatch', min: 18, max: 30, source: '同上' },
   { id: 'onTargetTotal', label: '合计射正', unit: 'perMatch', min: 8, max: 14, source: '同上' },
   { id: 'homeAwayWinGap', label: '主胜率−客胜率', unit: 'pp', min: -5, max: 5, source: '同上（无球场加成 ±5pp 等效界限）' },
@@ -680,11 +712,18 @@ export type AbsoluteCheck = {
   note: string
 }
 
-export function absoluteChecks(summaries: ScenarioEngineSummary[], scenarioFilter: (scenario: string) => boolean): AbsoluteCheck[] {
+export function absoluteChecks(
+  summaries: ScenarioEngineSummary[],
+  scenarioFilter: (scenario: string) => boolean,
+  options: { redLineFor?: (scenario: string) => boolean } = {},
+): AbsoluteCheck[] {
   const out: AbsoluteCheck[] = []
   for (const summary of summaries) {
     if (!scenarioFilter(summary.scenario)) continue
+    const redLine = options.redLineFor?.(summary.scenario) ?? false
     for (const target of ABSOLUTE_TARGETS) {
+      const min = redLine && target.redMin !== undefined ? target.redMin : target.min
+      const max = redLine && target.redMax !== undefined ? target.redMax : target.max
       let observed: number
       let ci95: [number, number]
       let n: number
@@ -714,10 +753,10 @@ export function absoluteChecks(summaries: ScenarioEngineSummary[], scenarioFilte
         observed: round(observed),
         ci95,
         n,
-        min: target.min,
-        max: target.max,
-        pass: ci95[0] >= target.min && ci95[1] <= target.max,
-        note: target.source,
+        min,
+        max,
+        pass: ci95[0] >= min && ci95[1] <= max,
+        note: redLine && target.redMin !== undefined ? `${target.source}（真实/高 CA 队按红线段 2–5 判定）` : target.source,
       })
     }
   }
