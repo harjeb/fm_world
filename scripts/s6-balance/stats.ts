@@ -323,6 +323,20 @@ export type ScenarioEngineSummary = {
     scorelines: { score: string; count: number; pct: number }[]
   }
   winRates: WinRates
+  /** A 队（实力差距实验里的基准队）视角：leg0 = A 主场，leg1 = A 客场。 */
+  teamA: {
+    winPct: CI
+    drawPct: CI
+    lossPct: CI
+    goalDiff: CI
+    goalsFor: CI
+    goalsAgainst: CI
+    shotsFor: CI
+    shotsOnTargetFor: CI
+    xgFor: CI
+    possessionFor: CI
+    passAccuracyFor: CI
+  }
   totals: Record<string, CI>
   home: Record<string, CI>
   gk: GkSummary
@@ -389,6 +403,8 @@ export function summarizeScenarioEngine(rows: MatchRow[], scenario: string, engi
   totals.redCards = meanCI(totalField((row) => [row.stats.home.redCards, row.stats.away.redCards]))
   totals.distanceKm = meanCI(rows.map((row) => (row.stats.home.distance + row.stats.away.distance) / 1000))
   totals.penalties = meanCI(rows.map((row) => row.events.penalty ?? 0))
+  totals.injuries = meanCI(rows.map((row) => row.events.injury ?? 0))
+  totals.substitutions = meanCI(rows.map((row) => row.events.sub ?? 0))
 
   home.possession = meanCI(homeField((row) => [row.stats.home.possession, row.stats.away.possession]))
   home.goals = meanCI(rows.map((row) => row.score.home))
@@ -396,6 +412,27 @@ export function summarizeScenarioEngine(rows: MatchRow[], scenario: string, engi
   home.shotsOnTarget = meanCI(rows.map((row) => row.stats.home.shotsOnTarget))
   home.xg = meanCI(rows.map((row) => row.stats.home.xg))
   home.passAccuracy = meanCI(rows.map((row) => (row.stats.home.passes ? (row.stats.home.passesCompleted / row.stats.home.passes) * 100 : Number.NaN)).filter(Number.isFinite))
+
+  const aIsHome = (row: MatchRow) => row.leg === 0
+  const aGoals = (row: MatchRow) => (aIsHome(row) ? row.score.home : row.score.away)
+  const bGoals = (row: MatchRow) => (aIsHome(row) ? row.score.away : row.score.home)
+  const aStat = (row: MatchRow, pick: (side: MatchRow['stats']['home']) => number) => pick(aIsHome(row) ? row.stats.home : row.stats.away)
+  const teamA: ScenarioEngineSummary['teamA'] = {
+    winPct: meanCI(rows.map((row) => (aGoals(row) > bGoals(row) ? 100 : 0))),
+    drawPct: meanCI(rows.map((row) => (aGoals(row) === bGoals(row) ? 100 : 0))),
+    lossPct: meanCI(rows.map((row) => (aGoals(row) < bGoals(row) ? 100 : 0))),
+    goalDiff: meanCI(pairMeans(rows, (row) => aGoals(row) - bGoals(row))),
+    goalsFor: meanCI(rows.map(aGoals)),
+    goalsAgainst: meanCI(rows.map(bGoals)),
+    shotsFor: meanCI(rows.map((row) => aStat(row, (side) => side.shots))),
+    shotsOnTargetFor: meanCI(rows.map((row) => aStat(row, (side) => side.shotsOnTarget))),
+    xgFor: meanCI(rows.map((row) => aStat(row, (side) => side.xg))),
+    possessionFor: meanCI(rows.map((row) => aStat(row, (side) => side.possession))),
+    passAccuracyFor: meanCI(rows.map((row) => {
+      const side = aIsHome(row) ? row.stats.home : row.stats.away
+      return side.passes ? (side.passesCompleted / side.passes) * 100 : Number.NaN
+    }).filter(Number.isFinite)),
+  }
 
   const winRates: WinRates = {
     home: meanCI(rows.map((row) => (row.score.home > row.score.away ? 100 : 0))),
@@ -480,6 +517,7 @@ export function summarizeScenarioEngine(rows: MatchRow[], scenario: string, engi
       scorelines,
     },
     winRates,
+    teamA,
     totals,
     home,
     gk,
@@ -563,6 +601,49 @@ export function dualEngineDeltas(rows: MatchRow[], scenarios: string[]): DeltaRo
     })
   }
   return out
+}
+
+/** 偏差排行榜：按 |PES−fast| / 容差 归一化排序，便于报告直接引用。 */
+export type DeviationEntry = {
+  scenario: string
+  metric: MetricId
+  label: string
+  unit: MetricDef['unit']
+  n: number
+  pesMean: number
+  fastMean: number
+  delta: number
+  ci95: [number, number]
+  p: number | null
+  pAdjusted: number | null
+  significant: boolean
+  tolerance: number
+  normalized: number
+  withinTolerance: boolean
+  direction: 'PES 更高' | 'fast 更高' | '相同'
+}
+
+export function deviationRanking(deltas: DeltaRow[]): DeviationEntry[] {
+  return deltas
+    .map((row) => ({
+      scenario: row.scenario,
+      metric: row.metric,
+      label: row.label,
+      unit: row.unit,
+      n: row.n,
+      pesMean: row.pesMean,
+      fastMean: row.fastMean,
+      delta: row.delta,
+      ci95: row.ci95,
+      p: row.p,
+      pAdjusted: row.pAdjusted,
+      significant: row.significant,
+      tolerance: row.tolerance,
+      normalized: round(Math.abs(row.delta) / row.tolerance, 2),
+      withinTolerance: row.withinTolerance,
+      direction: (row.delta > 0 ? 'PES 更高' : row.delta < 0 ? 'fast 更高' : '相同') as DeviationEntry['direction'],
+    }))
+    .sort((a, b) => b.normalized - a.normalized)
 }
 
 /* ------------------------------ §九 绝对目标 ------------------------------ */
@@ -712,7 +793,8 @@ export function summaryToCsv(summaries: ScenarioEngineSummary[]): string {
     'totalGoals', 'totalGoalsCI', 'shots', 'shotsCI', 'shotsOnTarget', 'shotsOnTargetCI',
     'xg', 'passes', 'passAccuracy', 'tackles', 'interceptions', 'fouls', 'corners',
     'homeWinPct', 'drawPct', 'awayWinPct', 'homeAwayWinGap', 'homeAwayWinGapCI', 'homeGD', 'homeGDCI',
-    'homePossession', 'gkHoldRate', 'gkSaves', 'penalties', 'distanceKm',
+    'teamAWinPct', 'teamADrawPct', 'teamALossPct', 'teamAGoalDiff', 'teamAGoalDiffCI',
+    'homePossession', 'gkHoldRate', 'gkSaves', 'penalties', 'injuries', 'substitutions', 'distanceKm',
     'extPl', 'extCf', 'extWidth', 'extDefLine', 'extHlr', 'extEf', 'extPressRate', 'extStaminaEnd',
     'uncollected',
   ]
@@ -728,7 +810,10 @@ export function summaryToCsv(summaries: ScenarioEngineSummary[]): string {
       s.winRates.home.mean, s.winRates.draw.mean, s.winRates.away.mean,
       s.winRates.homeMinusAway.mean, s.winRates.homeMinusAway.ci95.join('~'),
       s.winRates.homeGD.mean, s.winRates.homeGD.ci95.join('~'),
-      s.home.possession.mean, ciMean(s.gk.holdRate), s.gk.saves.mean, s.totals.penalties.mean, s.totals.distanceKm.mean,
+      s.teamA.winPct.mean, s.teamA.drawPct.mean, s.teamA.lossPct.mean,
+      s.teamA.goalDiff.mean, s.teamA.goalDiff.ci95.join('~'),
+      s.home.possession.mean, ciMean(s.gk.holdRate), s.gk.saves.mean, s.totals.penalties.mean,
+      s.totals.injuries.mean, s.totals.substitutions.mean, s.totals.distanceKm.mean,
       s.extended.plMean?.mean ?? '', s.extended.cfPct?.mean ?? '', s.extended.widthMean?.mean ?? '',
       s.extended.defLineMean?.mean ?? '', s.extended.hlrPer10?.mean ?? '', s.extended.efPct?.mean ?? '',
       s.extended.pressRate?.mean ?? '', s.extended.staminaEndOutfield?.mean ?? '',

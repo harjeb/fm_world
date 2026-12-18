@@ -33,6 +33,7 @@ import {
   absoluteChecks,
   dataHash,
   deltasToCsv,
+  deviationRanking,
   dualEngineDeltas,
   rowsToCsv,
   summarizeScenarioEngine,
@@ -78,7 +79,8 @@ export const SCENARIOS: ScenarioDef[] = [
     squad: 'world',
     awayScale: 1,
     pairsStage1: 50,
-    pairsStage2: 500,
+    // stage 2 只扩核心镜像（mirror65 到 1000 场/引擎）；真实阵容镜像维持 stage 1 的 100 场/引擎。
+    pairsStage2: 100,
     note: '夹具世界种子 2024 的玩家俱乐部真实属性/技能/年龄/体能',
   },
   ...GAP_FACTORS.map((factor): ScenarioDef => ({
@@ -262,6 +264,7 @@ async function main(): Promise<void> {
 
   const workers = Math.min(intOption('workers', maxWorkers()), maxWorkers())
   const ignoreRaw = hasFlag('ignore-raw')
+  const summarizeOnly = hasFlag('summarize')
   const priorRows = ignoreRaw ? [] : loadRawRows(rawDir)
   const complete = new Set<string>()
   if (!ignoreRaw) {
@@ -287,7 +290,7 @@ async function main(): Promise<void> {
   console.log(`[S6 双引擎] 已有完整对 ${totalUnits - pending.length}，待跑 ${pending.length} 对 · workers ${workers} · 输出 ${path.relative(repoRoot, outDir)}`)
   if (only.length) console.log(`[S6 双引擎] 仅运行：${scenarios.map((scenario) => scenario.id).join(', ')}`)
 
-  if (pending.length) {
+  if (pending.length && !summarizeOnly) {
     const chunks: Chunk[] = Array.from({ length: workers }, () => ({ seedBase, units: [] }))
     pending.forEach((unit, index) => chunks[index % workers].units.push(unit))
     const active = chunks.filter((chunk) => chunk.units.length)
@@ -298,6 +301,8 @@ async function main(): Promise<void> {
     })
     await Promise.all(active.map((chunk, index) => runChildProcess(chunkFiles[index], chunk.units.length, outDir)))
   }
+
+  if (summarizeOnly) console.log(`[S6 双引擎] --summarize：跳过仿真，直接用已有 ${pending.length ? `${pending.length} 对未完成` : '全部'}原始记录重算聚合`)
 
   const rows = loadRawRows(rawDir)
   const summaries: ScenarioEngineSummary[] = []
@@ -358,6 +363,7 @@ async function main(): Promise<void> {
     },
     summaries,
     deltas,
+    deviationRanking: deviationRanking(deltas),
     absoluteChecks: checks,
   }
 
