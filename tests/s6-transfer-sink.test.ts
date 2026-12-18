@@ -38,7 +38,7 @@ describe('S6 买方阶梯转会印花税与单季交易市场净花费附加税'
     expect(computeBuyerTransferStampTax(20_000_000)).toBe(2_550_000)
   })
 
-  it('按联赛级别计算单季免税额（二级 600 万 / 一级 1200 万 / 超联 2000 万），超出部分加收 12%', () => {
+  it('按联赛级别计算单季免税额（二级 600 万 / 一级 1200 万 / 超联 2000 万），超出部分加收 18%', () => {
     const d2Within = computeBuyerTransferTax({ amount: 2_000_000, tier: 'division2', spentBefore: 3_000_000 })
     expect(d2Within.stampTax).toBe(0)
     expect(d2Within.seasonalSurtax).toBe(0)
@@ -46,14 +46,14 @@ describe('S6 买方阶梯转会印花税与单季交易市场净花费附加税'
 
     const d2Over = computeBuyerTransferTax({ amount: 3_000_000, tier: 'division2', spentBefore: 5_000_000 })
     expect(d2Over.stampTax).toBe(0)
-    expect(d2Over.seasonalSurtax).toBe(240_000) // (5M + 3M - 6M) * 12%
-    expect(d2Over.totalCost).toBe(3_240_000)
+    expect(d2Over.seasonalSurtax).toBe(360_000) // (5M + 3M - 6M) * 18%
+    expect(d2Over.totalCost).toBe(3_360_000)
 
     const champOver = computeBuyerTransferTax({ amount: 10_000_000, tier: 'champions', spentBefore: 18_000_000 })
     expect(champOver.stampTax).toBe(700_000)
-    expect(champOver.seasonalSurtax).toBe(960_000) // (18M + 10M - 20M) * 12%
-    expect(champOver.totalTax).toBe(1_660_000)
-    expect(champOver.totalCost).toBe(11_660_000)
+    expect(champOver.seasonalSurtax).toBe(1_440_000) // (18M + 10M - 20M) * 18%
+    expect(champOver.totalTax).toBe(2_140_000)
+    expect(champOver.totalCost).toBe(12_140_000)
   })
 
   it('卖人会冲减交易市场净花费额度（先买后卖恢复额度，先卖后买扩大免税空间），换季自动清零', () => {
@@ -74,7 +74,7 @@ describe('S6 买方阶梯转会印花税与单季交易市场净花费附加税'
     expect(buyWithinCredit.seasonalSurtax).toBe(0)
     expect(buyWithinCredit.spentAfter).toBe(5_000_000)
     const buyOverCredit = computeBuyerTransferTax({ amount: 12_000_000, tier: 'division2', spentBefore: seasonTransferSpendOf(game) })
-    expect(buyOverCredit.seasonalSurtax).toBe(240_000) // (-4M + 12M - 6M) * 12%
+    expect(buyOverCredit.seasonalSurtax).toBe(360_000) // (-4M + 12M - 6M) * 18%
 
     // 真实卖人给 AI 俱乐部：实收净额自动扣减本季交易市场花费额度
     const buyerTeam = game.aiTeams[0]

@@ -86,8 +86,8 @@ export const TIER_SEASON_TRANSFER_ALLOWANCE: Record<TierId, number> = {
   division1: 12_000_000,
   champions: 20_000_000,
 }
-/** S6 单季累计引援超出免税额后的附加税率。 */
-export const SEASONAL_TRANSFER_SURTAX_RATE = 0.12
+/** S6 单季交易市场净花费超出免税额后的附加税率。 */
+export const SEASONAL_TRANSFER_SURTAX_RATE = 0.18
 /**
  * S6 博斯曼免签 / 自由市场签约按基础 CA（门将对等换算后）分档的硬性签字费比例：
  * - 基础等效 CA <= 250：0%（保护弱队低成本捡漏）
