@@ -219,12 +219,12 @@ export function attackingOffBallTarget(ctx: OffBallContext): { x: number; y: num
       depthM = clamp(lerp(attackDepth, holdDepth, dropRamp), 38, 92)
       lateralY = GOAL_Y + (anchor.y - GOAL_Y) * 0.35 + (ball.y - GOAL_Y) * 0.1
     } else if (ctx.roleId === 'ss_shadow') {
-      // 影锋：回撤到防线与中场之间的空当串联，向球侧横向接应，前场在禁区弧顶游弋。
+      // 影锋：回撤到防线与中场之间的空当串联，向球侧横向接应，前场在禁区弧顶游弋并伺机插上。
       const holeDepth = 37 + role.supportBias * 7
-      const supportDepth = clamp(ballDepthM + 6 + role.supportBias * 5, 56, 80)
+      const supportDepth = clamp(ballDepthM + 7 + role.supportBias * 5, 56, 81)
       const runDepth = Math.max(offsideLineM !== null ? offsideLineM + 1 : 0, supportDepth)
-      depthM = clamp(lerp(runDepth, holeDepth, dropRamp), 32, 86)
-      lateralY = GOAL_Y + (anchor.y - GOAL_Y) * 0.25 + (ball.y - GOAL_Y) * 0.38
+      depthM = clamp(lerp(runDepth, holeDepth, dropRamp), 32, 81.5)
+      lateralY = GOAL_Y + (anchor.y - GOAL_Y) * 0.25 + (ball.y - GOAL_Y) * 0.34
     } else if (ctx.roleId === 'st_pressing') {
       // 逼抢前锋：进攻时保持高位并跟随球侧，为丢球后的就地反抢保持距离。
       depthM = clamp(Math.max(anchorDepthM + push * 0.45, ballDepthM + 14 + role.forwardRun * 8 + offBall / 30), 36, 90)
@@ -254,10 +254,10 @@ export function attackingOffBallTarget(ctx: OffBallContext): { x: number; y: num
       y = lerp(wideY, anchor.y * 0.9 + GOAL_Y * 0.1, 0.25)
     } else if (ctx.roleId === 'w_wingback') {
       // 进攻翼卫：套边压上更深，保持边线宽度，与同侧边锋形成重叠。
-      const overlap = smoothstep((progress - 0.45) / 0.3)
-      const anchorX = anchor.x + dir * push * 0.9
-      const overlapX = ball.x + dir * (6 + 8 * progress)
-      x = lerp(anchorX, overlapX, overlap) + dir * 3 * runRamp
+      const overlap = smoothstep((progress - 0.38) / 0.28)
+      const anchorX = anchor.x + dir * push * 1.05
+      const overlapX = ball.x + dir * (10 + 10 * progress)
+      x = lerp(anchorX, overlapX, overlap) + dir * 6 * runRamp
       y = anchor.y + (ball.y - anchor.y) * lerp(0.1, 0.02, finalThird)
     } else if (ctx.roleId === 'w_winger') {
       // 突击边路：贴边拉开宽度，球推进后压到底线附近传中。

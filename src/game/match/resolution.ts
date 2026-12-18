@@ -370,6 +370,30 @@ export class SettlementKernel {
     if (type === 'through') c -= 2
     if (type === 'long') c -= 2
     let p0 = type === 'short' ? 0.86 : type === 'long' ? 0.74 : type === 'through' ? 0.6 : 0.64
+    if (reb && !this.hooks.legacyRules) {
+      // 战术传控与压迫真实收益/代价：短传控球提升传控稳定性与三区渗透精度；直接长传承担更高失误风险；高压在对方半场提升抢断压迫。
+      const ownTeam = this.ratings.teamOf?.(carrier.side)
+      const ownInst = ownTeam?.instructions
+      const oppInst = opp.instructions
+      const ownPassing = ownInst?.possession.passing ?? ownTeam?.tactics.passing
+      const carrierProgress = progressOf(carrier.side, from.x)
+      if (ownPassing === 'short' && type === 'short') {
+        a += 1.8
+        if (ownInst?.advanced?.possession?.receiving === 'feet') a += 1.0
+        if (carrierFinalThird) {
+          a += 1.4 + Math.max(-1.5, Math.min(2.5, (this.ratings.eff(carrier, 'passing', { passing: true, finalThird: true }) - 65) * 0.06))
+        }
+      } else if (ownPassing === 'direct' && type === 'long') {
+        a -= 1.8 + (pressure > 1.5 ? 1.0 : 0)
+      }
+      if (ownInst?.defense.line === 'low' && ownInst.transition.onLoss === 'regroup' && (type === 'long' || type === 'through') && carrierProgress < 0.42) {
+        a -= 1.5
+      }
+      const oppHighPress = oppInst ? oppInst.defense.intensity === 'high' : opp.tactics.press === 'high'
+      if (oppHighPress && carrierProgress < 0.52) {
+        d += 1.6 + (oppInst?.transition.onLoss === 'counterpress' ? 0.8 : 0)
+      }
+    }
     if (!this.hooks.legacyRules) {
       if (carrier.skills.includes('gk_long_kick') && carrier.position === 'GK' && type === 'long') {
         a += 4 * skillTierMultiplier(carrier, 'gk_long_kick')
@@ -1067,12 +1091,15 @@ export class SettlementKernel {
         if (!gkOut) gkScore += 5 * skillTierMultiplier(gk, 'gk_reflexes')
         if (markSkills) this.hooks.markSkill(gk, 'gk_reflexes', true, true)
       }
-      if (simV2 && !this.hooks.legacyRules && gk.skills.includes('gk_sweeper')) {
+      if (simV2 && !this.hooks.legacyRules && (gk.skills.includes('gk_sweeper') || gk.role === 'gk_sweeper')) {
         if (!gkOut) {
-          const bonus = (chance.type === 'clear_chance' || chance.type === 'box_open') ? 5 : 2.5
-          gkScore += bonus * skillTierMultiplier(gk, 'gk_sweeper')
-          if (markSkills) this.hooks.markSkill(gk, 'gk_sweeper', true, true)
-        } else if (markSkills) this.hooks.markSkill(gk, 'gk_sweeper', false, false)
+          const hasSkill = gk.skills.includes('gk_sweeper')
+          const bonus = hasSkill
+            ? ((chance.type === 'clear_chance' || chance.type === 'box_open') ? 5 : 2.5) * skillTierMultiplier(gk, 'gk_sweeper')
+            : ((chance.type === 'clear_chance' || chance.type === 'box_open') ? 2.8 : 1.2)
+          gkScore += bonus
+          if (hasSkill && markSkills) this.hooks.markSkill(gk, 'gk_sweeper', true, true)
+        } else if (gk.skills.includes('gk_sweeper') && markSkills) this.hooks.markSkill(gk, 'gk_sweeper', false, false)
       }
       if (opts.penalty && markSkills && !this.hooks.legacyRules) {
         if (shooter.skills.includes('sh_aux_penalty_calm')) this.hooks.markSkill(shooter, 'sh_aux_penalty_calm', true, true)

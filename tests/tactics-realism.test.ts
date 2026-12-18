@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { MatchEngine } from '../src/game/match/engine.ts'
+import { styleByRevision, legacyTacticsFromInstructions } from '../src/game/pes/tactics.ts'
 import { assignDefensiveRoles, buildDefensiveMarking, isFullback } from '../src/game/match/tactical-counters.ts'
 import { progressOf } from '../src/game/match/pitch.ts'
 import { GOAL_Y, PITCH_LENGTH } from '../src/game/match/team.ts'
@@ -305,5 +306,26 @@ describe('1v1 / 边路内切射门结算', () => {
     expect(covered.chance.pressure).toBeGreaterThan(0.3)
     expect(covered.chance.blockers).toBe(1)
     expect(trailing.goalGivenOnTarget).toBeGreaterThan(covered.goalGivenOnTarget)
+  })
+
+  it('后台引擎接入完整战术指令：控球与密集短传（仅 onGain 不同）必须产生不同赛果', () => {
+    const homeBase = makeTeams(200, '4-3-3')
+    const awayBase = makeTeams(200, '4-3-3')
+    const build = (base: typeof homeBase, id: string, name: string, styleId: 'control' | 'tikiTaka' | 'catenaccio') => {
+      const style = styleByRevision(styleId, 3)
+      const inp = inputFor(base.roster, base.lineup, id, name)
+      inp.tactics = legacyTacticsFromInstructions(style.instructions)
+      inp.instructions = structuredClone(style.instructions)
+      return inp
+    }
+    const diffs: boolean[] = []
+    for (let seed = 101; seed <= 108; seed++) {
+      const a = new MatchEngine({ seed, home: build(homeBase, 'home', 'Home', 'control'), away: build(awayBase, 'away', 'Away', 'catenaccio'), knockout: false, rulesVersion: 2, rebalanceV2: true, noInjuries: true })
+      const b = new MatchEngine({ seed, home: build(homeBase, 'home', 'Home', 'tikiTaka'), away: build(awayBase, 'away', 'Away', 'catenaccio'), knockout: false, rulesVersion: 2, rebalanceV2: true, noInjuries: true })
+      while (!a.state.finished) a.step()
+      while (!b.state.finished) b.step()
+      diffs.push(a.state.score.home !== b.state.score.home || a.state.score.away !== b.state.score.away || a.state.stats.home.passes !== b.state.stats.home.passes)
+    }
+    expect(diffs.some(Boolean)).toBe(true)
   })
 })
