@@ -16,7 +16,7 @@ import { teamInputFromLineup } from '../../src/game/match/setup.ts'
 import { autoFillLineup } from '../../src/game/squad.ts'
 import { LOGIC_MATCH_SECONDS } from '../../src/game/match/time.ts'
 import { NEUTRAL_INSTRUCTIONS, type TacticalInstructionsV2 } from '../../src/game/pes/tactics.ts'
-import type { Player } from '../../src/game/types.ts'
+import type { Player, SkillId } from '../../src/game/types.ts'
 import { baseRoster, buildInputs, buildTeam, runMatch, type EngineKind } from './systems-runner.ts'
 import { holm, wilson, binomialTwoSided, bootstrapMeanCI } from './systems-stats.ts'
 
@@ -115,8 +115,8 @@ check(
 
 // 4) 重复技能不翻倍
 const baseSkills = spec('dup-base')
-const dupSkills = { ...spec('dup-raw'), appendRawSkillsByPosition: { CM: ['through_ball', 'through_ball'] } }
-const singleSkills = { ...spec('dup-single'), addSkillsByPosition: { CM: ['through_ball'] } }
+const dupSkills = { ...spec('dup-raw'), appendRawSkillsByPosition: { CM: ['through_ball', 'through_ball'] as SkillId[] } }
+const singleSkills = { ...spec('dup-single'), addSkillsByPosition: { CM: ['through_ball'] as SkillId[] } }
 const triggerOf = (out: { skillStats: { skillId: string; conditions: number }[] }) => out.skillStats.filter((entry) => entry.skillId === 'through_ball').reduce((sum, entry) => sum + entry.conditions, 0)
 let dupTriggers = 0
 let singleTriggers = 0

@@ -11,6 +11,7 @@ import { dirname, resolve } from 'node:path'
 declare const process: {
   argv: string[]
   env: Record<string, string | undefined>
+  cwd: () => string
   stdout: { write: (value: string) => void }
   stderr: { write: (value: string) => void }
 }

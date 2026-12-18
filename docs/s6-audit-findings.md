@@ -33,7 +33,7 @@
 - 实际 vs 预期：文案 `position-complex.ts:120-127` 写「Lv5 扑救后脱手/二次补射风险 −4%」「Lv20 脱手风险总计 −8%」；
   引擎没有任何读取点，`state.log` 里 save/spill 的判定不含该项。
 - 复现：`systems.json` 的 `positionComplexFieldUsage` 中 `gkParryReduction.engineRefs = 0`；
-  实验 `complex:gk:L5/L10/L15/L20` 的 `spills/场` 无下降方向（PES 与 fast 同）。
+  实验 `complex:gk:L5/L10/L15/L20` 的 `spills/场` 无显著下降（fast L5 1.475 → L20 1.425/场，n=80，在噪声内；PES 各等级 0.25/场）。
 - 影响：门将馆 Lv5/Lv20 的里程碑收益无效，仅剩 `exec`、`gkLongShotSave`、`gkCrossClaim`、`gkOneVOneSave` 生效。
 
 ## A3（P2）两翼馆 Lv20「传中/倒三角衔接攻门稳定性」未接线
@@ -45,7 +45,7 @@
 ## A4（P2）里程碑文案百分比与引擎实际系数普遍不一致（2–5 倍）
 
 - 位置：`src/game/match/resolution.ts:1373-1401`（射门/门将/中卫）、`716-726`（传中）、`312-338`（传球）。
-  例：`stBoxOnTarget = 0.020` 只按 `×0.42` 生效（`resolution.ts:1379`）≈ +0.84pp，文案写「射正率 +4%」；
+  例：`stBoxOnTarget = 0.020` 只按 `×0.42` 生效（`resolution.ts:1380`）≈ +0.84pp，文案写「射正率 +4%」；
   `cbBoxBlock ×0.18`、`gkLongShotSave ×0.42`、`gkCrossClaim ×0.28`、`gkOneVOneSave ×0.42`。
 - 代码注释（`resolution.ts:1372`）说明这是「全满严格控制在 ~10% 强度上限」的刻意缩放。
 - 实际 vs 预期：文案按未缩放百分比展示，玩家/测试预期会比实际高 2–5 倍；这不一定是 bug，

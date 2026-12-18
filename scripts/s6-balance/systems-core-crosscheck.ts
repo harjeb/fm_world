@@ -10,10 +10,10 @@
 import { buildFixture } from './fixtures.ts'
 import { playBoth, type MatchRow } from './core.ts'
 import { STYLE_LIST_REV3, type StyleId } from '../../src/game/pes/tactics.ts'
-import { readJson, writeJsonAtomic, parseCli, round } from './systems-stats.ts'
+import { readJson, writeJsonAtomic, round } from './systems-stats.ts'
 import { join } from 'node:path'
 
-declare const process: { argv: string[] }
+declare const process: { argv: string[]; cwd: () => string }
 
 const pairsArg = Number((process.argv.find((arg) => arg.startsWith('--pairs=')) ?? '').split('=')[1]) || 6
 

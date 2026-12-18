@@ -22,19 +22,20 @@ import {
   type StyleId,
   type TacticalInstructionsV2,
 } from '../../src/game/pes/tactics.ts'
-import type { MatchState, MatchSkillAggregate, MatchTeamInput, PlayerMatchStats } from '../../src/game/match/types.ts'
+import type { MatchState, MatchSkillAggregate, MatchTeamInput } from '../../src/game/match/types.ts'
 import type { MatchEnvironment } from '../../src/game/match/environment.ts'
 import type {
   FormationId,
   MatchMentality,
   Player,
+  PlayerMatchStats,
   Position,
   PositionFacilityId,
   SkillId,
   SkillTier,
-  StyleImprint,
   TraitId,
 } from '../../src/game/types.ts'
+import type { StyleImprint } from '../../src/game/style-imprint.ts'
 import type { PairChemistryBond } from '../../src/game/types.ts'
 
 export type EngineKind = 'pes' | 'fast'
@@ -232,7 +233,7 @@ function collectOutcome(
       positions[player.id] = { side: player.side, position: player.position, role: player.role }
     }
   }
-  const teamEvents = (stats: MatchState['stats'][number]) => ({
+  const teamEvents = (stats: MatchState['stats']['home']) => ({
     goals: stats.goals,
     shots: stats.shots,
     shotsOnTarget: stats.shotsOnTarget,

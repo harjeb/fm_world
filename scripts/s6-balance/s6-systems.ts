@@ -33,9 +33,9 @@ import type {
   PositionFacilityId,
   SkillId,
   SkillTier,
-  StyleImprint,
   TraitId,
 } from '../../src/game/types.ts'
+import type { StyleImprint } from '../../src/game/style-imprint.ts'
 import {
   parseCli,
   nFor,
@@ -709,8 +709,8 @@ function main(): void {
             xga?.mean ?? null, xga?.ci[0] ?? null, xga?.ci[1] ?? null,
             data.passRate as number, data.passRateDeltaPp as number, data.shotsFor as number, data.sotFor as number,
             data.stamina as number, data.minStamina as number, data.distanceM as number,
-            data.duplicateSkillInstances as number, dual?.verdict ?? 'unsampled',
-          ]
+            data.duplicateSkillInstances as number, String(dual?.verdict ?? 'unsampled'),
+          ] as (string | number | boolean | null)[]
         }),
       ),
     ])

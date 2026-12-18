@@ -263,6 +263,7 @@ function main(): void {
     arm: !only || only.has('arm') || only.has('stamina') || only.has('delta'),
   }
   const started = Date.now()
+  const observed: Record<string, { cells: number; minRows: number; maxRows: number }> = {}
   const meta = {
     generatedAt: new Date().toISOString(),
     baseSeed: opt.seed,
@@ -318,7 +319,7 @@ function main(): void {
         const b = entities[j]!
         const forward = i < j
         const id = forward ? `${slug(a)}_vs_${slug(b)}` : `${slug(b)}_vs_${slug(a)}`
-        const entry: Record<string, unknown> = { a, b, kind }
+        const entry: Record<string, unknown> = { a, b, kind } as unknown as Record<string, unknown> & Record<EngineKind, Record<string, unknown>>
         let sampledAny = false
         for (const engine of ['pes', 'fast'] as EngineKind[]) {
           const file = files.get(engine)?.get(id)
@@ -524,22 +525,36 @@ function main(): void {
     ],
     wallMs: Date.now() - started,
   }
+  // 实际落盘的样本量（CLI 的 n 只是目标值；续跑/分片后以磁盘为准）。
+  for (const engine of ['pes', 'fast'] as EngineKind[]) {
+    const counts: number[] = []
+    for (const files of [formationFiles, styleFiles, armFiles]) {
+      for (const file of files.get(engine)?.values() ?? []) counts.push(file.rows.length)
+    }
+    observed[engine] = counts.length
+      ? { cells: counts.length, minRows: Math.min(...counts), maxRows: Math.max(...counts) }
+      : { cells: 0, minRows: 0, maxRows: 0 }
+  }
+  ;(output.meta as Record<string, unknown>).observed = observed
   writeJsonAtomic(join(opt.outDir, opt.shard.count > 1 ? `matrices.shard${opt.shard.index}.json` : 'matrices.json'), output)
   if (opt.shard.count === 1) {
     writeCsv(join(opt.outDir, 'stamina-cost.csv'), [
       ['arm', 'label', 'kind', 'variant', 'engine', 'sampled', 'n', 'winRate', 'winRateLo', 'winRateHi', 'staminaPct', 'staminaDeltaPp', 'minStaminaPct', 'distanceKm', 'distanceDeltaKm', 'xgFor', 'xgAgainst', 'shotRate', 'passRate'],
       ...staminaRows.map((row) => [
-        row.arm, row.label, row.kind, row.variant, row.engine, row.sampled, row.n, row.winRate,
-        (row.winRateCI as [number, number] | undefined)?.[0], (row.winRateCI as [number, number] | undefined)?.[1],
-        row.staminaPct, row.staminaDeltaPp, row.minStaminaPct, row.distanceKm, row.distanceDeltaKm,
-        row.xgFor, row.xgAgainst, row.shotRate, row.passRate,
+        String(row.arm ?? ''), String(row.label ?? ''), String(row.kind ?? ''), String(row.variant ?? ''), String(row.engine ?? ''),
+        Boolean(row.sampled), Number(row.n ?? 0), Number(row.winRate ?? 0),
+        Number((row.winRateCI as [number, number] | undefined)?.[0] ?? 0), Number((row.winRateCI as [number, number] | undefined)?.[1] ?? 0),
+        Number(row.staminaPct ?? 0), Number(row.staminaDeltaPp ?? 0), Number(row.minStaminaPct ?? 0), Number(row.distanceKm ?? 0), Number(row.distanceDeltaKm ?? 0),
+        Number(row.xgFor ?? 0), Number(row.xgAgainst ?? 0), Number(row.shotRate ?? 0), Number(row.passRate ?? 0),
       ]),
     ])
     writeCsv(join(opt.outDir, 'dual-engine-delta.csv'), [
       ['arm', 'label', 'kind', 'variant', 'fastN', 'pesN', 'n', 'fastPoints', 'pesPoints', 'delta', 'ciLo', 'ciHi', 'verdict'],
       ...dualDelta.map((row) => [
-        row.arm, row.label, row.kind, row.variant, row.fastN, row.pesN, row.n, row.fast, row.pes, row.delta,
-        (row.ci as [number, number])[0], (row.ci as [number, number])[1], row.verdict,
+        String(row.arm ?? ''), String(row.label ?? ''), String(row.kind ?? ''), String(row.variant ?? ''),
+        Number(row.fastN ?? 0), Number(row.pesN ?? 0), Number(row.n ?? 0), Number(row.fast ?? 0), Number(row.pes ?? 0), Number(row.delta ?? 0),
+        Number((row.ci as [number | null, number | null] | undefined)?.[0] ?? 0), Number((row.ci as [number | null, number | null] | undefined)?.[1] ?? 0),
+        String(row.verdict ?? 'unsampled'),
       ]),
     ])
     if ((formationMatrix as { cells?: unknown[] }).cells) writeMatrixCsv(opt, 'formation-matrix.csv', formationMatrix as MatrixLike)
@@ -552,7 +567,11 @@ function main(): void {
         return (list as Record<string, Record<string, unknown>>[]).flatMap((entry) =>
           (['pes', 'fast'] as EngineKind[]).map((engine) => {
             const data = entry[engine] ?? {}
-            return [kind, entry.a, entry.b, engine, data.sampled, data.n, data.pointsShare, data.pointsShareDelta, data.verdict]
+            return [
+              String(kind), String(entry.a ?? ''), String(entry.b ?? ''), String(engine),
+              Boolean(data.sampled), Number(data.n ?? 0), Number(data.pointsShare ?? 0),
+              Number(data.pointsShareDelta ?? 0), String(data.verdict ?? 'unsampled'),
+            ]
           }),
         )
       }),

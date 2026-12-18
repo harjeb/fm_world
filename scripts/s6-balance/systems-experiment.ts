@@ -9,7 +9,7 @@
  */
 import { mkdirSync, readdirSync } from 'node:fs'
 import type { MatchEnvironment } from '../../src/game/match/environment.ts'
-import type { MatchSkillAggregate } from '../../src/game/match/types.ts'
+import type { MatchSkillAggregate, MatchState } from '../../src/game/match/types.ts'
 import {
   derivedSeed,
   bootstrapMeanCI,
@@ -32,6 +32,8 @@ import {
   type TeamSpec,
 } from './systems-runner.ts'
 import { join } from 'node:path'
+
+export type { EngineKind } from './systems-runner.ts'
 
 export type CellSpec = {
   experiment: string
@@ -114,7 +116,7 @@ export type CellRunSummary = {
   rows: number
 }
 
-function pickSide(stats: MatchOutcome['stats'][number]) {
+function pickSide(stats: MatchState['stats']['home']) {
   return {
     xg: stats.xg,
     shots: stats.shots,
