@@ -692,7 +692,7 @@ export class PesMatch {
       const inPoss = this.possessionTeam() === t
       const rawTempo = inPoss ? this.tacticsParams.tempoValue[t.tactics.instructions.possession.tempo] : 0.5
       const effTempo = 0.5 + (rawTempo - 0.5) * execution(p.familiarity ?? 1, this.tacticsParams, INSTRUCTION_DIFFICULTY.tempo)
-      const base = 0.23 - 0.08 * effTempo
+      const base = 0.25 - 0.08 * effTempo
       const skill = 0.13 * (1 - p.ab.positioning)
       return clamp(base + skill + this.rng.float() * 0.07, 0.09, 0.42)
     }
@@ -2889,9 +2889,9 @@ export class PesMatch {
             : rawDist
       let preference = params.wPass * passing * passDistBias
         + params.wFocus * focus * (z - 0.5)
-      if (passing < 0 && p.pos.x * dir > 12 * K2 && d <= 20 * K2 && fwd > 0 && lane >= 1.4 * K2) {
+      if (passing < 0 && p.pos.x * dir > 4 * K2 && d <= 26 * K2 && fwd > 2.5 * K2 && lane >= 1.2 * K2) {
         const techSkill = clamp01(((p.ab.passing ?? 0.65) + (p.ab.vision ?? 0.65)) * 0.5)
-        preference += (-passing) * (0.045 + 0.055 * techSkill) * clamp01(fwd / (12 * K2))
+        preference += (-passing) * ((0.065 + 0.065 * techSkill) * clamp01(fwd / (12 * K2)) + (aimInOppBox ? 0.075 : 0))
       }
       const gain = v2.transition.onGain
       if (gain !== 'balanced' && this.inWindow(t.gainAt)) {
@@ -4800,14 +4800,14 @@ export class PesMatch {
     let tacticalStamMul = 1
     const v2Stam = this.tacticalMechanics ? t.tactics.instructions : undefined
     if (v2Stam) {
-      if (v2Stam.defense.intensity === 'high') tacticalStamMul += 0.08
-      else if (v2Stam.defense.intensity === 'low') tacticalStamMul -= 0.04
-      if (v2Stam.transition.onLoss === 'counterpress') tacticalStamMul += 0.04
-      else if (v2Stam.transition.onLoss === 'regroup') tacticalStamMul -= 0.03
-      if (v2Stam.defense.line === 'high') tacticalStamMul += 0.07
-      else if (v2Stam.defense.line === 'low') tacticalStamMul -= 0.03
-      if (v2Stam.possession.tempo === 'fast') tacticalStamMul += 0.06
-      else if (v2Stam.possession.tempo === 'slow') tacticalStamMul -= 0.03
+      if (v2Stam.defense.intensity === 'high') tacticalStamMul += 0.03
+      else if (v2Stam.defense.intensity === 'low') tacticalStamMul -= 0.02
+      if (v2Stam.transition.onLoss === 'counterpress') tacticalStamMul += 0.02
+      else if (v2Stam.transition.onLoss === 'regroup') tacticalStamMul -= 0.01
+      if (v2Stam.defense.line === 'high') tacticalStamMul += 0.02
+      else if (v2Stam.defense.line === 'low') tacticalStamMul -= 0.01
+      if (v2Stam.possession.tempo === 'fast') tacticalStamMul += 0.03
+      else if (v2Stam.possession.tempo === 'slow') tacticalStamMul -= 0.01
     }
     const stamMul = (t.tactics.staminaMul ?? 1) * tempStam * tacticalStamMul
     if (this.rules.fatigue === 'distance') {
@@ -5629,16 +5629,12 @@ export class PesMatch {
       if (p1 && maxPress >= 1) {
         picked.push(p1)
         if (allowed && maxPress >= 2 && prevPresser2 >= 0) {
-          const allowSecondZone = !this.tacticalMechanics || u >= 0.42 || Math.abs(b.y) > 18 * K
           const p2Limit = search + 3 * K
-          if (allowSecondZone) {
-            for (let i = 0; i < outfield.length; i++) {
-              const p = outfield[i]
-              if (this.tacticalMechanics && p.line <= 0.35) continue
-              if (p.pid === prevPresser2 && p.pid !== p1.pid && (counterpress || p.stamina >= (u > 0.52 ? 0.38 : 0.45)) && dist(p.pos, ip) <= p2Limit) {
-                picked.push(p)
-                break
-              }
+          for (let i = 0; i < outfield.length; i++) {
+            const p = outfield[i]
+            if (p.pid === prevPresser2 && p.pid !== p1.pid && (counterpress || p.stamina >= (u > 0.52 ? 0.38 : 0.45)) && dist(p.pos, ip) <= p2Limit) {
+              picked.push(p)
+              break
             }
           }
         }
@@ -5651,15 +5647,11 @@ export class PesMatch {
         const first = near[0]
         picked.push(first)
         if (maxPress >= 2) {
-          const allowSecondZone = !this.tacticalMechanics || u >= 0.42 || Math.abs(b.y) > 18 * K
-          if (allowSecondZone) {
-            for (let i = 1; i < near.length; i++) {
-              const p = near[i]
-              if (this.tacticalMechanics && p.line <= 0.35) continue
-              if (!this.tacticalMechanics || counterpress || p.stamina >= (u > 0.52 ? 0.38 : 0.45)) {
-                picked.push(p)
-                break
-              }
+          for (let i = 1; i < near.length; i++) {
+            const p = near[i]
+            if (!this.tacticalMechanics || counterpress || p.stamina >= (u > 0.52 ? 0.38 : 0.45)) {
+              picked.push(p)
+              break
             }
           }
         }

@@ -1597,23 +1597,23 @@ export class MatchEngine {
       if (team.tactics.attack === 'wing' && (receiver.y < 17 || receiver.y > 47)) tactical += 0.018
       if (team.tactics.attack === 'middle' && receiver.y > 20 && receiver.y < 44) tactical += 0.014
       if (team.tactics.passing === 'short' && type === 'short' && forward >= -1) {
-        tactical += 0.016 + (progressOf(carrier.side, carrier.x) > 0.60 && forward > 0 ? 0.010 : 0)
+        tactical += 0.013 + (progressOf(carrier.side, carrier.x) > 0.62 && forward > 0 ? 0.007 : 0)
       }
-      if (team.tactics.passing === 'direct' && (type === 'long' || type === 'through')) tactical += 0.013
+      if (team.tactics.passing === 'direct' && (type === 'long' || type === 'through')) tactical += 0.015
       if (team.tactics.tempo === 'fast' && (type === 'through' || forward > 8)) tactical += 0.008
       // 完整战术指令（width / onGain / receiving / crossTiming）直接进入后台引擎行为模型
       if (inst) {
-        if (inst.possession.width === 'wide' && (receiver.y < 16 || receiver.y > 48)) tactical += 0.012
-        else if (inst.possession.width === 'narrow' && receiver.y > 20 && receiver.y < 44) tactical += 0.012
-        if (inst.transition.onGain === 'counter' && (type === 'through' || forward > 6)) tactical += 0.012
+        if (inst.possession.width === 'wide' && (receiver.y < 16 || receiver.y > 48)) tactical += 0.010
+        else if (inst.possession.width === 'narrow' && receiver.y > 20 && receiver.y < 44) tactical += 0.010
+        if (inst.transition.onGain === 'counter' && (type === 'through' || forward > 6)) tactical += 0.008
         else if (inst.transition.onGain === 'hold') {
-          if (type === 'short' && forward >= -2 && lineRisk <= 1) tactical += 0.015
-          else if (type === 'long' && forward > 10) tactical -= 0.012
+          if (type === 'short' && forward >= -2 && lineRisk <= 1) tactical += 0.012
+          else if (type === 'long' && forward > 10) tactical -= 0.010
         }
         const rec = inst.advanced?.possession?.receiving
-        if (rec === 'space' && (type === 'through' || forward > 8)) tactical += type === 'through' ? 0.016 : 0.008
+        if (rec === 'space' && (type === 'through' || forward > 8)) tactical += type === 'through' ? 0.012 : 0.006
         else if (rec === 'feet' && type === 'short' && forward >= 0 && receiverDist <= 22) {
-          tactical += 0.014 + (progressOf(carrier.side, carrier.x) > 0.60 ? 0.010 : 0)
+          tactical += 0.010 + (progressOf(carrier.side, carrier.x) > 0.62 ? 0.007 : 0)
         }
         const crossTiming = inst.advanced?.possession?.crossTiming
         if (type === 'cross' && wideZone(carrier)) {
@@ -2323,13 +2323,13 @@ export class MatchEngine {
   private pickPresser(team: MatchTeamState, carrier: MatchPlayerState): string | null {
     // 中/高位压迫要从较远处主动接近持球人，而非等他进入防守三区；同时接入 onLoss 与 engagement 指令。
     const inst = team.instructions
-    const lossBonus = inst?.transition.onLoss === 'counterpress' ? 8 : inst?.transition.onLoss === 'regroup' ? -6 : 0
-    const range = Math.max(12, PRESS_RANGE[team.tactics.press] + (team.tactics.press === 'low' ? 0 : team.tactics.press === 'mid' ? 18 : 22) + lossBonus)
-    const level = PRESS_LEVEL[team.tactics.press] + (inst?.transition.onLoss === 'counterpress' ? 0.35 : inst?.transition.onLoss === 'regroup' ? -0.30 : 0)
+    const lossBonus = inst?.transition.onLoss === 'counterpress' ? 5 : inst?.transition.onLoss === 'regroup' ? -4 : 0
+    const engBonus = inst?.defense.engagement === 'high' ? 4 : inst?.defense.engagement === 'low' ? -4 : 0
+    const range = Math.max(12, PRESS_RANGE[team.tactics.press] + (team.tactics.press === 'low' ? 0 : team.tactics.press === 'mid' ? 18 : 22) + lossBonus + engBonus)
+    const level = PRESS_LEVEL[team.tactics.press] + (inst?.transition.onLoss === 'counterpress' ? 0.22 : inst?.transition.onLoss === 'regroup' ? -0.18 : 0)
     const opp = this.getOpponent(team.side)
     const threat = this.centralThreat(team, opp)
     const carrierDepth = this.depthFromOwnGoal(team.side, carrier.x)
-    if (inst?.defense.engagement === 'low' && inst.transition.onLoss !== 'counterpress' && carrierDepth > 68) return null
     let best: MatchPlayerState | null = null
     let bestScore = Infinity
     for (const player of team.players) {
