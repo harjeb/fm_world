@@ -45,6 +45,30 @@ export function meanCI(values: number[]): CI {
   return { n, mean: round(mean), sd: round(sd), se: round(se), ci95: [round(mean - half), round(mean + half)] }
 }
 
+/**
+ * 比例（胜/平/负率，单位 %）的 95% CI：Wilson 得分区间。
+ * 不能用 t 区间——饱和比例（如 100%）的 t 区间会给出 [100.0, 100.0] 或上沿 100.4 这种越界值。
+ */
+export function wilsonPct(successes: number, n: number): CI {
+  if (n <= 0) return { ...EMPTY_CI }
+  const z = 1.959963984540054
+  const p = successes / n
+  const denom = 1 + (z * z) / n
+  const center = (p + (z * z) / (2 * n)) / denom
+  const half = (z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / denom
+  const low = Math.max(0, center - half)
+  const high = Math.min(1, center + half)
+  return {
+    n,
+    mean: round(p * 100),
+    sd: round(Math.sqrt(p * (1 - p)) * 100),
+    se: round(Math.sqrt((p * (1 - p)) / n) * 100),
+    ci95: [round(low * 100), round(high * 100)],
+  }
+}
+
+const countWins = (rows: MatchRow[], fn: (row: MatchRow) => boolean): number => rows.reduce((sum, row) => (fn(row) ? sum + 1 : sum), 0)
+
 /** 标准正态 CDF（Abramowitz–Stegun 7.1.26，绝对误差 < 1.5e-7）。 */
 function erf(x: number): number {
   const sign = x < 0 ? -1 : 1
@@ -422,9 +446,10 @@ export function summarizeScenarioEngine(rows: MatchRow[], scenario: string, engi
   const bGoals = (row: MatchRow) => (aIsHome(row) ? row.score.away : row.score.home)
   const aStat = (row: MatchRow, pick: (side: MatchRow['stats']['home']) => number) => pick(aIsHome(row) ? row.stats.home : row.stats.away)
   const teamA: ScenarioEngineSummary['teamA'] = {
-    winPct: meanCI(rows.map((row) => (aGoals(row) > bGoals(row) ? 100 : 0))),
-    drawPct: meanCI(rows.map((row) => (aGoals(row) === bGoals(row) ? 100 : 0))),
-    lossPct: meanCI(rows.map((row) => (aGoals(row) < bGoals(row) ? 100 : 0))),
+    // 胜/平/负是饱和比例：用 Wilson 区间，避免 t 区间越过 0–100。
+    winPct: wilsonPct(countWins(rows, (row) => aGoals(row) > bGoals(row)), rows.length),
+    drawPct: wilsonPct(countWins(rows, (row) => aGoals(row) === bGoals(row)), rows.length),
+    lossPct: wilsonPct(countWins(rows, (row) => aGoals(row) < bGoals(row)), rows.length),
     goalDiff: meanCI(pairMeans(rows, (row) => aGoals(row) - bGoals(row))),
     goalsFor: meanCI(rows.map(aGoals)),
     goalsAgainst: meanCI(rows.map(bGoals)),
@@ -439,9 +464,9 @@ export function summarizeScenarioEngine(rows: MatchRow[], scenario: string, engi
   }
 
   const winRates: WinRates = {
-    home: meanCI(rows.map((row) => (row.score.home > row.score.away ? 100 : 0))),
-    draw: meanCI(rows.map((row) => (row.score.home === row.score.away ? 100 : 0))),
-    away: meanCI(rows.map((row) => (row.score.home < row.score.away ? 100 : 0))),
+    home: wilsonPct(countWins(rows, (row) => row.score.home > row.score.away), rows.length),
+    draw: wilsonPct(countWins(rows, (row) => row.score.home === row.score.away), rows.length),
+    away: wilsonPct(countWins(rows, (row) => row.score.home < row.score.away), rows.length),
     homeMinusAway: meanCI(pairMeans(rows, (row) => (row.score.home > row.score.away ? 100 : 0) - (row.score.home < row.score.away ? 100 : 0))),
     homeGD: meanCI(pairMeans(rows, (row) => row.score.home - row.score.away)),
   }
