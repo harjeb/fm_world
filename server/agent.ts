@@ -27,7 +27,7 @@ import {
   resolveBoardFocus,
   syncBoardLockState,
 } from '../src/game/board.ts'
-import { autoOptimizeFfpCards, executeFfpComplianceReset, payFfpTaxArrears, previewGameFfp, registrationAdjustmentWindow, setFfpRegistration } from '../src/game/ffp.ts'
+import { autoOptimizeFfpCards, executeFfpComplianceReset, payFfpTaxArrears, previewGameFfp, previewStrongestSquadFfp, registrationAdjustmentWindow, setFfpRegistration } from '../src/game/ffp.ts'
 import { playerTransferStatusOf, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../src/game/transfer-selling.ts'
 import { ensureTransferLedger } from '../src/game/transfer-negotiation.ts'
 import { buildOwnerlessTeams, worldWageBill } from '../src/game/world.ts'
@@ -1341,11 +1341,15 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     })(),
     ffp: (() => {
       const evalRes = previewGameFfp(game, options.accountId, options.clubId?.())
+      const strongestPreview = evalRes.enforced
+        ? previewStrongestSquadFfp(game, options.accountId, options.clubId?.())
+        : null
       return {
         registrationWindow: registrationAdjustmentWindow(game),
         arrears: economyOf(game).ffpTaxArrears ?? 0,
         transferDebtArrears: economyOf(game).transferDebtArrears ?? 0,
         ...evalRes,
+        strongestPreview,
       }
     })(),
     transferLedger: ensureTransferLedger(game),
@@ -1940,6 +1944,15 @@ function parseAutoTrainingPatch(game: GameState, playerId: string, body: Record<
       targets[key as AttrKey] = Math.round(Math.max(0, Math.min(AUTO_TARGET_MAX, value)))
     }
     patch.targets = targets
+  }
+  if (body.targetCa !== undefined) {
+    if (body.targetCa === null || body.targetCa === 0) {
+      patch.targetCa = undefined
+    } else if (typeof body.targetCa !== 'number' || !Number.isFinite(body.targetCa) || body.targetCa < 1 || body.targetCa > 2000) {
+      return 'targetCa 必须是 1–2000 的整数，或传 null / 0 取消上限'
+    } else {
+      patch.targetCa = Math.round(body.targetCa)
+    }
   }
   return patch
 }
