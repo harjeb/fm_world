@@ -1,0 +1,407 @@
+/**
+ * S6 双引擎平衡性测试（§四 实力差距 / §五 核心统计 / §九 双引擎差值判定）。
+ *
+ *   npx tsx scripts/s6-engine-balance.ts --stage 1                 # 冒烟：每个场景 50 对 = 100 场/引擎
+ *   npx tsx scripts/s6-engine-balance.ts --stage 2                 # 正式：核心场景 500 对 = 1000 场/引擎
+ *   npx tsx scripts/s6-engine-balance.ts --stage 2 --resume        # 断点续跑（默认就续跑）
+ *   npx tsx scripts/s6-engine-balance.ts --stage 1 --only mirror65 --pairs 4 --workers 1
+ *   npx tsx scripts/s6-engine-balance.ts --stage 1 --ignore-raw     # 忽略已有原始记录，重跑做确定性校验
+ *
+ * 设计：
+ * - 固定种子：seed = fnv1a(`${seedBase}:${scenario}:${pair}`)，同一 pair 的两条腿共用一颗种子，
+ *   主客场互换只换方向不换随机序列；
+ * - 每场比赛都是全新独立初始状态（见 scripts/s6-balance/fixtures.ts / core.ts）；
+ * - 断点续跑：逐场 JSONL 追加写入 `out/raw/`，重启后只补未完成的 (scenario, pair)；
+ * - 大文件不入 Git：`scripts/s6-balance/out/` 已被 .gitignore 忽略。
+ *
+ * 输出（都在 scripts/s6-balance/out/）：
+ *   raw/part-*.jsonl  逐场原始记录（断点续跑依据）
+ *   matches.csv       逐场明细
+ *   summary.json      聚合结果（含 95% CI、p 值、Holm 修正、§九 判定、dataHash）
+ *   summary.csv / deltas.csv  报告可直接引用的表格
+ */
+import { execSync, spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { buildFixture, loadBaseSquad, S6_SEASON, type FixtureSpec, type SquadId, type TeamSpec } from './s6-balance/fixtures.ts'
+import { playOne, type EngineId, type MatchRow } from './s6-balance/core.ts'
+import {
+  absoluteChecks,
+  dataHash,
+  deltasToCsv,
+  dualEngineDeltas,
+  rowsToCsv,
+  summarizeScenarioEngine,
+  summaryToCsv,
+  type ScenarioEngineSummary,
+} from './s6-balance/stats.ts'
+
+const self = fileURLToPath(import.meta.url)
+const repoRoot = path.resolve(path.dirname(self), '..')
+const DEFAULT_OUT = path.join(repoRoot, 'scripts/s6-balance/out')
+const require = createRequire(import.meta.url)
+const TSX_CLI = require.resolve('tsx/cli')
+
+/* ------------------------------ 场景 ------------------------------ */
+
+export type ScenarioDef = {
+  id: string
+  label: string
+  squad: SquadId
+  /** B 队（被比较的一方）全队属性倍率：1 = 同实力，<1 更弱。 */
+  awayScale: number
+  pairsStage1: number
+  pairsStage2: number
+  note: string
+}
+
+/** 10 档实力差距（目标队 A 对 B 的属性倍率）。 */
+export const GAP_FACTORS = [0.70, 0.80, 0.90, 0.95, 1.00, 1.05, 1.10, 1.20, 1.30, 1.50] as const
+
+export const SCENARIOS: ScenarioDef[] = [
+  {
+    id: 'mirror65',
+    label: '65 比赛评分镜像（无球场加成）',
+    squad: 'mirror65',
+    awayScale: 1,
+    pairsStage1: 50,
+    pairsStage2: 500,
+    note: '全员 18+4 项属性精确 65 比赛评分、无技能/特性、年龄 25、体能 100、st=0',
+  },
+  {
+    id: 'world',
+    label: '真实阵容镜像（玩家俱乐部名单）',
+    squad: 'world',
+    awayScale: 1,
+    pairsStage1: 50,
+    pairsStage2: 500,
+    note: '夹具世界种子 2024 的玩家俱乐部真实属性/技能/年龄/体能',
+  },
+  ...GAP_FACTORS.map((factor): ScenarioDef => ({
+    id: `gap-${factor.toFixed(2)}`,
+    label: `实力差距 B 队 ×${factor.toFixed(2)}`,
+    squad: 'mirror65',
+    awayScale: factor,
+    pairsStage1: 50,
+    pairsStage2: 50,
+    note: `A 队 65 比赛评分基准；B 队 18+4 项属性存档值 ×${factor.toFixed(2)}（按可用上限裁剪）`,
+  })),
+]
+
+export function scenarioById(id: string): ScenarioDef {
+  const found = SCENARIOS.find((scenario) => scenario.id === id)
+  if (!found) throw new Error(`未知场景：${id}`)
+  return found
+}
+
+/* ------------------------------ 种子 ------------------------------ */
+
+function fnv1a(text: string): number {
+  let hash = 2166136261
+  for (let index = 0; index < text.length; index++) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return hash >>> 0
+}
+
+/** 固定 seed：同一 (seedBase, scenario, pair) 永远得到同一颗种子。 */
+export function seedFor(seedBase: number, scenario: string, pair: number): number {
+  return (fnv1a(`${seedBase}:${scenario}:${pair}`) % 0x7fffffff) || 1
+}
+
+/* ------------------------------ 夹具 ------------------------------ */
+
+const TEAM_A: TeamSpec = { id: 'A', name: 'A', color: '#34d399', accent: '#052e1b' }
+function teamB(scenario: ScenarioDef): TeamSpec {
+  return { id: 'B', name: 'B', color: '#f87171', accent: '#450a0a', attrScale: scenario.awayScale }
+}
+
+/** leg 0 = A 队主场；leg 1 = A 队客场（主客场互换）。 */
+function specFor(scenario: ScenarioDef, leg: 0 | 1): FixtureSpec {
+  const home = leg === 0 ? TEAM_A : teamB(scenario)
+  const away = leg === 0 ? teamB(scenario) : TEAM_A
+  return { home, away, squad: scenario.squad, season: S6_SEASON }
+}
+
+/* ------------------------------ 单场执行 ------------------------------ */
+
+/** 跑一个 (scenario, pair)：两条腿 × 两套引擎 = 4 场。 */
+export function runUnit(scenarioId: string, pair: number, seedBase: number, onRow?: (row: MatchRow) => void): MatchRow[] {
+  const scenario = scenarioById(scenarioId)
+  const seed = seedFor(seedBase, scenario.id, pair)
+  const rows: MatchRow[] = []
+  for (const leg of [0, 1] as const) {
+    const fixture = buildFixture(specFor(scenario, leg))
+    for (const engine of ['pes', 'fast'] as const) {
+      const row = playOne(fixture, scenario.id, pair, leg, seed, engine)
+      rows.push(row)
+      onRow?.(row)
+    }
+  }
+  return rows
+}
+
+/* ------------------------------ 子进程模式 ------------------------------ */
+
+type Chunk = { seedBase: number; units: { scenario: string; pair: number }[] }
+
+function runChild(): void {
+  const chunkFile = argValue('chunk')
+  if (!chunkFile) throw new Error('--child 需要 --chunk')
+  const outDir = argValue('out') ?? DEFAULT_OUT
+  const rawDir = path.join(outDir, 'raw')
+  fs.mkdirSync(rawDir, { recursive: true })
+  const chunk = JSON.parse(fs.readFileSync(chunkFile, 'utf8')) as Chunk
+  const partFile = path.join(rawDir, `part-${process.pid}-${Date.now()}.jsonl`)
+  const started = Date.now()
+  let done = 0
+  // 预热夹具（世界生成/镜像名单只做一次），避免第一场把建世界耗时算进单场速度。
+  loadBaseSquad('mirror65')
+  if (chunk.units.some((unit) => scenarioById(unit.scenario).squad === 'world')) loadBaseSquad('world')
+  for (const unit of chunk.units) {
+    const rows = runUnit(unit.scenario, unit.pair, chunk.seedBase)
+    fs.appendFileSync(partFile, rows.map((row) => JSON.stringify(row)).join('\n') + '\n')
+    done++
+    if (done % 2 === 0 || done === chunk.units.length) {
+      const elapsed = (Date.now() - started) / 1000
+      const rate = done / Math.max(1e-9, elapsed)
+      const eta = rate > 0 ? (chunk.units.length - done) / rate : 0
+      process.stderr.write(`  [worker ${process.pid}] ${done}/${chunk.units.length} 对 · ${rate.toFixed(2)} 对/s · ETA ${eta.toFixed(0)}s\n`)
+    }
+  }
+}
+
+/* ------------------------------ 参数 ------------------------------ */
+
+function argValue(name: string): string | undefined {
+  const index = process.argv.indexOf(`--${name}`)
+  return index >= 0 ? process.argv[index + 1] : undefined
+}
+
+function hasFlag(name: string): boolean {
+  return process.argv.includes(`--${name}`)
+}
+
+function intOption(name: string, fallback: number): number {
+  const raw = argValue(name)
+  if (!raw) return fallback
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value <= 0) throw new Error(`--${name} 需要正整数`)
+  return Math.floor(value)
+}
+
+function maxWorkers(): number {
+  const cpus = Math.max(1, os.cpus()?.length ?? 1)
+  return Math.max(1, Math.min(6, Math.floor(cpus / 2)))
+}
+
+/* ------------------------------ 原始记录 ------------------------------ */
+
+const rowKey = (row: MatchRow): string => `${row.scenario}|${row.pair}|${row.leg}|${row.engine}`
+
+function loadRawRows(rawDir: string): MatchRow[] {
+  if (!fs.existsSync(rawDir)) return []
+  const rows = new Map<string, MatchRow>()
+  for (const file of fs.readdirSync(rawDir)) {
+    if (!file.endsWith('.jsonl')) continue
+    const text = fs.readFileSync(path.join(rawDir, file), 'utf8')
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue
+      try {
+        const row = JSON.parse(line) as MatchRow
+        if (!row.scenario || !row.engine) continue
+        rows.set(rowKey(row), row)
+      } catch {
+        // 崩溃时可能留下半行；忽略，靠 resume 重跑该对。
+      }
+    }
+  }
+  return [...rows.values()]
+}
+
+function gitInfo(): { commit: string; branch: string; dirty: boolean } {
+  const run = (args: string[]): string => {
+    try {
+      return execSync(`git ${args.join(' ')}`, { cwd: repoRoot, encoding: 'utf8' }).trim()
+    } catch {
+      return ''
+    }
+  }
+  return { commit: run(['rev-parse', 'HEAD']), branch: run(['rev-parse', '--abbrev-ref', 'HEAD']), dirty: run(['status', '--porcelain']) !== '' }
+}
+
+/* ------------------------------ 主流程 ------------------------------ */
+
+async function main(): Promise<void> {
+  if (hasFlag('child')) {
+    runChild()
+    return
+  }
+  const startedAt = Date.now()
+  const seedBase = intOption('seed', 20261218)
+  const stage = intOption('stage', 1)
+  if (stage !== 1 && stage !== 2) throw new Error('--stage 只支持 1 或 2')
+  const outDir = path.resolve(repoRoot, argValue('out') ?? DEFAULT_OUT)
+  const rawDir = path.join(outDir, 'raw')
+  const tmpDir = path.join(outDir, '.tmp')
+  fs.mkdirSync(rawDir, { recursive: true })
+  fs.mkdirSync(tmpDir, { recursive: true })
+
+  const only = (argValue('only') ?? '').split(',').map((value) => value.trim()).filter(Boolean)
+  const pairsOverride = argValue('pairs') ? intOption('pairs', 0) : null
+  const scenarios = (only.length ? only.map(scenarioById) : SCENARIOS)
+    .map((scenario) => ({
+      ...scenario,
+      pairs: pairsOverride ?? (stage === 2 ? scenario.pairsStage2 : scenario.pairsStage1),
+    }))
+
+  const workers = Math.min(intOption('workers', maxWorkers()), maxWorkers())
+  const ignoreRaw = hasFlag('ignore-raw')
+  const priorRows = ignoreRaw ? [] : loadRawRows(rawDir)
+  const complete = new Set<string>()
+  if (!ignoreRaw) {
+    const byUnit = new Map<string, Set<string>>()
+    for (const row of priorRows) {
+      const key = `${row.scenario}|${row.pair}`
+      const set = byUnit.get(key) ?? new Set<string>()
+      set.add(`${row.leg}|${row.engine}`)
+      byUnit.set(key, set)
+    }
+    for (const [key, legs] of byUnit) if (legs.size === 4) complete.add(key)
+  }
+
+  const pending: { scenario: string; pair: number }[] = []
+  for (const scenario of scenarios) {
+    for (let pair = 0; pair < scenario.pairs; pair++) {
+      if (!complete.has(`${scenario.id}|${pair}`)) pending.push({ scenario: scenario.id, pair })
+    }
+  }
+  const totalUnits = scenarios.reduce((sum, scenario) => sum + scenario.pairs, 0)
+  console.log(`[S6 双引擎] stage ${stage} · seed ${seedBase} · 场景 ${scenarios.length} · 对 ${totalUnits}`)
+  console.log(`[S6 双引擎] 每对 4 场（2 腿 × 2 引擎），预期 ${totalUnits * 4} 场 = 每引擎 ${totalUnits * 2} 场`)
+  console.log(`[S6 双引擎] 已有完整对 ${totalUnits - pending.length}，待跑 ${pending.length} 对 · workers ${workers} · 输出 ${path.relative(repoRoot, outDir)}`)
+  if (only.length) console.log(`[S6 双引擎] 仅运行：${scenarios.map((scenario) => scenario.id).join(', ')}`)
+
+  if (pending.length) {
+    const chunks: Chunk[] = Array.from({ length: workers }, () => ({ seedBase, units: [] }))
+    pending.forEach((unit, index) => chunks[index % workers].units.push(unit))
+    const active = chunks.filter((chunk) => chunk.units.length)
+    const chunkFiles = active.map((chunk, index) => {
+      const file = path.join(tmpDir, `chunk-${stage}-${process.pid}-${index}.json`)
+      fs.writeFileSync(file, JSON.stringify(chunk))
+      return file
+    })
+    await Promise.all(active.map((chunk, index) => runChildProcess(chunkFiles[index], chunk.units.length, outDir)))
+  }
+
+  const rows = loadRawRows(rawDir)
+  const summaries: ScenarioEngineSummary[] = []
+  for (const scenario of scenarios) {
+    for (const engine of ['pes', 'fast'] as const) {
+      const subset = rows.filter((row) => row.scenario === scenario.id && row.engine === engine)
+      summaries.push(summarizeScenarioEngine(subset, scenario.id, engine))
+    }
+  }
+  const deltas = dualEngineDeltas(rows.filter((row) => scenarios.some((scenario) => scenario.id === row.scenario)), scenarios.map((scenario) => scenario.id))
+  const checks = absoluteChecks(summaries, (scenario) => scenario === 'mirror65' || scenario === 'world')
+  const hash = dataHash(rows)
+  const git = gitInfo()
+  const wall = (Date.now() - startedAt) / 1000
+
+  const expectedPairs = Object.fromEntries(scenarios.map((scenario) => [scenario.id, scenario.pairs]))
+  const actualPairs = Object.fromEntries(scenarios.map((scenario) => [scenario.id, new Set(rows.filter((row) => row.scenario === scenario.id).map((row) => row.pair)).size]))
+  const missing: string[] = []
+  for (const [scenario, expected] of Object.entries(expectedPairs)) {
+    const actual = actualPairs[scenario]
+    if (actual < expected) missing.push(`${scenario}: ${actual}/${expected} 对`)
+  }
+
+  const summary = {
+    meta: {
+      goal: 'S6 双引擎平衡性测试 §四/§五/§九',
+      commit: git.commit,
+      branch: git.branch,
+      dirtyWorkingTree: git.dirty,
+      fixtureWorldSeed: 2024,
+      season: S6_SEASON,
+      seed: seedBase,
+      stage,
+      workers,
+      cpuCount: os.cpus()?.length ?? 1,
+      node: process.version,
+      platform: `${os.platform()} ${os.release()}`,
+      generatedAt: new Date().toISOString(),
+      wallTimeSeconds: Math.round(wall * 10) / 10,
+      scenarios: scenarios.map((scenario) => ({ id: scenario.id, label: scenario.label, squad: scenario.squad, awayScale: scenario.awayScale, pairs: scenario.pairs, note: scenario.note })),
+      engineParams: {
+        pes: 'new PesGame({seed,home,away,knockout:false,durationSeconds:900,offside:true,environment,noInjuries:false,metrics:true}) + PesEngine.simulate()',
+        fast: 'new MatchEngine({seed,home,away,knockout:false,durationSeconds:900,offside:true,recordPlayback:false,rulesVersion:2,keeperOnTargetXg:true,homeAtmosphereScale:0.5,rebalanceV2:true,normalShotGoalBase:0.28})',
+        source: 'server/match-job.ts computeMatchJobWithTrace（live→PES / AI→rulesVersion 2）',
+      },
+      knownGap: '结果描述分支 feat/s6-next-season HEAD ea2999a；父仓库当时有 24 个未提交修改（match/engine.ts、resolution.ts、highlight-3d.ts 等），worktree 看不到，未纳入本次结果。',
+    },
+    dataHash: hash,
+    counts: {
+      totalRows: rows.length,
+      expectedUnits: totalUnits,
+      missing,
+      byScenario: Object.fromEntries(scenarios.map((scenario) => [scenario.id, {
+        pairs: actualPairs[scenario.id],
+        rowsPes: rows.filter((row) => row.scenario === scenario.id && row.engine === 'pes').length,
+        rowsFast: rows.filter((row) => row.scenario === scenario.id && row.engine === 'fast').length,
+      }])),
+    },
+    summaries,
+    deltas,
+    absoluteChecks: checks,
+  }
+
+  fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2))
+  fs.writeFileSync(path.join(outDir, 'summary.csv'), summaryToCsv(summaries))
+  fs.writeFileSync(path.join(outDir, 'deltas.csv'), deltasToCsv(deltas))
+  fs.writeFileSync(path.join(outDir, 'matches.csv'), rowsToCsv(rows.filter((row) => scenarios.some((scenario) => scenario.id === row.scenario))))
+
+  const fmt = (value: number, digits = 2) => value.toFixed(digits)
+  for (const scenario of scenarios) {
+    const pes = summaries.find((item) => item.scenario === scenario.id && item.engine === 'pes')
+    const fast = summaries.find((item) => item.scenario === scenario.id && item.engine === 'fast')
+    if (!pes || !fast) continue
+    console.log(
+      `  ${scenario.id.padEnd(10)} PES 进球 ${fmt(pes.totals.totalGoals.mean)} [${fmt(pes.totals.totalGoals.ci95[0])},${fmt(pes.totals.totalGoals.ci95[1])}] 射门 ${fmt(pes.totals.shots.mean, 1)}` +
+      ` · fast 进球 ${fmt(fast.totals.totalGoals.mean)} [${fmt(fast.totals.totalGoals.ci95[0])},${fmt(fast.totals.totalGoals.ci95[1])}] 射门 ${fmt(fast.totals.shots.mean, 1)}` +
+      ` · n=${pes.matches}/${fast.matches}`,
+    )
+  }
+  console.log(`[S6 双引擎] dataHash ${hash}`)
+  console.log(`[S6 双引擎] 完成：${(rows.length)} 条逐场记录 · 墙钟 ${wall.toFixed(1)}s · 未完成 ${missing.length ? missing.join('; ') : '无'}`)
+  console.log(`[S6 双引擎] 输出：${path.relative(repoRoot, path.join(outDir, 'summary.json'))} / summary.csv / deltas.csv / matches.csv`)
+  if (missing.length) process.exitCode = 2
+}
+
+function runChildProcess(chunkFile: string, units: number, outDir: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [TSX_CLI, self, '--child', '--chunk', chunkFile, '--out', outDir], {
+      cwd: repoRoot,
+      stdio: ['ignore', 'inherit', 'inherit'],
+    })
+    child.on('error', reject)
+    child.on('exit', (code) => {
+      if (code === 0) resolve()
+      else reject(new Error(`worker 退出码 ${code}（${units} 对）`))
+    })
+  })
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(self)) {
+  main().catch((error) => {
+    console.error('[S6 双引擎] 失败：', error)
+    process.exit(1)
+  })
+}
+
+export type { MatchRow, EngineId }
