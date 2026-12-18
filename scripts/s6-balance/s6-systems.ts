@@ -230,7 +230,7 @@ function arms(): Arm[] {
         variant: `${arm.skill}${tier === 'none' ? '' : `@${tier}`}${arm.position ? `/${arm.position}` : '/全员'}`,
         spec: () => ({
           ...neutralSpec(`skill-${arm.skill}-${tier}`),
-          ...(arm.position ? { skillsByPosition: { [arm.position]: [arm.skill] } } : { skills: [arm.skill] }),
+          ...(arm.position ? { addSkillsByPosition: { [arm.position]: [arm.skill] } } : { addSkills: [arm.skill] }),
           ...(tier === 'none' ? {} : { skillTiers: { [arm.skill]: tier as SkillTier } }),
         }),
       })
@@ -243,7 +243,7 @@ function arms(): Arm[] {
       category: 'skill',
       label: `${arm.label}（全员·普通）`,
       variant: `${arm.skill}/all-11`,
-      spec: () => ({ ...neutralSpec(`skill-all-${arm.skill}`), skills: [arm.skill] }),
+      spec: () => ({ ...neutralSpec(`skill-all-${arm.skill}`), addSkills: [arm.skill] }),
     })
   }
   list.push({
@@ -251,7 +251,7 @@ function arms(): Arm[] {
     category: 'skill',
     label: '穿线者 ×2（重复施加探针）',
     variant: 'through_ball twice in skills[]',
-    spec: () => ({ ...neutralSpec('skill-dup'), skillsByPosition: { CM: ['through_ball', 'through_ball'] } }),
+    spec: () => ({ ...neutralSpec('skill-dup'), appendRawSkillsByPosition: { CM: ['through_ball', 'through_ball'] } }),
   })
   list.push({
     id: 'skill:lg_pass_vision',
@@ -260,7 +260,7 @@ function arms(): Arm[] {
     variant: 'lg_pass_vision@rainbow',
     spec: () => ({
       ...neutralSpec('skill-lg-pass'),
-      skillsByPosition: { CM: ['lg_pass_vision'] },
+      addSkillsByPosition: { CM: ['lg_pass_vision'] },
       skillTiers: { lg_pass_vision: 'rainbow' },
     }),
   })
@@ -485,6 +485,7 @@ function armMetrics(
     row.goalsA > row.goalsB ? 3 : row.goalsA === row.goalsB ? 1 : 0,
   )
   const xg = pairedDiff(file.rows, baselineRows, derivedSeed(opt.seed, 'xg', arm.id, engine), (row) => row.xgA)
+  const xgAgainst = pairedDiff(file.rows, baselineRows, derivedSeed(opt.seed, 'xga', arm.id, engine), (row) => row.xgB)
   const passRate = pairedDiff(file.rows, baselineRows, derivedSeed(opt.seed, 'pass', arm.id, engine), (row) =>
     row.passesA > 0 ? row.passCompletedA / row.passesA : 0,
   )
@@ -499,6 +500,7 @@ function armMetrics(
     xgFor: metrics.xgFor,
     xgAgainst: metrics.xgAgainst,
     xgDelta: xg,
+    xgAgainstDelta: xgAgainst,
     goalsFor: round(metrics.goalsFor / Math.max(1, metrics.n)),
     goalsAgainst: round(metrics.goalsAgainst / Math.max(1, metrics.n)),
     shotsFor: metrics.shotsFor,
@@ -644,19 +646,21 @@ function main(): void {
   writeJsonAtomic(outFile, output)
   if (opt.shard.count === 1) {
     writeCsv(join(opt.outDir, 'systems-arms.csv'), [
-      ['id', 'category', 'label', 'variant', 'engine', 'sampled', 'n', 'winRate', 'winRateLo', 'winRateHi', 'winRateDeltaPp', 'pointsDelta', 'pointsDeltaLo', 'pointsDeltaHi', 'xgFor', 'xgAgainst', 'xgDelta', 'xgDeltaLo', 'xgDeltaHi', 'passRate', 'passRateDeltaPp', 'shotsFor', 'sotFor', 'stamina', 'minStamina', 'distanceM', 'duplicateSkillInstances', 'dualEngineVerdict'],
+      ['id', 'category', 'label', 'variant', 'engine', 'sampled', 'n', 'winRate', 'winRateLo', 'winRateHi', 'winRateDeltaPp', 'pointsDelta', 'pointsDeltaLo', 'pointsDeltaHi', 'xgFor', 'xgAgainst', 'xgDelta', 'xgDeltaLo', 'xgDeltaHi', 'xgAgainstDelta', 'xgAgainstDeltaLo', 'xgAgainstDeltaHi', 'passRate', 'passRateDeltaPp', 'shotsFor', 'sotFor', 'stamina', 'minStamina', 'distanceM', 'duplicateSkillInstances', 'dualEngineVerdict'],
       ...rows.flatMap((row) =>
         (['pes', 'fast'] as EngineKind[]).map((engine) => {
           const data = (row.engines as Record<string, Record<string, unknown>>)[engine] ?? {}
           const ci = (data.winRateCI ?? []) as number[]
           const points = (data.pointsDelta ?? null) as PairDelta | null
           const xg = (data.xgDelta ?? null) as PairDelta | null
+          const xga = (data.xgAgainstDelta ?? null) as PairDelta | null
           const dual = row.dualEngineDelta as Record<string, unknown>
           return [
             row.id as string, row.category as string, row.label as string, row.variant as string, engine,
             data.sampled as boolean, data.n as number, data.winRate as number, ci[0], ci[1],
             data.winRateDeltaPp as number, points?.mean ?? null, points?.ci[0] ?? null, points?.ci[1] ?? null,
             data.xgFor as number, data.xgAgainst as number, xg?.mean ?? null, xg?.ci[0] ?? null, xg?.ci[1] ?? null,
+            xga?.mean ?? null, xga?.ci[0] ?? null, xga?.ci[1] ?? null,
             data.passRate as number, data.passRateDeltaPp as number, data.shotsFor as number, data.sotFor as number,
             data.stamina as number, data.minStamina as number, data.distanceM as number,
             data.duplicateSkillInstances as number, dual?.verdict ?? 'unsampled',

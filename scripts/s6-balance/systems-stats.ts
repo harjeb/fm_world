@@ -224,3 +224,44 @@ export function progress(done: number, total: number, label: string, startedAt: 
   const eta = rate > 0 ? Math.round((total - done) / rate) : -1
   log(`[${new Date().toISOString().slice(11, 19)}] ${label} ${done}/${total} (${Math.round((done / Math.max(1, total)) * 100)}%) ${rate.toFixed(2)} cell/s ETA ${eta}s`)
 }
+
+/* ---------- 显著性检验（用于多格矩阵的多重比较校正） ---------- */
+
+function logGamma(x: number): number {
+  // Lanczos 近似（g=7），足够 p 值精度。
+  const cof = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313,
+    -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7]
+  if (x < 0.5) return Math.log(Math.PI / Math.sin(Math.PI * x)) - logGamma(1 - x)
+  x -= 1
+  let a = cof[0]!
+  const t = x + 7.5
+  for (let i = 1; i < 9; i++) a += cof[i]! / (x + i)
+  return 0.5 * Math.log(2 * Math.PI) + (x + 0.5) * Math.log(t) - t + Math.log(a)
+}
+
+function logChoose(n: number, k: number): number {
+  return logGamma(n + 1) - logGamma(k + 1) - logGamma(n - k + 1)
+}
+
+/** 两侧精确二项检验（H0: p = 0.5），k = 胜场，n = 胜+负（平局不计）。 */
+export function binomialTwoSided(wins: number, losses: number): number {
+  const n = wins + losses
+  if (n === 0) return 1
+  const k = Math.min(wins, losses)
+  let tail = 0
+  for (let i = 0; i <= k; i++) tail += Math.exp(logChoose(n, i) + n * Math.log(0.5))
+  return Math.min(1, 2 * tail)
+}
+
+/** Holm–Bonferroni 校正后的 p 值（保持原顺序）。 */
+export function holm(pvalues: readonly number[]): number[] {
+  const order = pvalues.map((p, index) => ({ p, index })).sort((a, b) => a.p - b.p)
+  const adjusted = new Array<number>(pvalues.length).fill(1)
+  let running = 0
+  for (let i = 0; i < order.length; i++) {
+    const value = Math.min(1, (order[i]!.p * (order.length - i)))
+    running = Math.max(running, value)
+    adjusted[order[i]!.index] = running
+  }
+  return adjusted
+}

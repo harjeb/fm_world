@@ -24,6 +24,8 @@ import {
   round,
   bootstrapMeanCI,
   derivedSeed,
+  binomialTwoSided,
+  holm,
   type CliOptions,
 } from './systems-stats.ts'
 import {
@@ -304,6 +306,9 @@ function main(): void {
     const output: Record<string, unknown> = { entities, cells: [] as unknown[], unsampled: [] as string[] }
     const cellsOut: unknown[] = []
     const unsampled: string[] = []
+    // 同一对球队的两个方向不是独立样本：按“对”做两侧二项检验（胜/负，平局不计），
+    // 再对全部对做 Holm–Bonferroni 校正，避免 45/55 个格子刷出假显著。
+    const pairTests = new Map<string, { wins: number; losses: number }>()
     for (let i = 0; i < entities.length; i++) {
       for (let j = 0; j < entities.length; j++) {
         if (i === j) continue
@@ -322,6 +327,9 @@ function main(): void {
             continue
           }
           sampledAny = true
+          const winsA = metrics.rows.filter((row) => row.goalsA > row.goalsB).length
+          const lossesA = metrics.rows.filter((row) => row.goalsA < row.goalsB).length
+          pairTests.set(`${engine}|${id}`, { wins: winsA, losses: lossesA })
           const target = forward ? metrics.a : metrics.b
           const opponent = forward ? metrics.b : metrics.a
           const pts = forward ? pointsPerMatchCI(metrics.rows, derivedSeed(opt.seed, 'pts', id, engine)) : pointsPerMatchCI(metrics.rows.map(flip), derivedSeed(opt.seed, 'pts', id, engine) ^ 7)
@@ -348,8 +356,55 @@ function main(): void {
         cellsOut.push(entry)
       }
     }
+    // Holm 校正：每个引擎内把所有 unordered pair 的 p 值一起校正，再回填到两个方向。
+    for (const engine of ['pes', 'fast'] as EngineKind[]) {
+      const keys = [...pairTests.keys()].filter((key) => key.startsWith(`${engine}|`))
+      const raw = keys.map((key) => {
+        const test = pairTests.get(key)!
+        return binomialTwoSided(test.wins, test.losses)
+      })
+      const adjusted = holm(raw)
+      const map = new Map<string, { p: number; pAdj: number }>()
+      keys.forEach((key, index) => map.set(key.slice(engine.length + 1), { p: raw[index]!, pAdj: adjusted[index]! }))
+      for (const cell of cellsOut as Record<string, unknown>[]) {
+        const a = String(cell.a)
+        const b = String(cell.b)
+        const id = entities.indexOf(a) < entities.indexOf(b) ? `${slug(a)}_vs_${slug(b)}` : `${slug(b)}_vs_${slug(a)}`
+        const data = cell[engine] as Record<string, unknown> | undefined
+        const test = map.get(id)
+        if (data && test) {
+          data.p = round(test.p, 6)
+          data.pAdj = round(test.pAdj, 6)
+          data.symmetric = test.pAdj >= 0.05
+        }
+      }
+    }
     output.cells = cellsOut
     output.unsampled = unsampled
+    output.symmetryRanking = (cellsOut as Record<string, unknown>[])
+      .flatMap((cell) => {
+        const a = String(cell.a)
+        const b = String(cell.b)
+        const rows: Record<string, unknown>[] = []
+        for (const engine of ['pes', 'fast'] as EngineKind[]) {
+          const data = cell[engine] as Record<string, unknown> | undefined
+          if (!data?.sampled) continue
+          rows.push({
+            engine,
+            a,
+            b,
+            n: data.n,
+            winRate: data.winRate,
+            winRateCI: data.winRateCI,
+            p: data.p,
+            pAdj: data.pAdj,
+            deviationPp: round((Number(data.winRate) - 0.5) * 100, 2),
+            verdict: data.pAdj !== undefined && Number(data.pAdj) < 0.05 ? (Number(data.winRate) > 0.5 ? 'a-dominant' : 'b-dominant') : 'symmetric',
+          })
+        }
+        return rows
+      })
+      .sort((x, y) => Math.abs(Number(y.pAdj === undefined ? 1 : (y as Record<string, unknown>).pAdj)) - Math.abs(Number(x.pAdj === undefined ? 1 : (x as Record<string, unknown>).pAdj)) || Math.abs(Number(y.deviationPp)) - Math.abs(Number(x.deviationPp)))
     return output
   }
 

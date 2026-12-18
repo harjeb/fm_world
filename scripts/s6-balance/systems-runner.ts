@@ -61,6 +61,12 @@ export type TeamSpec = {
   skills?: SkillId[]
   /** 按球员主位置施加技能（模拟真实使用：技能只装在对应位置的人身上）。 */
   skillsByPosition?: Partial<Record<Position, SkillId[]>>
+  /** 在原有技能基础上追加（保留名单自带技能，单变量实验用）。 */
+  addSkills?: SkillId[]
+  /** 在原有技能基础上按主位置追加。 */
+  addSkillsByPosition?: Partial<Record<Position, SkillId[]>>
+  /** 不去重地追加（只用于“重复施加”探针：模拟旧存档里同一技能出现两次）。 */
+  appendRawSkillsByPosition?: Partial<Record<Position, SkillId[]>>
   skillTiers?: Partial<Record<SkillId, SkillTier>>
   traitId?: TraitId
   styleImprint?: StyleImprint
@@ -157,6 +163,12 @@ export function buildTeam(
     const primary = primaryPosition(player)
     const positionalSkills = spec.skillsByPosition?.[primary as Position]
     if (spec.skills?.length || positionalSkills?.length) player.skills = [...(spec.skills ?? []), ...(positionalSkills ?? [])]
+    const added = [...(spec.addSkills ?? []), ...(spec.addSkillsByPosition?.[primary as Position] ?? [])]
+    if (added.length) {
+      for (const skillId of added) if (!player.skills.includes(skillId)) player.skills.push(skillId)
+    }
+    const raw = spec.appendRawSkillsByPosition?.[primary as Position]
+    if (raw?.length) player.skills.push(...raw)
     if (spec.skillTiers) player.skillTiers = { ...spec.skillTiers }
     if (spec.traitId) player.traitId = spec.traitId
     const positionalImprint = spec.styleImprintByPosition?.[primary]
