@@ -1030,13 +1030,24 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     owners: sharedWorld.owners,
     ...(newStarAvailableDay !== undefined ? { newStarAvailableDay } : {}),
   })
+  let releasedReserveStars = 0
+  if (sharedWorld.world.seasonIndex >= 2 && sharedWorld.reserveStars.length > 0) {
+    while (sharedWorld.reserveStars.length > 0) {
+      const star = sharedWorld.reserveStars.shift()!
+      star.releasedToMarket = true
+      sharedWorld.freeStars.push(star)
+      releasedReserveStars++
+    }
+    sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
+    console.info(`已将后备池滞留球星释放至自由市场：${releasedReserveStars} 人`)
+  }
   if (starAudit.syncedClubStars > 0 || starAudit.recoveredStars > 0) {
     console.info(`全服球星核对完成：同步 AI 球星归属 ${starAudit.syncedClubStars} 人，找回失踪球星 ${starAudit.recoveredStars} 人（当前守恒 ${starAudit.totalPresent}/${starAudit.totalSeeds}）`)
     if (starAudit.recoveredStars > 0) {
       sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
     }
   }
-  const reconciledStars = starAudit.syncedClubStars > 0 || starAudit.recoveredStars > 0
+  const reconciledStars = starAudit.syncedClubStars > 0 || starAudit.recoveredStars > 0 || releasedReserveStars > 0
   // 以前 AI 买进来的球员没排进首发（只修“不合法”的阵容），一直坐在名单外：无主的 AI 球队按名单重排一次。
   // 有教练的球队阵容是教练自己排的，不动；同时确保所有全服球队（含历史 AI 球队）球衣号码唯一且 AI 无 0 号。
   let repairedTeamNumbers = false
@@ -5991,14 +6002,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         reserveStars: sharedWorld.reserveStars,
         owners: sharedWorld.owners,
       })
-      // 自由市场真实球星不足 250 人时，从 150 人储备池顺次补入（与单机换季一致），避免多季买星后市场见底而储备闲置。
-      let marketStarCount = market.pool.filter(isRealStar).length
+      // 将滞留在储备池中的球星直接释放回自由市场，避免自由市场超过 250 人时长期滞留。
       let reserveToppedUp = 0
-      while (marketStarCount < 250 && sharedWorld.reserveStars.length > 0) {
+      while (sharedWorld.reserveStars.length > 0) {
         const star = sharedWorld.reserveStars.shift()!
         star.releasedToMarket = true
         market.pool.push(star)
-        if (isRealStar(star)) marketStarCount++
         reserveToppedUp++
       }
       if (rolledAudit.recoveredStars > 0 || reserveToppedUp > 0) {
