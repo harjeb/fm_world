@@ -90,6 +90,8 @@ export type MatchRow = {
   tacticalLog: number
   skill: SkillTrigger[]
   imprintActions: number
+  imprintByPosition: Record<string, number>
+  duplicateSkills: string[]
   wallMs: number
 }
 
@@ -200,6 +202,8 @@ function toRow(
     tacticalLog: outcome.events.tacticalLog,
     skill: skills,
     imprintActions: outcome.events.styleImprintActions,
+    imprintByPosition: { ...outcome.imprintByPosition },
+    duplicateSkills: [...outcome.events.duplicateSkills],
     wallMs: outcome.wallMs,
   }
 }
@@ -212,9 +216,11 @@ function cellPath(opt: CliOptions, engine: EngineKind, cell: CellSpec): string {
   return join(cellDir(opt, engine, cell.experiment), `${cell.id}.json`)
 }
 
-function seedsFor(opt: CliOptions, cell: CellSpec, engine: EngineKind, n: number): number[] {
+function seedsFor(opt: CliOptions, cell: CellSpec, _engine: EngineKind, n: number): number[] {
   const seeds: number[] = []
-  for (let i = 0; i < n; i++) seeds.push(derivedSeed(opt.seed, cell.experiment, cell.id, engine, i))
+  // 种子只依赖 (基础种子, 实验, 序号)：同一 cell 的 fast/pes 用同一批种子，
+  // 才能做配对的跨引擎差；同一实验内所有 cell 共享种子集，arm 之间也是配对比较。
+  for (let i = 0; i < n; i++) seeds.push(derivedSeed(opt.seed, cell.experiment, i))
   return seeds
 }
 
@@ -346,6 +352,8 @@ export type AggregatedMetrics = {
   spills: number
   tacticalLog: number
   imprintActions: number
+  imprintByPosition: Record<string, number>
+  duplicateSkillInstances: number
   skills: Record<string, { conditions: number; applied: number }>
   skillByPosition: Record<string, { conditions: number; applied: number }>
 }
@@ -378,6 +386,8 @@ export function aggregate(rows: MatchRow[], seed: number): AggregatedMetrics {
   let imprintActions = 0
   const skills: Record<string, { conditions: number; applied: number }> = {}
   const skillByPosition: Record<string, { conditions: number; applied: number }> = {}
+  const imprintByPosition: Record<string, number> = {}
+  let duplicateSkillInstances = 0
   for (const row of rows) {
     addResult(record, row.goalsA, row.goalsB)
     const attempts = row.passesA
@@ -402,6 +412,10 @@ export function aggregate(rows: MatchRow[], seed: number): AggregatedMetrics {
     spills += row.spills
     tacticalLog += row.tacticalLog
     imprintActions += row.imprintActions
+    for (const [position, count] of Object.entries(row.imprintByPosition)) {
+      imprintByPosition[position] = (imprintByPosition[position] ?? 0) + count
+    }
+    duplicateSkillInstances += row.duplicateSkills.length
     for (const entry of row.skill) {
       const key = entry.skillId
       const bucket = (skills[key] ??= { conditions: 0, applied: 0 })
@@ -447,6 +461,8 @@ export function aggregate(rows: MatchRow[], seed: number): AggregatedMetrics {
     spills: spills / Math.max(1, rows.length),
     tacticalLog: tacticalLog / Math.max(1, rows.length),
     imprintActions: imprintActions / Math.max(1, rows.length),
+    imprintByPosition,
+    duplicateSkillInstances,
     skills,
     skillByPosition,
   }

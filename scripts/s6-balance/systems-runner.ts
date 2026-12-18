@@ -28,6 +28,7 @@ import type {
   FormationId,
   MatchMentality,
   Player,
+  Position,
   PositionFacilityId,
   SkillId,
   SkillTier,
@@ -58,9 +59,13 @@ export type TeamSpec = {
   chemistryBondVersion?: 1
   /** 只施加给首发 11 人。 */
   skills?: SkillId[]
+  /** 按球员主位置施加技能（模拟真实使用：技能只装在对应位置的人身上）。 */
+  skillsByPosition?: Partial<Record<Position, SkillId[]>>
   skillTiers?: Partial<Record<SkillId, SkillTier>>
   traitId?: TraitId
   styleImprint?: StyleImprint
+  /** 按球员主位置施加球风烙印。 */
+  styleImprintByPosition?: Partial<Record<string, StyleImprint>>
   routeId?: string
   /** 战术研究室阶段（决定熟练度）；缺省 25 = 满级战术室。 */
   tacticsStage?: number
@@ -93,7 +98,11 @@ export type MatchOutcome = {
     chemistryNotes: number
     /** 比赛日志里出现过的临场/战术事件条数（换人、喊话、计划切换）。 */
     tacticalLog: number
+    /** 同一球员同一技能在 skills 数组里出现多次的条目（重复施加入口）。 */
+    duplicateSkills: string[]
   }
+  /** 按位置分组的球风烙印触发次数（位置 → 次数）。 */
+  imprintByPosition: Record<string, number>
   /** 每名首发球员的体力剩余（按 side+sourceId 索引）。 */
   staminaLeft: Record<string, number>
   /** 本场出场球员的场上位置/职责（按 match player id 索引）；用于按位置拆分技能触发。 */
@@ -125,6 +134,18 @@ function identityOf(label: string, side: 'home' | 'away') {
   }
 }
 
+function primaryPosition(player: Player): string {
+  let best = 'CM'
+  let value = -1
+  for (const [position, score] of Object.entries(player.positions)) {
+    if (typeof score === 'number' && score > value) {
+      value = score
+      best = position
+    }
+  }
+  return best
+}
+
 /** 用同一位球员池为指定阵型/指令生成球队输入（双方共用同一名单 = 同实力）。 */
 export function buildTeam(
   spec: TeamSpec,
@@ -133,10 +154,14 @@ export function buildTeam(
 ): MatchTeamInput {
   const players = structuredClone(roster)
   for (const player of players) {
-    if (spec.skills?.length) player.skills = [...spec.skills]
+    const primary = primaryPosition(player)
+    const positionalSkills = spec.skillsByPosition?.[primary as Position]
+    if (spec.skills?.length || positionalSkills?.length) player.skills = [...(spec.skills ?? []), ...(positionalSkills ?? [])]
     if (spec.skillTiers) player.skillTiers = { ...spec.skillTiers }
     if (spec.traitId) player.traitId = spec.traitId
-    if (spec.styleImprint) player.styleImprint = structuredClone(spec.styleImprint)
+    const positionalImprint = spec.styleImprintByPosition?.[primary]
+    if (positionalImprint) player.styleImprint = structuredClone(positionalImprint)
+    else if (spec.styleImprint) player.styleImprint = structuredClone(spec.styleImprint)
     if (spec.routeId) player.routeId = spec.routeId as Player['routeId']
   }
   const instructions = spec.instructions
@@ -208,6 +233,19 @@ function collectOutcome(
   const a = teamEvents(state.stats.away)
   let styleImprintActions = 0
   for (const ps of playerStats) styleImprintActions += ps.styleImprintActions ?? 0
+  const imprintByPosition: Record<string, number> = {}
+  const duplicateSkills: string[] = []
+  for (const team of state.teams) {
+    for (const player of [...team.players, ...team.bench]) {
+      const actions = player.stats.styleImprintActions ?? 0
+      if (actions > 0) imprintByPosition[player.position] = (imprintByPosition[player.position] ?? 0) + actions
+      const seen = new Set<string>()
+      for (const skillId of player.skills) {
+        if (seen.has(skillId)) duplicateSkills.push(`${player.side}:${player.sourceId}:${skillId}`)
+        seen.add(skillId)
+      }
+    }
+  }
   return {
     engine,
     seed,
@@ -230,9 +268,11 @@ function collectOutcome(
       styleImprintActions,
       chemistryNotes: 0,
       tacticalLog,
+      duplicateSkills,
     },
     staminaLeft,
     positions,
+    imprintByPosition,
     homePossession: state.stats.home.possession,
     awayPossession: state.stats.away.possession,
     wallMs,
