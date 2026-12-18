@@ -34,7 +34,11 @@ npx tsx scripts/s6-engine-balance.ts --stage 1 --only mirror65 --pairs 5 --worke
 ```
 
 参数：`--seed <int>`（默认 `20261218`）、`--stage 1|2`、`--resume`（默认行为）、`--ignore-raw`、
-`--workers <n>`（默认 `min(4, 逻辑 CPU/2)`，上限 `min(6, CPU/2)`）、`--only a,b`、`--pairs <n>`、`--out <dir>`。
+`--workers <n>`（默认 `min(4, 逻辑 CPU/2)`，上限 `min(6, CPU/2)`）、`--only a,b`、`--pairs <n>`、
+`--out <dir>` 或 `--out=<dir>`、`--summarize`（只重算聚合、不跑仿真）、`--digest <file>`（生成可提交的数据摘要）。
+
+`--only` 子集跑进默认输出目录时，聚合结果写到 `summary-partial-<stage>-<only>.json`（不会覆盖完整
+`summary.json`）；要写标准文件名请显式 `--out <dir>` 或加 `--allow-partial`。
 
 输出全部落在 `scripts/s6-balance/out/`（**已加入 .gitignore，大文件不入库**）：
 
@@ -141,7 +145,8 @@ const [pesRow, fastRow] = playBoth(fixture, 'scenario', pair, leg, seed)
 import { summarizeScenarioEngine, dualEngineDeltas, absoluteChecks, meanCI, holmBonferroni, dataHash } from './s6-balance/stats.ts'
 ```
 
-- `meanCI`：95% Student-t 区间；换边对指标先按 `(pair)` 平均再进 CI。
+- `meanCI`：连续指标的 95% Student-t 区间；换边对指标先按 `(pair)` 平均再进 CI。
+- `wilsonPct`：胜/平/负这类**饱和比例**用 Wilson 区间（100% 不会给出 [100,100] 或上沿 100.4 这种越界值）。
 - `dualEngineDeltas`：同 `(scenario, pair, leg)` 配对求 `PES − fast`，给 `n / mean / 95% CI / p / Holm 修正 p`，
   并按 §九 容差判定 `withinTolerance`。
 - `absoluteChecks`：按 `docs/match-engine-attribute-skill-rebalance-plan.md §4.2` 的绝对目标

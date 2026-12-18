@@ -184,6 +184,11 @@ function runChild(): void {
 /* ------------------------------ 参数 ------------------------------ */
 
 function argValue(name: string): string | undefined {
+  // 同时支持 `--name value` 和 `--name=value`；后者以前会被静默忽略，
+  // 导致 `--out=$TMPDIR/x` 实际写进默认输出目录、覆盖完整 summary。
+  const prefix = `--${name}=`
+  const inline = process.argv.find((arg) => arg.startsWith(prefix))
+  if (inline) return inline.slice(prefix.length)
   const index = process.argv.indexOf(`--${name}`)
   return index >= 0 ? process.argv[index + 1] : undefined
 }
@@ -251,13 +256,20 @@ async function main(): Promise<void> {
   const seedBase = intOption('seed', 20261218)
   const stage = intOption('stage', 1)
   if (stage !== 1 && stage !== 2) throw new Error('--stage 只支持 1 或 2')
-  const outDir = path.resolve(repoRoot, argValue('out') ?? DEFAULT_OUT)
+  const only = (argValue('only') ?? '').split(',').map((value) => value.trim()).filter(Boolean)
+  const outArg = argValue('out')
+  const outDir = path.resolve(repoRoot, outArg ?? DEFAULT_OUT)
+  const defaultOut = path.resolve(DEFAULT_OUT)
+  // `--only` 子集跑进默认输出目录时，不允许覆盖完整 summary（曾经把 600 对的聚合
+  // 换成 4 对的子集）。显式 --out 子目录或 --allow-partial 才写标准文件名。
+  const partial = only.length > 0 && outDir === defaultOut && !hasFlag('allow-partial')
+  const fileSuffix = partial ? `-partial-${stage}-${only.join('_')}` : ''
+  const summaryFile = `summary${fileSuffix}.json`
   const rawDir = path.join(outDir, 'raw')
   const tmpDir = path.join(outDir, '.tmp')
   fs.mkdirSync(rawDir, { recursive: true })
   fs.mkdirSync(tmpDir, { recursive: true })
 
-  const only = (argValue('only') ?? '').split(',').map((value) => value.trim()).filter(Boolean)
   const pairsOverride = argValue('pairs') ? intOption('pairs', 0) : null
   const scenarios = (only.length ? only.map(scenarioById) : SCENARIOS)
     .map((scenario) => ({
@@ -292,6 +304,10 @@ async function main(): Promise<void> {
   console.log(`[S6 双引擎] 每对 4 场（2 腿 × 2 引擎），预期 ${totalUnits * 4} 场 = 每引擎 ${totalUnits * 2} 场`)
   console.log(`[S6 双引擎] 已有完整对 ${totalUnits - pending.length}，待跑 ${pending.length} 对 · workers ${workers} · 输出 ${path.relative(repoRoot, outDir)}`)
   if (only.length) console.log(`[S6 双引擎] 仅运行：${scenarios.map((scenario) => scenario.id).join(', ')}`)
+  if (partial) {
+    console.log(`[S6 双引擎] 注意：--only 子集写入默认目录，聚合结果写 ${summaryFile}`)
+    console.log('[S6 双引擎] （不会覆盖 summary.json；要写标准文件名请显式 --out <dir> 或加 --allow-partial）')
+  }
 
   if (pending.length && !summarizeOnly) {
     const chunks: Chunk[] = Array.from({ length: workers }, () => ({ seedBase, units: [] }))
@@ -338,7 +354,7 @@ async function main(): Promise<void> {
   // 不会因为只做聚合而把 1304.7s 的仿真说成 0.6s。
   const runMetaFile = path.join(outDir, 'run-meta.json')
   let runFacts: Record<string, unknown> | null = null
-  if (summarizeOnly && fs.existsSync(runMetaFile)) {
+  if (summarizeOnly && !partial && fs.existsSync(runMetaFile)) {
     try { runFacts = JSON.parse(fs.readFileSync(runMetaFile, 'utf8')) as Record<string, unknown> } catch { runFacts = null }
   }
   const facts = runFacts ?? {
@@ -354,7 +370,7 @@ async function main(): Promise<void> {
     wallTimeSeconds: Math.round(wall * 10) / 10,
     runFinishedAt: new Date().toISOString(),
   }
-  if (!summarizeOnly) fs.writeFileSync(runMetaFile, JSON.stringify(facts, null, 2))
+  if (!summarizeOnly && !partial) fs.writeFileSync(runMetaFile, JSON.stringify(facts, null, 2))
 
   const summary = {
     meta: {
@@ -398,15 +414,15 @@ async function main(): Promise<void> {
     absoluteChecks: checks,
   }
 
-  fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2))
+  fs.writeFileSync(path.join(outDir, summaryFile), JSON.stringify(summary, null, 2))
   const digestPath = argValue('digest')
   if (digestPath) {
     fs.mkdirSync(path.dirname(path.resolve(repoRoot, digestPath)), { recursive: true })
     fs.writeFileSync(path.resolve(repoRoot, digestPath), renderDigest(summary as Parameters<typeof renderDigest>[0]))
   }
-  fs.writeFileSync(path.join(outDir, 'summary.csv'), summaryToCsv(summaries))
-  fs.writeFileSync(path.join(outDir, 'deltas.csv'), deltasToCsv(deltas))
-  fs.writeFileSync(path.join(outDir, 'matches.csv'), rowsToCsv(rows.filter((row) => scenarios.some((scenario) => scenario.id === row.scenario))))
+  fs.writeFileSync(path.join(outDir, `summary${fileSuffix}.csv`), summaryToCsv(summaries))
+  fs.writeFileSync(path.join(outDir, `deltas${fileSuffix}.csv`), deltasToCsv(deltas))
+  fs.writeFileSync(path.join(outDir, `matches${fileSuffix}.csv`), rowsToCsv(rows.filter((row) => scenarios.some((scenario) => scenario.id === row.scenario))))
 
   const fmt = (value: number, digits = 2) => value.toFixed(digits)
   for (const scenario of scenarios) {
@@ -421,7 +437,7 @@ async function main(): Promise<void> {
   }
   console.log(`[S6 双引擎] dataHash ${hash}`)
   console.log(`[S6 双引擎] 完成：${(rows.length)} 条逐场记录 · 墙钟 ${wall.toFixed(1)}s · 未完成 ${missing.length ? missing.join('; ') : '无'}`)
-  console.log(`[S6 双引擎] 输出：${path.relative(repoRoot, path.join(outDir, 'summary.json'))} / summary.csv / deltas.csv / matches.csv`)
+  console.log(`[S6 双引擎] 输出：${path.relative(repoRoot, path.join(outDir, summaryFile))} / summary${fileSuffix}.csv / deltas${fileSuffix}.csv / matches${fileSuffix}.csv`)
   if (missing.length) process.exitCode = 2
 }
 
