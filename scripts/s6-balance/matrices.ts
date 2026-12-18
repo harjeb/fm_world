@@ -298,8 +298,10 @@ function main(): void {
   runPlan(opt, plan)
 
   const armFiles = loadCells(opt, 'arm')
-  const formationFiles = experiments.formation ? loadCells(opt, 'pair-formation') : new Map()
-  const styleFiles = experiments.style ? loadCells(opt, 'pair-style') : new Map()
+  // 汇总永远覆盖全部实验：只跑了其中一部分时，其它格子按 unsampled 标注，避免把上一次的
+  // 完整结果覆盖成“只剩本次 --only 的子集”。
+  const formationFiles = loadCells(opt, 'pair-formation')
+  const styleFiles = loadCells(opt, 'pair-style')
 
   /* ---------- 阵型/风格胜率矩阵 ---------- */
   const matrixOf = (files: Map<EngineKind, Map<string, CellFile>>, experiment: string, entities: string[], kind: 'formation' | 'style') => {
@@ -408,12 +410,8 @@ function main(): void {
     return output
   }
 
-  const formationMatrix = experiments.formation
-    ? matrixOf(formationFiles, 'pair-formation', FORMATIONS, 'formation')
-    : { skipped: true }
-  const styleMatrix = experiments.style
-    ? matrixOf(styleFiles, 'pair-style', [...STYLES], 'style')
-    : { skipped: true }
+  const formationMatrix = matrixOf(formationFiles, 'pair-formation', FORMATIONS, 'formation')
+  const styleMatrix = matrixOf(styleFiles, 'pair-style', [...STYLES], 'style')
 
   /* ---------- 克制矩阵（得分份额 − 50%）---------- */
   const counterMatrix = (matrix: { cells?: unknown[] }) => {
@@ -515,8 +513,8 @@ function main(): void {
     formationMatrix,
     styleMatrix,
     counterMatrix: {
-      formation: experiments.formation ? counterMatrix(formationMatrix as { cells?: unknown[] }) : { skipped: true },
-      style: experiments.style ? counterMatrix(styleMatrix as { cells?: unknown[] }) : { skipped: true },
+      formation: counterMatrix(formationMatrix as { cells?: unknown[] }),
+      style: counterMatrix(styleMatrix as { cells?: unknown[] }),
     },
     staminaCost: staminaRows,
     dualEngineDelta: dualDelta,
@@ -544,8 +542,8 @@ function main(): void {
         (row.ci as [number, number])[0], (row.ci as [number, number])[1], row.verdict,
       ]),
     ])
-    if (experiments.formation) writeMatrixCsv(opt, 'formation-matrix.csv', formationMatrix as MatrixLike)
-    if (experiments.style) writeMatrixCsv(opt, 'style-matrix.csv', styleMatrix as MatrixLike)
+    if ((formationMatrix as { cells?: unknown[] }).cells) writeMatrixCsv(opt, 'formation-matrix.csv', formationMatrix as MatrixLike)
+    if ((styleMatrix as { cells?: unknown[] }).cells) writeMatrixCsv(opt, 'style-matrix.csv', styleMatrix as MatrixLike)
     const counter = output.counterMatrix
     writeCsv(join(opt.outDir, 'counter-matrix.csv'), [
       ['kind', 'a', 'b', 'engine', 'sampled', 'n', 'pointsShare', 'pointsShareDelta', 'verdict'],

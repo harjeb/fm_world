@@ -558,9 +558,11 @@ function main(): void {
   const files = loadCells(opt, 'systems')
   const baselineRowsByEngine = (engine: EngineKind) => files.get(engine)?.get('baseline-neutral')?.rows ?? []
 
+  // 汇总永远覆盖全部 arm：这次 --only 没跑的 arm 若磁盘上已有 cell 仍然汇总，
+  // 完全没有样本的 arm 标 sampled:false（绝不用 0 填充）。
   const rows: Record<string, unknown>[] = []
   const unsampled: string[] = []
-  for (const arm of selected) {
+  for (const arm of all) {
     const entry: Record<string, unknown> = {
       id: arm.id,
       category: arm.category,
