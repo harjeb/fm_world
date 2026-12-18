@@ -299,6 +299,15 @@ function batchSetupPanel(): string {
           <input type="number" id="batch-recycle-ca" min="100" max="2000" step="50" value="${rule.maxCa}">
         </label>
       </div>
+      <div class="batch-points-bar">
+        <span class="muted small">指定目标 CA：</span>
+        <label class="batch-custom-ca" title="指定培养目标 CA 上限（达到后自动停涨属性，综合收益与主要属性方向及技能书学习均照常生效；留空或 0 为不限）">
+          <span>CA ≤</span>
+          <input type="number" id="batch-target-ca-input" min="0" max="2000" step="10" placeholder="不限" value="${ui.batchTargetCa ?? ''}">
+        </label>
+        <button type="button" class="btn small" data-action="batch-target-ca-apply">套用到已选</button>
+        <button type="button" class="btn ghost small" data-action="batch-target-ca-clear">清空已选</button>
+      </div>
       <div class="batch-points-info small">
         <span>培养点余额 <b class="num-text">${balance}</b></span>
         ${summary.estimatedPoints > 0 ? `<span class="${summary.estimatedPoints > balance ? 'warn-text' : 'dim'}" title="自动分解新卡会实时补充培养点；余额不足时将自动降档使用">预计消耗 <b class="num-text">${summary.estimatedPoints}</b> 点</span>` : ''}
@@ -359,6 +368,9 @@ function batchSetupPanel(): string {
         <select class="batch-select batch-preset-select" data-batch-preset="${esc(player.id)}" aria-label="${esc(player.name)} 培养方向">${presetOptions}</select>
       </td>
       <td>
+        <input type="number" class="batch-select" data-batch-target-ca="${esc(player.id)}" min="0" max="2000" step="10" placeholder="不限" value="${autoCfg.targetCa ?? ''}" style="width:76px" aria-label="${esc(player.name)} 目标 CA">
+      </td>
+      <td>
         <button type="button" class="btn ghost small" data-action="open-training" data-player="${esc(player.id)}">单人</button>
       </td>
     </tr>`
@@ -369,7 +381,7 @@ function batchSetupPanel(): string {
 
   return panel(
     '一键批量培养',
-    `${toolbar}${pointsNote}<div class="table-scroll"><table class="dt batch-table"><thead><tr><th class="batch-check-col"><input type="checkbox" id="batch-select-header" aria-label="全选或取消全选" ${players.length > 0 && summary.selectedCount === players.length ? 'checked' : ''}></th><th>位置</th><th>球员</th><th>精力</th><th>培养次数</th><th>培养点</th><th>技能书</th><th>方向</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>${footerNote}`,
+    `${toolbar}${pointsNote}<div class="table-scroll"><table class="dt batch-table"><thead><tr><th class="batch-check-col"><input type="checkbox" id="batch-select-header" aria-label="全选或取消全选" ${players.length > 0 && summary.selectedCount === players.length ? 'checked' : ''}></th><th>位置</th><th>球员</th><th>精力</th><th>培养次数</th><th>培养点</th><th>技能书</th><th>方向</th><th>目标CA</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>${footerNote}`,
     { flush: true, className: 'batch-panel', aside: `<span class="muted small">每轮消耗 ${TRAINING_ENERGY_COST} 精力 · 勾选后即可串行批量培养</span>` },
   )
 }
@@ -615,14 +627,31 @@ function autoControls(player: Player): string {
   const config = autoTrainingConfig(game, player.id)
   const on = config.autopilot === true
   const label = autoPresetLabel(player, config)
+  const labelWithCa = config.targetCa ? `${label} · 控CA≤${config.targetCa}` : label
   if (!on) {
     return `<div class="train-auto">
-      <button class="auto-switch" role="switch" aria-checked="false" data-action="training-auto-toggle" data-player="${esc(player.id)}"><i></i><span>自动培养</span></button>
+      <button class="auto-switch" role="switch" aria-checked="false" data-action="training-auto-toggle" data-player="${esc(player.id)}"><i></i><span>${config.targetCa ? `自动培养 · 控CA≤${config.targetCa}` : '自动培养'}</span></button>
     </div>`
   }
   return `<div class="train-auto">
     <button class="auto-switch on" role="switch" aria-checked="true" data-action="training-auto-toggle" data-player="${esc(player.id)}" title="点击暂停自动培养"><i></i><span>自动培养中</span></button>
-    <button class="btn ghost small" data-action="auto-strategy-open" data-player="${esc(player.id)}" title="切换预设或细调策略">${esc(label)} ▾</button>
+    <button class="btn ghost small" data-action="auto-strategy-open" data-player="${esc(player.id)}" title="切换预设或细调策略">${esc(labelWithCa)} ▾</button>
+  </div>`
+}
+
+function targetCaControl(player: Player, config: ReturnType<typeof autoTrainingConfig>): string {
+  const gk = player.positions.GK > 0
+  const baseCa = Math.round(playerCA(untrainedPlayer(player)))
+  const ceilingCa = Math.round(caCeilingOf(effectiveClubCeilings(player, clubCeilingBonus(game) + legendCoachCeilingBonus(legendCoachClubId(game))), gk))
+  const value = config.targetCa ?? ''
+  return `<div class="training-points" style="margin-top:10px">
+    <div class="field-title">指定目标 CA（选填，留空或 0 为不限）</div>
+    <div class="row-line" style="gap:8px;align-items:center;flex-wrap:wrap">
+      <input id="training-auto-target-ca" data-auto-target-ca="${esc(player.id)}" type="number" min="0" max="2000" step="10" placeholder="不限（最高约 ${ceilingCa}）" value="${value}" style="max-width:190px">
+      <button type="button" class="btn small ghost" data-action="training-auto-target-ca-clear" data-player="${esc(player.id)}" ${config.targetCa ? '' : 'disabled'}>不限</button>
+      <span class="muted small">基础 CA ${baseCa} · 当前上限约 ${ceilingCa}</span>
+    </div>
+    <p class="hint">达到或即将超过目标 CA 时自动控体停涨（优先保留技能书事件），期间仍严格按所选「综合收益 / 主要属性」方向培养。</p>
   </div>`
 }
 
@@ -707,6 +736,7 @@ export function renderAutoStrategyOverlay(): string {
             ${cards}
             ${customCard}
           </div>
+          ${targetCaControl(player, config)}
           ${!session && !game.candidates[player.id] ? trainingPointsPicker(player) : ''}
           <div class="auto-modal-foot">
             <button type="button" class="btn ghost" data-action="auto-strategy-detail-open">细调属性与目标 ▸</button>
@@ -765,6 +795,7 @@ export function renderAutoStrategyOverlay(): string {
           </div>
         </div>
         ${detailBody}
+        ${targetCaControl(player, config)}
         ${!session && !game.candidates[player.id] ? trainingPointsPicker(player) : ''}
         <div class="auto-modal-foot">
           <button type="button" class="btn ghost" data-action="auto-strategy-detail-back">← 一级预设</button>

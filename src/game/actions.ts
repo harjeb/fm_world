@@ -43,7 +43,7 @@ import { maxBooksForSeason } from './data/legend-skills.ts'
 import { clubCeilingBonus, effectiveTrainingCeilings } from './cup-rewards.ts'
 import { legendCoachClubId } from './legend-coaches.ts'
 import { MAIN_ATTR_HARD_MAX, mainAttrsFor } from './rating.ts'
-import { authoredGain, isMainAttr, MAIN_ATTR_SCALE, trainingGainAfterCaps } from './scale.ts'
+import { authoredGain, CA_MAX, isMainAttr, MAIN_ATTR_SCALE, trainingGainAfterCaps } from './scale.ts'
 import { settleEnergy } from './energy.ts'
 import { isYouthTrainee } from './youth.ts'
 
@@ -366,6 +366,38 @@ export function previewTraining(game: GameState, playerId: string, request: Trai
   return error ? { error } : { plan }
 }
 
+/** 若球员设置了目标 CA 上限，对本次行动/事件的正向属性涨幅做按比例截断，确保最终 CA 精准贴合且不超过目标值（不影响技能学习）。 */
+function applyTargetCaCap(session: TrainingSession, beforeAttrs: Attributes, targetCa?: number): void {
+  if (!(targetCa && targetCa > 0)) return
+  const gk = isGoalkeeper(session.candidate)
+  const afterAttrs = session.candidate.attrs
+  const afterCa = caOf(afterAttrs, gk)
+  if (afterCa <= targetCa + 1e-6) return
+  const beforeCa = caOf(beforeAttrs, gk)
+  if (beforeCa >= targetCa - 1e-6) {
+    for (const key of ALL_ATTRIBUTES) {
+      if (afterAttrs[key] > beforeAttrs[key]) afterAttrs[key] = beforeAttrs[key]
+    }
+    return
+  }
+  let lo = 0
+  let hi = 1
+  for (let iter = 0; iter < 24; iter++) {
+    const mid = (lo + hi) / 2
+    const probe = { ...beforeAttrs }
+    for (const key of ALL_ATTRIBUTES) {
+      const delta = afterAttrs[key] - beforeAttrs[key]
+      probe[key] = delta > 0 ? beforeAttrs[key] + delta * mid : afterAttrs[key]
+    }
+    if (caOf(probe, gk) <= targetCa) lo = mid
+    else hi = mid
+  }
+  for (const key of ALL_ATTRIBUTES) {
+    const delta = afterAttrs[key] - beforeAttrs[key]
+    if (delta > 0) afterAttrs[key] = Math.round((beforeAttrs[key] + delta * lo) * 100) / 100
+  }
+}
+
 export function trainingAction(game: GameState, playerId: string, request: TrainingRequest, now = Date.now(), persist = true): PerformResult {
   const current = game.training[playerId]
   // 陪练队友只按人数给主角加成长，不参与行动、不消耗精力、不涨属性。
@@ -394,9 +426,11 @@ export function trainingAction(game: GameState, playerId: string, request: Train
   const staged = prepared.ids.map((id) => structuredClone(game.training[id]))
   let primaryResult: PerformResult | undefined
   for (let i = 0; i < staged.length; i++) {
+    const beforeAttrs = { ...staged[i].candidate.attrs }
     // 陪练小队固定按人数加成长；手动组队（Agent/旧流程）仍按实际参与的队友数。
     const result = performTrainingAction(staged[i], request, mentor, Math.max(staged.length - 1, support), { skillTeammates: skillTeammates(game, staged[i], prepared.ids) })
     if (!result.ok) return result
+    applyTargetCaCap(staged[i], beforeAttrs, autoTrainingConfig(game, prepared.ids[i]).targetCa)
     if (exchange) {
       const session = staged[i]
       // Group participants share the one simulated result.
@@ -422,8 +456,12 @@ export function trainingAction(game: GameState, playerId: string, request: Train
 export function trainingEventChoice(game: GameState, playerId: string, optionId: string, replaceSkill?: import('./types.ts').SkillId, persist = true): ResolveResult {
   const session = game.training[playerId]
   if (!session) return { ok: false, error: '没有进行中的培养', completed: false }
+  const beforeAttrs = { ...session.candidate.attrs }
   const result = resolveTrainingEvent(session, optionId, replaceSkill)
-  if (result.ok) syncCandidate(game, playerId)
+  if (result.ok) {
+    applyTargetCaCap(session, beforeAttrs, autoTrainingConfig(game, playerId).targetCa)
+    syncCandidate(game, playerId)
+  }
   if (persist) saveGame(game)
   return result
 }
@@ -477,6 +515,10 @@ export function autoTrainingConfig(game: GameState, playerId?: string): Training
     if (!ALL_ATTRIBUTES.includes(key) || typeof value !== 'number' || !Number.isFinite(value)) continue
     targets[key] = Math.round(Math.max(0, Math.min(MAIN_ATTR_HARD_MAX, value)))
   }
+  const rawTargetCa = existing?.targetCa
+  const targetCa = typeof rawTargetCa === 'number' && Number.isFinite(rawTargetCa) && rawTargetCa > 0
+    ? Math.round(Math.min(CA_MAX, Math.max(1, rawTargetCa)))
+    : undefined
   return {
     enabled: existing?.enabled !== false,
     autopilot: own?.autopilot === true,
@@ -484,6 +526,7 @@ export function autoTrainingConfig(game: GameState, playerId?: string): Training
     mode: existing?.mode === 'targets' || existing?.mode === 'max' ? existing.mode : 'priority',
     priority,
     targets,
+    ...(targetCa ? { targetCa } : {}),
   }
 }
 
@@ -568,6 +611,11 @@ export function applyAutoTrainingPreset(game: GameState, playerId: string, prese
 /** 改某名球员的自动培养设置（策略或开关），只动他自己的那份；保存由界面负责。 */
 export function setAutoTrainingConfig(game: GameState, playerId: string, patch: Partial<TrainingAutoConfig>): TrainingAutoConfig {
   const next = { ...autoTrainingConfig(game, playerId), ...patch }
+  if (typeof next.targetCa === 'number' && Number.isFinite(next.targetCa) && next.targetCa > 0) {
+    next.targetCa = Math.round(Math.min(CA_MAX, Math.max(1, next.targetCa)))
+  } else {
+    delete next.targetCa
+  }
   game.trainingAutoByPlayer = { ...(game.trainingAutoByPlayer ?? {}), [playerId]: next }
   return next
 }
@@ -642,28 +690,93 @@ function autoEffectiveGain(session: TrainingSession, key: AttrKey, raw: number, 
   return isMainAttr(key, gk) ? effective / MAIN_ATTR_SCALE : effective
 }
 
-/** 在当前时段可执行且扣得起体力的项目里，挑一个对目标属性收益最大的；都不涨属性时返回 null。 */
-
-function autoBestActivity(session: TrainingSession, weights: AutoWeight[]): TrainingActivity | null {
-  if (weights.length === 0) return null
+/** 预测执行该课程后（按指定品质倍率）的候选卡 CA。 */
+function projectedActivityCa(session: TrainingSession, activity: TrainingActivity, qualityMultiplier = 1): number {
   const gk = isGoalkeeper(session.candidate)
   const ceilings = autoTrainableCeilings(session)
-  let best: TrainingActivity | null = null
-  let bestScore = 0
-  for (const activity of trainingOptions(session)) {
-    if (activity.cost !== undefined && session.fatigue + trainingFatigueCost(session, activity.cost) > 100) continue
-    const gains = autoActivityGains(activity, gk)
-    let score = 0
-    for (const item of weights) {
-      const gain = autoEffectiveGain(session, item.key, gains[item.key] ?? 0, ceilings[item.key], gk)
-      if (gain > 0) score += gain * item.weight
-    }
-    if (score > bestScore + 1e-9) {
-      best = activity
-      bestScore = score
+  const gains = autoActivityGains(activity, gk)
+  const nextAttrs: Attributes = { ...session.candidate.attrs }
+  for (const [key, raw] of Object.entries(gains) as [AttrKey, number][]) {
+    if (!(raw > 0)) continue
+    const points = autoEffectiveGain(session, key, raw * qualityMultiplier, ceilings[key], gk)
+    if (points > 0) {
+      const storageDelta = isMainAttr(key, gk) ? points * MAIN_ATTR_SCALE : points
+      nextAttrs[key] = Math.min(ceilings[key], nextAttrs[key] + storageDelta)
     }
   }
-  return best
+  return caOf(nextAttrs, gk)
+}
+
+/** 预测触发某个事件效果后的候选卡 CA。 */
+function projectedEffectCa(session: TrainingSession, effect: EventEffect | undefined): number {
+  const gk = isGoalkeeper(session.candidate)
+  if (!effect) return caOf(session.candidate.attrs, gk)
+  const ceilings = autoTrainableCeilings(session)
+  const scale = eventGrowthScale(session)
+  const nextAttrs: Attributes = { ...session.candidate.attrs }
+  for (const [key, raw] of Object.entries(effect.attrs ?? {}) as [AttrKey, number][]) {
+    if (!(raw > 0)) continue
+    const points = autoEffectiveGain(session, key, raw * scale, ceilings[key], gk)
+    if (points > 0) {
+      const storageDelta = isMainAttr(key, gk) ? points * MAIN_ATTR_SCALE : points
+      nextAttrs[key] = Math.min(ceilings[key], nextAttrs[key] + storageDelta)
+    }
+  }
+  for (const [key, gain] of Object.entries(effect.flatAttrs ?? {}) as [AttrKey, number][]) {
+    if (!(gain > 0)) continue
+    nextAttrs[key] = Math.min(ceilings[key], nextAttrs[key] + gain)
+  }
+  return caOf(nextAttrs, gk)
+}
+
+/** 预测事件选项在所有分支下的最高落点 CA。 */
+function projectedOptionMaxCa(session: TrainingSession, option: EventOption): number {
+  if (option.branch) {
+    return Math.max(
+      projectedEffectCa(session, option.branch.success),
+      projectedEffectCa(session, option.branch.failure),
+    )
+  }
+  return projectedEffectCa(session, option.effect)
+}
+
+/** 在当前时段可执行且扣得起体力的项目里，挑一个对目标属性收益最大的；都不涨属性或受目标 CA 限制时返回 null。 */
+function autoBestActivity(session: TrainingSession, weights: AutoWeight[], targetCa?: number): TrainingActivity | null {
+  if (weights.length === 0) return null
+  const gk = isGoalkeeper(session.candidate)
+  const currentCa = caOf(session.candidate.attrs, gk)
+  if (targetCa && currentCa >= targetCa) return null
+  const ceilings = autoTrainableCeilings(session)
+  const affordable = trainingOptions(session).filter(
+    (activity) => activity.cost === undefined || session.fatigue + trainingFatigueCost(session, activity.cost) <= 100,
+  )
+  const pickBest = (candidates: TrainingActivity[]): TrainingActivity | null => {
+    let best: TrainingActivity | null = null
+    let bestScore = 0
+    for (const activity of candidates) {
+      const gains = autoActivityGains(activity, gk)
+      let score = 0
+      for (const item of weights) {
+        const gain = autoEffectiveGain(session, item.key, gains[item.key] ?? 0, ceilings[item.key], gk)
+        if (gain > 0) score += gain * item.weight
+      }
+      if (score > bestScore + 1e-9) {
+        best = activity
+        bestScore = score
+      }
+    }
+    return best
+  }
+  if (!targetCa) return pickBest(affordable)
+  // 优先选即使大成功（×1.3）也不会超过目标 CA 的项目；若已接近目标且只差少量 CA，再允许常规（×1.0）不超标的项目。
+  const safe = affordable.filter((activity) => projectedActivityCa(session, activity, 1.3) <= targetCa + 0.25)
+  const bestSafe = pickBest(safe)
+  if (bestSafe) return bestSafe
+  if (targetCa - currentCa >= 1) {
+    const tight = affordable.filter((activity) => projectedActivityCa(session, activity, 1.0) <= targetCa + 0.5)
+    return pickBest(tight)
+  }
+  return null
 }
 
 /**
@@ -707,8 +820,8 @@ function autoFallbackActivity(session: TrainingSession, options: TrainingActivit
   return mentor ?? rest ?? options[0]
 }
 
-/** 事件自动选项：支持技能书事件，按目标属性期望收益排序；低体力时兼顾疲劳增减。 */
-function autoEventOption(session: TrainingSession, event: EventDef, weights: AutoWeight[], preferEquippedBooks: boolean): EventOption {
+/** 事件自动选项：支持技能书事件与目标 CA 约束，按目标属性期望收益排序；低体力时兼顾疲劳增减。 */
+function autoEventOption(session: TrainingSession, event: EventDef, weights: AutoWeight[], preferEquippedBooks: boolean, targetCa?: number): EventOption {
   const gk = isGoalkeeper(session.candidate)
   const ceilings = autoTrainableCeilings(session)
   const scale = eventGrowthScale(session)
@@ -734,13 +847,8 @@ function autoEventOption(session: TrainingSession, event: EventDef, weights: Aut
     if (lowStamina && effect?.fatigue) total -= effect.fatigue * 0.15
     return total
   }
-  // 批量培养遇到可选的装备书时，只在书之间比成功率，不让基础或队友技能抢走尝试机会。
-  const bookOptions = preferEquippedBooks ? event.options.filter((option) => option.trainingSkill?.source === 'book' || option.book) : []
-  const options = bookOptions.length ? bookOptions : event.options
-  let best = options[0]
-  let bestScore = -Infinity
-  for (const option of options) {
-    const value = option.rainbowInherit
+  const scoreOption = (option: EventOption): number =>
+    option.rainbowInherit
       ? 1000
       : option.trainingSkill
       ? ({ book: 850, teammate: 650, basic: 500 }[option.trainingSkill.source] * trainingSkillChance(session, option.trainingSkill))
@@ -755,6 +863,23 @@ function autoEventOption(session: TrainingSession, event: EventDef, weights: Aut
             return p * score(option.branch!.success) + (1 - p) * score(option.branch!.failure)
           })()
         : score(option.effect)
+  // 批量培养遇到可选的装备书时，只在书之间比成功率，不让基础或队友技能抢走尝试机会。
+  const bookOptions = preferEquippedBooks ? event.options.filter((option) => option.trainingSkill?.source === 'book' || option.book) : []
+  const rawOptions = bookOptions.length ? bookOptions : event.options
+  let options = rawOptions
+  if (targetCa) {
+    const safe = rawOptions.filter((option) => projectedOptionMaxCa(session, option) <= targetCa + 0.5)
+    if (safe.length > 0) {
+      options = safe
+    } else {
+      // 所有选项都会超出目标 CA 时，优先选落点 CA 最低的选项（避免硬超 CA）。
+      return [...rawOptions].sort((a, b) => projectedOptionMaxCa(session, a) - projectedOptionMaxCa(session, b) || scoreOption(b) - scoreOption(a))[0]
+    }
+  }
+  let best = options[0]
+  let bestScore = -Infinity
+  for (const option of options) {
+    const value = scoreOption(option)
     if (value > bestScore + 1e-9) {
       best = option
       bestScore = value
@@ -781,12 +906,13 @@ export function autoTrainingStep(game: GameState, playerId: string, { preferEqui
     return { ok: true, completed: false, kind: 'start', label: '开始新一轮培养' }
   }
   const config = autoTrainingConfig(game, playerId)
+  const targetCa = config.targetCa
   const weights = autoTrainingWeights(session, config)
   // 先处理事件（含传奇技能书事件）：最后一个时段触发的事件会挡住培养完成。
   if (session.pendingEventId) {
     const event = eventForSession(session, session.pendingEventId) ?? eventById(session.pendingEventId)
     if (!event) return { ok: false, error: '未知的事件配置', completed: false, kind: 'event' }
-    const option = autoEventOption(session, event, weights, preferEquippedBooks)
+    const option = autoEventOption(session, event, weights, preferEquippedBooks, targetCa)
     const choice = option.trainingSkill
     const inheritSkill = option.rainbowInherit?.skill
     const rank = { silver: 0, gold: 1, rainbow: 2 }
@@ -802,10 +928,18 @@ export function autoTrainingStep(game: GameState, playerId: string, { preferEqui
   if (session.action >= totalActions) return { ok: true, completed: true, kind: 'done', label: '本轮培养已完成' }
   const options = session.scheduleVersion === 1 ? trainingOptions(session) : []
   if (options.length > 0) {
-    const best = autoBestActivity(session, weights)
-    let activity: TrainingActivity | undefined = shouldAutoRest(session, options, best)
-      ? options.find((item) => item.id === 'rest' && !item.noRecovery)
-      : (best ?? autoFallbackActivity(session, options))
+    const best = autoBestActivity(session, weights, targetCa)
+    let activity: TrainingActivity | undefined
+    if (targetCa && !best) {
+      // 已达到或接近指定 CA 上限：优先选恢复（0 成长），若无恢复则选预计 CA 涨幅最小的项目。
+      activity = options.find((item) => item.id === 'rest' && !item.noRecovery)
+        ?? options.find((item) => item.id === 'rest')
+        ?? [...options].sort((a, b) => projectedActivityCa(session, a, 1.0) - projectedActivityCa(session, b, 1.0))[0]
+    } else {
+      activity = shouldAutoRest(session, options, best)
+        ? options.find((item) => item.id === 'rest' && !item.noRecovery)
+        : (best ?? autoFallbackActivity(session, options))
+    }
     if (!activity) activity = autoFallbackActivity(session, options)
     if (!activity) return { ok: false, error: '当前时段没有可执行的训练项目', completed: false, kind: 'action' }
     if (activity.cost !== undefined && session.fatigue + trainingFatigueCost(session, activity.cost) > 100) {
@@ -815,11 +949,12 @@ export function autoTrainingStep(game: GameState, playerId: string, { preferEqui
     if (!result.ok) return { ok: false, error: result.error ?? '自动训练失败', completed: false, kind: 'action' }
     return { ok: true, completed: result.completed, kind: 'action', label: activity.label }
   }
-  // 旧课程（没有日历项目）：直接练主属性；出现失败率（体力 ≤ 30 且非最后一回合）或体力不足时先休息。
+  // 旧课程（没有日历项目）：直接练主属性；出现失败率（体力 ≤ 30 且非最后一回合）或体力不足或达到目标 CA 时先休息。
+  const reachedTargetCa = !!targetCa && caOf(session.candidate.attrs, isGoalkeeper(player)) >= targetCa
   const top = weights.find((item) => mainAttrsFor(isGoalkeeper(player)).includes(item.key))
   const remaining = totalActions - session.action
   const drillCost = trainingFatigueCost(session, 12)
-  const needRest = session.fatigue + drillCost > 100 || (remaining > 1 && failureChance(100 - session.fatigue) > 0)
+  const needRest = reachedTargetCa || session.fatigue + drillCost > 100 || (remaining > 1 && failureChance(100 - session.fatigue) > 0)
   const request: TrainingRequest = needRest || !top ? { kind: 'rest' } : { kind: 'drill', attr: top.key }
   const result = trainingAction(game, playerId, request, now, persist)
   if (!result.ok) return { ok: false, error: result.error ?? '自动训练失败', completed: false, kind: 'action' }

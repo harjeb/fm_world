@@ -87,7 +87,7 @@ import {
 } from '../src/game/match/shouts.ts'
 import type { MatchState } from '../src/game/match/types.ts'
 import { buildTraceMatchState, decodeTraceChunk, findCheckpointForClock, findCheckpointForFrame } from '../src/game/pes/trace.ts'
-import { absorbFreeAgents, aiClubIdOf, committedFunds, directSignRegularFreeAgent, leadingBid, minimumBid, placeBid, placeProxyBid, settleAuctions, type AIBidder, type Auction, type AuctionResult, type BidResult, type FreeMarket } from '../src/game/auction.ts'
+import { absorbFreeAgents, aiClubIdOf, cancelPlayerListing, committedFunds, createPlayerListing, directSignRegularFreeAgent, leadingBid, minimumBid, placeBid, placeProxyBid, settleAuctions, type AIBidder, type Auction, type AuctionResult, type BidResult, type FreeMarket } from '../src/game/auction.ts'
 import { isOnMarketToday } from '../src/game/market-window.ts'
 import { bestElevenRating, lineupRating } from '../src/game/club-rating.ts'
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
@@ -1057,13 +1057,24 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     owners: sharedWorld.owners,
     ...(newStarAvailableDay !== undefined ? { newStarAvailableDay } : {}),
   })
+  let releasedReserveStars = 0
+  if (sharedWorld.world.seasonIndex >= 2 && sharedWorld.reserveStars.length > 0) {
+    while (sharedWorld.reserveStars.length > 0) {
+      const star = sharedWorld.reserveStars.shift()!
+      star.releasedToMarket = true
+      sharedWorld.freeStars.push(star)
+      releasedReserveStars++
+    }
+    sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
+    console.info(`已将后备池滞留球星释放至自由市场：${releasedReserveStars} 人`)
+  }
   if (starAudit.syncedClubStars > 0 || starAudit.recoveredStars > 0) {
     console.info(`全服球星核对完成：同步 AI 球星归属 ${starAudit.syncedClubStars} 人，找回失踪球星 ${starAudit.recoveredStars} 人（当前守恒 ${starAudit.totalPresent}/${starAudit.totalSeeds}）`)
     if (starAudit.recoveredStars > 0) {
       sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
     }
   }
-  const reconciledStars = starAudit.syncedClubStars > 0 || starAudit.recoveredStars > 0
+  const reconciledStars = starAudit.syncedClubStars > 0 || starAudit.recoveredStars > 0 || releasedReserveStars > 0
   // 以前 AI 买进来的球员没排进首发（只修“不合法”的阵容），一直坐在名单外：无主的 AI 球队按名单重排一次。
   // 有教练的球队阵容是教练自己排的，不动；同时确保所有全服球队（含历史 AI 球队）球衣号码唯一且 AI 无 0 号。
   let repairedTeamNumbers = false
@@ -2101,6 +2112,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (countAuctions && market.auctions.length) {
       const poolById = new Map(market.pool.map(p => [p.id, p]))
       for (const auction of market.auctions) {
+        if (!auction.bids.length) continue
         const lead = leadingBid(auction), buyer = aiClubIdOf(lead.accountId)
         const player = buyer && poolById.get(auction.playerId)
         if (!buyer || !player) continue
@@ -3306,10 +3318,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!buyer) return false
       const buyDay = aiBuyDayOf(at, sharedWorld.world.clockShift ?? 0)
       const context = aiRecruitmentContext({ ...buyer, season: serverSeason(), settledRound: settledWorldRound(), now: at, buyDay })
+      const isPlayerListing = Boolean(auction.listing)
       return !context.projectedIds.has(player.id) && context.availableBudget >= bid.amount
-        && context.buysLeft(untrainedPlayer(player)) > 0 && context.projected.length < AI_SQUAD_LIMIT
+        && (isPlayerListing || context.buysLeft(untrainedPlayer(player)) > 0) && context.projected.length < AI_SQUAD_LIMIT
     },
-    sign: (clubId, player, amount) => {
+    sign: (clubId, player, amount, auction) => {
       const state = sharedWorld.aiClubs?.[clubId]
       const team = sharedWorld.teams?.[clubId]
       if (!state || !team) return
@@ -3329,7 +3342,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         || Boolean(state.replacementNeeds?.some((need) => need.season === season && need.position === primaryPosition(signing)))
       )
       recordAISigning(state, signing, amount)
-      noteAIBuy(state, season, { round, day: buyDay, useReplacementCredit })
+      // 玩家市场挂牌不占用 AI 常规每日/赛季买人名额
+      if (!auction?.listing) noteAIBuy(state, season, { round, day: buyDay, useReplacementCredit })
       if (state.replacementNeeds?.length) {
         const signedPos = primaryPosition(signing)
         const needIdx = state.replacementNeeds.findIndex((need) => need.season === season && need.position === signedPos)
@@ -3430,16 +3444,24 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const results = settleAuctions(market, (id) => db.accounts.find((account) => account.id === id)?.game, now(), aiBidder)
     if (!results.length) return
     let aiWon = false
-    for (const { winnerId } of results) {
-      if (winnerId && aiClubIdOf(winnerId)) { aiWon = true; continue }
-      const winner = winnerId ? db.accounts.find((account) => account.id === winnerId) : undefined
-      if (!winner) continue
-      publishClub(winner)
-      winner.revision++
-      winner.lastUserRevision = winner.revision
-      winner.updatedAt = now()
-      persistAccount(winner)
-      broadcast(winner)
+    const touchedAccountIds = new Set<string>()
+    for (const { winnerId, sellerAccountId } of results) {
+      if (winnerId && aiClubIdOf(winnerId)) {
+        aiWon = true
+      } else if (winnerId) {
+        touchedAccountIds.add(winnerId)
+      }
+      if (winnerId && sellerAccountId) touchedAccountIds.add(sellerAccountId)
+    }
+    for (const accId of touchedAccountIds) {
+      const acc = db.accounts.find((account) => account.id === accId)
+      if (!acc) continue
+      publishClub(acc)
+      acc.revision++
+      acc.lastUserRevision = acc.revision
+      acc.updatedAt = now()
+      persistAccount(acc)
+      broadcast(acc)
     }
     if (aiWon) sharedTeamsPublicVersion++
     persistMarket()
@@ -4207,39 +4229,47 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const markNotForSale = body.markNotForSale === true
     const offer = account.game.transferOffers?.find((item) => item.id === offerId)
     const at = now()
+    if (!accept) {
+      // 拒绝报价不会改动世界/AI名册/阵容，且 respondToOffer 在 accept=false 时不会中途失败，无需整库 structuredClone 与 publishClub。
+      const result = respondToOffer(account.game, offerId, false, at, undefined, serverSeason(), markNotForSale, settledWorldRound(), account.id)
+      if (result.ok || result.withdrawn || result.stateChanged) {
+        account.revision++
+        account.lastUserRevision = account.revision
+        account.updatedAt = now()
+        persistAccount(account)
+        broadcast(account, source)
+      }
+      return { status: result.ok ? 200 : 400, payload: { ...result } }
+    }
     const soldPlayer = offer ? account.game.roster.find((item) => item.id === offer.playerId) : undefined
-    const buyer = offer && accept && offer.status === 'pending' ? sharedMarketClubs([offer.clubId], at, true, false)[0] : undefined
-    const staged = structuredClone(account.game)
+    const buyer = offer && offer.status === 'pending' ? sharedMarketClubs([offer.clubId], at, true, false)[0] : undefined
+    const { world: sharedWorldRef, aiTeams: sharedAiTeamsRef, aiClubs: sharedAiClubsRef, reserveStars: sharedReserveRef, ...cloneableGame } = account.game
+    const staged = structuredClone(cloneableGame) as GameState
+    staged.world = sharedWorldRef
+    staged.aiTeams = sharedAiTeamsRef
+    staged.aiClubs = sharedAiClubsRef
+    staged.reserveStars = sharedReserveRef
     const stagedBuyer = buyer
       ? { ...buyer, team: structuredClone(buyer.team), state: structuredClone(buyer.state) }
       : undefined
-    const result = respondToOffer(staged, offerId, accept, at, stagedBuyer, serverSeason(), markNotForSale, settledWorldRound(), account.id)
+    const result = respondToOffer(staged, offerId, true, at, stagedBuyer, serverSeason(), markNotForSale, settledWorldRound(), account.id)
     if (result.ok) {
-      if (accept) {
-        if (offer && stagedBuyer) {
-          sharedWorld.teams![stagedBuyer.id] = stagedBuyer.team
-          sharedWorld.aiClubs![stagedBuyer.id] = stagedBuyer.state
-          const moved = stagedBuyer.team.players.find((p) => p.id === offer.playerId)
-          if (moved) registerAIStar(sharedWorld.world, stagedBuyer.id, stagedBuyer.team, moved)
-          sharedTeamsPublicVersion++
-          reconcileAIOffersAfterBuy(stagedBuyer.id, moved ?? soldPlayer, offer, account)
-        }
-        account.game = staged
-        accountSync.delete(account)
-        publishAccountDeal(account)
-        publishClub(account)
-        persistWorld()
-        pullSharedTeams(account)
-        pullSharedWorld(account)
-        if (account.game.shared) account.game.reserveStars = frozenSharedReserveStars()
-      } else {
-        staged.world = account.game.world
-        staged.aiTeams = account.game.aiTeams
-        staged.reserveStars = account.game.reserveStars
-        account.game = staged
-        accountSync.delete(account)
-        publishClub(account)
+      if (offer && stagedBuyer) {
+        sharedWorld.teams![stagedBuyer.id] = stagedBuyer.team
+        sharedWorld.aiClubs![stagedBuyer.id] = stagedBuyer.state
+        const moved = stagedBuyer.team.players.find((p) => p.id === offer.playerId)
+        if (moved) registerAIStar(sharedWorld.world, stagedBuyer.id, stagedBuyer.team, moved)
+        sharedTeamsPublicVersion++
+        reconcileAIOffersAfterBuy(stagedBuyer.id, moved ?? soldPlayer, offer, account)
       }
+      account.game = staged
+      accountSync.delete(account)
+      publishAccountDeal(account)
+      publishClub(account)
+      persistWorld()
+      pullSharedTeams(account)
+      pullSharedWorld(account)
+      if (account.game.shared) account.game.reserveStars = frozenSharedReserveStars()
       account.revision++
       account.lastUserRevision = account.revision
       account.updatedAt = now()
@@ -6105,14 +6135,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         reserveStars: sharedWorld.reserveStars,
         owners: sharedWorld.owners,
       })
-      // 自由市场真实球星不足 250 人时，从 150 人储备池顺次补入（与单机换季一致），避免多季买星后市场见底而储备闲置。
-      let marketStarCount = market.pool.filter(isRealStar).length
+      // 将滞留在储备池中的球星直接释放回自由市场，避免自由市场超过 250 人时长期滞留。
       let reserveToppedUp = 0
-      while (marketStarCount < 250 && sharedWorld.reserveStars.length > 0) {
+      while (sharedWorld.reserveStars.length > 0) {
         const star = sharedWorld.reserveStars.shift()!
         star.releasedToMarket = true
         market.pool.push(star)
-        if (isRealStar(star)) marketStarCount++
         reserveToppedUp++
       }
       if (rolledAudit.recoveredStars > 0 || reserveToppedUp > 0) {
@@ -6349,15 +6377,26 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         price: minimumBid(player, auction),
       }
     })
-    ;(view.market as Record<string, unknown>).auctions = market.auctions.map((auction) => ({
-      playerId: auction.playerId,
-      playerName: auction.playerName,
-      endsAt: auction.endsAt,
-      secondsLeft: Math.max(0, Math.ceil((auction.endsAt - now()) / 1000)),
-      currentBid: leadingBid(auction).amount,
-      leadingClub: leadingBid(auction).club,
-      leadingIsYou: leadingBid(auction).accountId === account.id,
-    }))
+    ;(view.market as Record<string, unknown>).auctions = market.auctions.map((auction) => {
+      const lead = auction.bids.length ? leadingBid(auction) : null
+      return {
+        playerId: auction.playerId,
+        playerName: auction.playerName,
+        endsAt: auction.endsAt,
+        secondsLeft: Math.max(0, Math.ceil((auction.endsAt - now()) / 1000)),
+        hasBids: auction.bids.length > 0,
+        bidsCount: auction.bids.length,
+        currentBid: lead ? lead.amount : (auction.listing?.askingPrice ?? 0),
+        leadingClub: lead ? lead.club : (auction.listing?.sellerClubName ?? ''),
+        leadingIsYou: lead ? lead.accountId === account.id : false,
+        ...(auction.listing ? {
+          isClubListing: true,
+          sellerClubName: auction.listing.sellerClubName,
+          askingPrice: auction.listing.askingPrice,
+          sellerIsYou: auction.listing.sellerAccountId === account.id,
+        } : {}),
+      }
+    })
     // 转会页“最近成交”：谁以多少钱签下了谁，或者流拍。
     ;(view.market as Record<string, unknown>).recentDeals = market.log.slice(0, 8)
     return view
@@ -6847,6 +6886,29 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           await sendJson(reply.status, { ...reply.payload, revision: agentAccount.revision, game: agentState() }, true)
           return
         }
+        if (body.action === 'list_player_market') {
+          settleDueAuctions()
+          const playerId = typeof body.playerId === 'string' ? body.playerId : ''
+          const askingPrice = typeof body.askingPrice === 'number' ? body.askingPrice : (typeof body.price === 'number' ? body.price : undefined)
+          const result = createPlayerListing(market, agentAccount.game, agentAccount.id, playerId, askingPrice, now())
+          if (result.ok) {
+            persistMarket()
+            broadcastMarket()
+          }
+          await sendJson(result.ok ? 200 : 400, { ...result, result, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'cancel_player_market_listing') {
+          settleDueAuctions()
+          const playerId = typeof body.playerId === 'string' ? body.playerId : ''
+          const result = cancelPlayerListing(market, agentAccount.id, playerId)
+          if (result.ok) {
+            persistMarket()
+            broadcastMarket()
+          }
+          await sendJson(result.ok ? 200 : 400, { ...result, result, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
         /** 全服信息：世界页、球队详情里能看到的所有球队名单、积分榜与赛程。 */
         if (body.action === 'get_world') {
           await sendJson(200, { ok: true, result: worldSnapshot(agentAccount), revision: agentAccount.revision, game: agentState() }, true)
@@ -7187,6 +7249,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           await sendJson(200, { ok: true, result: { auction: bid.auction, playerId: targetId, amount: bidAmount }, revision: agentAccount.revision, game: agentState() }, true)
           return
         }
+        if (body.action === 'delete_scout_expedition') {
+          const expeditionId = typeof body.expeditionId === 'string' ? body.expeditionId : ''
+          const outcome = deleteScoutExpedition(agentAccount.game, expeditionId, now())
+          if (outcome.ok) syncAccountMutation(agentAccount, false)
+          await sendJson(outcome.ok ? 200 : 400, { ...outcome, result: outcome, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
         if (body.action === 'sign_club_player' || body.action === 'respond_offer') {
           const reply = body.action === 'sign_club_player' ? buyFromAIClub(agentAccount, body) : answerOffer(agentAccount, body)
           await sendJson(reply.status, { ...reply.payload, result: reply.payload, revision: agentAccount.revision, game: agentState() }, true)
@@ -7368,16 +7437,6 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
-    if (url.pathname === '/api/transfer/offer' && req.method === 'POST') {
-      const body = await readJsonBody(req)
-      advanceAccount(account)
-      const reply = answerOffer(account, body, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
-      const replyOffer = reply.payload.offer as { status?: string } | undefined
-      const includeGame = reply.status === 200 || reply.payload.withdrawn === true || reply.payload.stateChanged === true || (!!replyOffer && replyOffer.status !== 'pending')
-      await sendJson(reply.status, includeGame ? { ...reply.payload, revision: account.revision, game: publicGame(account) } : { ...reply.payload, revision: account.revision }, true)
-      return
-    }
-
     if (url.pathname === '/api/transfer/not-for-sale' && req.method === 'POST') {
       advanceAccount(account)
       const reply = toggleNotForSale(account, await readJsonBody(req))
@@ -7437,6 +7496,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         return
       }
       await sendJson(status, { ...payload, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+    }
+
+    if (url.pathname === '/api/transfer/offer' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      const accept = body.accept === true
+      // 拒绝报价仅改动报价/冷却/满意度状态，不触发整轮 advanceAccount 重算；接受报价保持 advanceAccount 校验。
+      if (accept) advanceAccount(account)
+      const prevRev = account.revision
+      const reply = answerOffer(account, body, reqClientSource)
+      const patchKeys: readonly (keyof GameState)[] = accept
+        ? TRANSFER_DEAL_PATCH_KEYS
+        : ['transferOffers', 'offerCooldowns', 'notForSalePlayerIds', 'offerOfficeDialog', 'satisfaction', 'satisfactionSeq', 'roster']
+      await sendSlimActionReply(reply.status, reply.payload, prevRev, patchKeys)
+      return
     }
 
     if (url.pathname === '/api/ffp/registration' && req.method === 'POST') {
@@ -7983,6 +8056,35 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/market/list-player' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      settleDueAuctions()
+      const playerId = typeof body.playerId === 'string' ? body.playerId : ''
+      const askingPrice = typeof body.askingPrice === 'number' ? body.askingPrice : undefined
+      const result = createPlayerListing(market, account.game, account.id, playerId, askingPrice, now())
+      if (result.ok) {
+        persistMarket()
+        broadcastMarket()
+      }
+      json(res, result.ok ? 200 : 400, { ...result, ...marketPayload() })
+      return
+    }
+
+    if (url.pathname === '/api/market/cancel-listing' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      settleDueAuctions()
+      const playerId = typeof body.playerId === 'string' ? body.playerId : ''
+      const result = cancelPlayerListing(market, account.id, playerId)
+      if (result.ok) {
+        persistMarket()
+        broadcastMarket()
+      }
+      json(res, result.ok ? 200 : 400, { ...result, ...marketPayload() })
+      return
+    }
+
     if (url.pathname === '/api/market/bid' && req.method === 'POST') {
       const body = await readJsonBody(req)
       advanceAccount(account)
@@ -8206,7 +8308,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       advanceAccount(account)
       if (typeof body.reportId !== 'string' || !body.reportId || !Number.isSafeInteger(body.baseRevision)) return json(res, 400, { error: '报告或版本无效' })
-      if (body.baseRevision !== account.revision) { await sendJson(409, { error: '存档已变化，请刷新报告', revision: account.revision, game: publicGame(account) }, true); return }
+      const baseRevision = Number(body.baseRevision)
+      const serverAdvanced = baseRevision >= (account.lastUserRevision ?? account.revision)
+      if (baseRevision > account.revision || (baseRevision !== account.revision && !serverAdvanced)) { await sendJson(409, { error: '存档已变化，请刷新报告', revision: account.revision, game: publicGame(account) }, true); return }
       const game = structuredClone(account.game)
       const marketReport = game.scoutReports?.find(r => r.id === body.reportId)?.source === 'market'
       const outcome = deleteScoutReport(game, body.reportId, now())
@@ -8412,7 +8516,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       advanceAccount(account)
       if (typeof body.expeditionId !== 'string' || !body.expeditionId || !Number.isSafeInteger(body.baseRevision)) return json(res, 400, { error: '外派记录或版本无效' })
-      if (body.baseRevision !== account.revision) { await sendJson(409, { error: '存档已变化，请刷新报告', revision: account.revision, game: publicGame(account) }, true); return }
+      const baseRevision = Number(body.baseRevision)
+      const serverAdvanced = baseRevision >= (account.lastUserRevision ?? account.revision)
+      if (baseRevision > account.revision || (baseRevision !== account.revision && !serverAdvanced)) { await sendJson(409, { error: '存档已变化，请刷新报告', revision: account.revision, game: publicGame(account) }, true); return }
       const game = structuredClone(account.game)
       const outcome = deleteScoutExpedition(game, body.expeditionId, now())
       if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true); return }

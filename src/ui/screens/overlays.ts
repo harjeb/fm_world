@@ -533,6 +533,7 @@ export function renderNegotiationOverlay(): string {
     return `<div class="overlay" data-action="nego-cancel"><div class="modal nego-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="球员谈判"><p>球员已不在转会名单，请刷新后重试。</p><button class="btn" data-action="nego-cancel">关闭</button></div></div>`
   }
   const sourcePlayer = findAnyPlayer(draft.playerId)
+    ?? (draft.kind === 'bid' ? marketState.auctions.find((item) => item.playerId === draft.playerId)?.listing?.player : undefined)
     ?? ((draft.kind === 'club' || draft.kind === 'pre-contract') && !quote && draft.clubId
       ? worldTransferTeams(game).find((team) => team.id === draft.clubId)?.players.find((item) => item.id === draft.playerId)
       : undefined)

@@ -150,7 +150,11 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
   ```
   `timed` 最多 5 条，`atMinute` 为比赛显示分钟（大于 0、小于 90），指定的首发和替补须属于当前阵容，不能重复使用同一人。旧存档的 `atSeconds` 仍按旧 10 分钟比赛尺度兼容读取，新调用请使用 `atMinute`。`staminaBelow` 为 1–99 的百分比，严格低于时启用，`null` 为关闭；可选 `staminaPositions`（`GK / CB / W / CM / ST` 子集）限制全局体力换人只替换指定位置（例如不换门将和中卫），可选 `staminaMinMinute`（0–89）限制最早触发分钟，可选 `preferBy`（`"proficiency"` 位置熟练优先 / `"stamina"` 充沛体力优先 / `"ca"` 综合能力优先）。可选 `conditionRules`（最多 5 条）按 `targetKind`（`"any" | "position" | "slot" | "player"`）、`targetValue`、`staminaBelow`、可选 `minMinute`、可选 `scoreState`（`"any" | "leading" | "drawing" | "trailing" | "not_leading"`）以及可选指定替补 `inId` 触发。按伤病、定时、条件规则、全局体力顺序处理，自动与手动共用 5 次。设置作为后续比赛的默认计划，`state.autoSubs` 是默认计划、`activeMatch.autoSubs` 是本场剩余计划。旧档默认关闭。
 
-  可选 `preMatchStaminaBelow`（1–99，`null` 或省略为关闭）独立控制赛前轮换。联机联赛及正式杯赛在开球前 30 分钟锁定时，按预计开球体能替换低于阈值的首发；仅从替补席选择健康、未停赛、该位置熟练且体能不低于阈值的球员。无合适替补则保留原首发。单机联赛在开球时执行；挑战赛满体能，不轮换。赛前轮换不消耗场内 5 次换人额度，只影响本场，不改保存阵容；因此失去适用球员的定时或条件规则本场会跳过，原计划保留。
+  可选 `strictProficiency`（布尔值，默认 `true`）：体力自动换人是否严格要求替补目标位置熟练度 ≥ 70；关闭后无人达标时允许跨位置客串（受伤强制换人不受此限制）。
+
+  可选 `delegation`（顶部换人托管）：`{ "enabled": true, "mode": "half" | "main" | "stamina", "remainingMatches": 3 | null }`，分别对应「部分轮换 / 主力优先 / 体力优先」三种托管策略，`remainingMatches` 为正整数表示未来 N 场正式赛（每完赛 1 场自动减 1，归 0 后自动关闭）、`null` 表示一直托管；开启后自动接管赛前轮换与赛中换人。
+
+  可选 `preMatchStaminaBelow`（1–99，`null` 或省略为关闭）独立控制赛前轮换，并支持 `preMatchReplaceInjured`（伤病首发自动顶替）、`preMatchPool`（`"bench"` 仅替补席 / `"selected"` 替补席 + `preMatchReserveIds` 指定未入选白名单 / `"squad"` 全队合资格大名单）、`preMatchPreferBy` 与单槽位规则 `preMatchSlotRules[]`。联机联赛及正式杯赛在开球前 30 分钟锁定时，按预计开球体能替换低于阈值的首发；无合适替补则保留原首发。单机联赛在开球时执行；挑战赛满体能，不轮换。赛前轮换不消耗场内 5 次换人额度，只影响本场，不改保存阵容；因此失去适用球员的定时或条件规则本场会跳过，原计划保留。
 
 ### 培养
 
@@ -195,12 +199,13 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
   - `priority?`: 属性英文名数组；缺少的主属性会自动补在后面
   - `resetPriority?`: `true` 时恢复默认优先级（先练这名球员的 2 个主要属性）
   - `targets?`: `{ "passing": 1500, ... }`，0–2000，和已有目标合并
+  - `targetCa?`: `1–2000` 整数（传 `null` 或 `0` 取消上限）；达到目标 CA 后自动停涨属性，保留原培养方向且不影响技能书学习
 - `run_auto_training` — 按自动培养策略连续推进**进行中**的一轮（自动挑训练、自动处理事件），直到本轮结束、出错或用完步数；和培养页的「自动培养」开关一样，不会自己开始新一轮。返回每一步的 `kind` / `label`。
   - `playerId`
   - `maxSteps?`: 1–200，默认 120（足够跑完第 3 赛季 50 时段及事件）
 
 - `run_batch_training` — 按请求顺序串行培养，每次请求合计最多 3 轮，直接返回结算结果，不另建后台队列。默认沿用球员的自动培养策略；交流赛后抽到已装备的技能书时优先尝试，抽到多本时选当前成功率最高的一本，不改变抽取率或学习成功率。
-  - `players`: 1–3 名不同球员，每项传 `playerId`、可选 `rounds`（默认 1，合计最多 3）、`points`（0/10/20/30，默认 0）、`bookKeys`（省略沿用保存的装备书；传空数组清空）。已有未完成的一轮会先接着做，沿用该轮书槽和档位，不重复扣精力或点数；新开一轮时余额不足则自动降档。
+  - `players`: 1–3 名不同球员，每项传 `playerId`、可选 `rounds`（默认 1，合计最多 3）、`points`（0/10/20/30，默认 0）、`bookKeys`（省略沿用保存的装备书；传空数组清空）、`targetCa`（`1–2000` 整数，传 `null` 或 `0` 取消上限，设置后同步写入该球员自动培养策略）。已有未完成的一轮会先接着做，沿用该轮书槽和档位，不重复扣精力或点数；新开一轮时余额不足则自动降档。
   - `recycleBelowCa?`: 100–2000 的整数。只回收本次新产出且 CA **低于**阈值的卡（不可逆）；省略则留在库存。不自动装备任何新卡。
   - 返回 `result.completedRounds`、`result.trainingPoints` 和 `result.players[]`（含 `playerId`、精力不足而跳过的 `skippedRounds`、逐轮 `rounds[]`：卡 ID、CA、本次实扣点数和回收结果）。若所有指定球员均无法培养，或执行遇到无效配置等错误，本次不提交。
   - 示例：`{"action":"run_batch_training","players":[{"playerId":"p1","rounds":2,"points":10},{"playerId":"p2"}],"recycleBelowCa":500}`。
@@ -276,6 +281,14 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 - `get_scout_reports` — 读取球探配置和全部可见报告，不写存档。
 - `delete_scout_report` — 删除一份已完成的报告，不退费；进行中的报告不能删除。
   - `reportId`
+- `start_scout_expedition` — 发起一次球探外派寻人，按位置与球探等级在外派完成后返回候选自由球员列表（`state.scoutExpeditions`）。
+  - `position`: `"GK" | "CB" | "W" | "CM" | "ST"`（或细分位置）
+  - `level`: 1–5
+- `launch_scout_expedition_auction` — 将已完成外派报告中的指定候选球员放入全服自由市场开启竞拍（发掘者可直接参与竞拍）。
+  - `expeditionId`
+  - `playerId`
+- `delete_scout_expedition` — 删除一份已完成的外派记录，不退费；进行中的外派不能删除。
+  - `expeditionId`
 
 ### 经济与市场
 
@@ -295,17 +308,18 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 - `board_adjust_budget` — 转会预算 ↔ 每轮基础工资帽双向滑块（严格按 38:1 换算，绝不触碰独立设施预算；**S5 起全级别联赛（冠联 / 精英 / 先锋）薪资帽统一归口 FFP，旧董事会硬工资帽与该滑块停用**，S2–S4 照常可用）：
   - `transferDelta`: 安全整数；正值表示将富余工资帽转为转会预算（下限为初始工资帽 50% 及当前全队工资需求），负值表示将转会预算转为工资帽（不得动用领先竞拍占用资金）。
 - `board_extra_budget` — 无参数：第 2 赛季起当董事会信任度 `≥ 70`、无 `ffpTaxArrears` / `transferDebtArrears` 欠款且俱乐部现金流满足最低健康门槛时，每赛季可申请 1 次额外转会预算。
-- `state.ffp`：`enforced` 表示本季本级别是否执行 FFP。S5 起全级别联赛（冠联 75 万 / 甲级 35 万 / 先锋 20 万）统一启用注册、智能配卡和降帽整改（仅冠联设扣分与四档禁令，甲级/先锋为缓冲奢侈税不扣分不禁买），S1–S4 调用会返回未启用错误。`totalCapHit / capLimit` 是注册计帽额与软帽，`luxuryTax / revCutRate` 为过渡和宽限减免前的税与扣成；`forecast` 是下一未结算轮的试算，含 `round`、`luxuryTax`（预计应缴）、`revCutRate`（实际扣成比例）、`taxFactor`、`graceUsed`、`violationPointsAdded`（档位新增点数，不含欠税追罚）。未启用或赛季结束时为 `null`。
+- `state.ffp`：`enforced` 表示本季本级别是否执行 FFP。S5 起全级别联赛（冠联 75 万 / 甲级 35 万 / 先锋 20 万）与正式赛季杯赛统一启用 FFP 计帽、注册、智能配卡和降帽整改（门将身价、周薪与 FFP 按等效 CA 对等计算；仅冠联设扣分与四档禁令，甲级/先锋为缓冲奢侈税不扣分不禁买），S1–S4 调用会返回未启用错误。`totalCapHit / capLimit` 是注册计帽额与软帽，`luxuryTax / revCutRate` 为过渡和宽限减免前的税与扣成；`forecast` 是下一未结算轮的试算，含 `round`、`luxuryTax`（预计应缴）、`revCutRate`（实际扣成比例）、`taxFactor`、`graceUsed`、`violationPointsAdded`（档位新增点数，不含欠税追罚）；`strongestPreview` 预估全队穿戴库存最高 CA 卡时的 FFP 档位与影响。未启用或赛季结束时为 `null`。
 - `ffp_set_registration` — `registeredIds: string[]`（最多 25 名成年非本队青训；加本队青训与 U20 后至少 18 人，覆盖联赛大名单）。本队青训与 U20（20 岁及以下）自动具备联赛资格，不占 25 人名额，仍计帽，至多 4 名正式提拔的忠臣青训享 50% 减免。成年非免额不超过 25 人时全员自动注册。开季第 1–6 轮、半程冬窗第 19–24 轮及欠税应急期可自由调整；窗口结束后仅可补录空位或替换伤停 ≥ 4 轮的球员。
 - `ffp_auto_cards` — `targetLimit?`（默认当前级别 FFP 软帽：`champions 750,000` / `division1 350,000`）：按 4 轮滚动峰值与阵容位置优先把高计帽替补/轮换换穿低 CA 库存卡或退回原始属性（**不销毁任何库存卡**）。
 - `ffp_compliance_reset` — `playerIds?`：先换好低 CA 卡，再提交清除指定球员的近 4 轮峰值。省略时只锁定受到历史峰值影响的球员；锁定期 6 轮，期间不能换回更高 CA 卡。每季最多 2 次，不清除已产生的税款或扣分。
 - `ffp_pay_arrears` — 无参数：余额充足时一次性缴清 `state.economy.ffpTaxArrears`，解除 FFP 欠税转会禁令并清零连续欠税计数。
 - `pay_wage_arrears` — 无参数：补发全部欠薪。每轮结束发工资时先补以前的欠薪再发本轮的，余额不够的部分记在 `state.economy.wageArrears`。**欠薪期间球员在比赛里所有属性减半（只发挥 50%）**，联机按开球前 30 分钟锁定时的状态算。余额必须够一次还清；下次发薪时余额够也会先自动补发。
-- `bid_free_agent` — `playerId`、`amount`：竞拍自由球员。自由市场全服共用，`market.freeAgents[].price` 是这名球员现在至少要出的价。第一个出价开始 **60 分钟**倒计时，**最后 10 分钟内**有人跟价则重置倒计时至 10 分钟；每次跟价至少加 5%，**全服竞拍免手续费（0%）**。领先出价占用余额，`market.auctions` 列出进行中的竞拍，`market.recentDeals` 为最近成交/流拍记录。
-- `proxy_bid_free_agent` — `playerId`、`maxBid`：代理自动竞拍自由球员（0% 手续费）。按 `maxBid` 冻结心理上限并仅以当前最低所需领先价代拍，有人超越时自动跟拍直至上限。
+- `bid_free_agent` — `playerId`、`amount`：竞拍自由球员或全服其他玩家的俱乐部市场挂牌。自由市场全服共用，`market.freeAgents[].price` 是这名球员现在至少要出的价。自由球星第一个出价开始 **60 分钟**倒计时，俱乐部市场挂牌首次出价后倒计时收窄至 **2 小时**；**最后 10 分钟内**有人跟价则重置倒计时至 10 分钟；每次跟价至少加 5%，**买方免手续费（0%）**。领先出价占用余额，`market.auctions` 列出进行中的竞拍与俱乐部挂牌（含 `hasBids`、`bidsCount`、`isClubListing`、`sellerClubName`、`askingPrice`、`sellerIsYou`），`market.recentDeals` 为最近成交/流拍记录。
+- `proxy_bid_free_agent` — `playerId`、`maxBid`：代理自动竞拍自由球员或玩家俱乐部市场挂牌（0% 手续费）。按 `maxBid` 冻结心理上限并仅以当前最低所需领先价代拍，有人超越时自动跟拍直至上限。
 - `direct_sign_free_agent` — `playerId`：对无竞拍冲突的普通自由球员按 `1.0x` 基准身价 0% 手续费直签入队。
-- `list_player` — `playerId`、`price`：正的安全整数价格，且不得高于球员估值上限；挂牌还受阵容、租入保护与青训/博斯曼防倒卖规则限制。
-- `cancel_listing` — `playerId`：取消挂牌并将球员放回阵容。
+- `list_player_market` — **联机全服俱乐部市场挂牌**：`playerId`、可选 `askingPrice`（别名 `price`，须在球员动态身价 80%–150% 区间内，省略默认 100% 身价）。挂牌公开展示 **24 小时**，全服玩家俱乐部与 AI 俱乐部均可出价或代理封顶；首次出价后锁定不可撤回并收窄至 **2 小时**成交（最后 10 分钟加价顺延 10 分钟）；卖方成交扣除 8% 团结税，通过市场买入的球员 **48 小时**内不可再次挂牌。
+- `cancel_player_market_listing` — `playerId`：撤回本队在全服市场的俱乐部挂牌（仅在尚无任何球队出价前可撤回）。
+- `list_player` / `cancel_listing` — 单机本地市场挂牌与取消挂牌（联机请使用 `list_player_market` / `cancel_player_market_listing`）。
 - `transfer_intel` — `teamId`、`playerId`：FM 转会探价与意愿询问，返回目标俱乐部放人底线、心理要价、FPP 折价情况及球员期望周薪/签字费/违约金/目标定位。
 - `transfer_negotiate` — FM 两阶段结构化确定性转会谈判（支持现金首付 + 最多 2 季分期 + 浮动奖金 + 二次分成 + 最多 2 人互换）：
   - `stage`: `"club"`（阶段 1 谈俱乐部，含耐心槽、锁字段 `lockedFields` 与还盘）| `"player"`（阶段 2 谈个人合同条款，满足即 100% 成交，不再随机拒签）
@@ -400,7 +414,7 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 
 联赛每天固定 6 轮：北京时间（UTC+8）02:00 / 06:00 / 10:00 / 14:00 / 18:00 / 22:00 开赛（每 4 小时一轮），一个赛季 38 轮共 6 天 8 小时，常规赛结束后有 16 小时的赛后休整（整 7 天一赛季）；常规杯赛优先在 12:00 / 20:00 加赛，档期不足时启用 16:00、08:00 等补充时段；联赛不顺延。`state.season.currentFixture` 和赛程里的 `kickoffAt` 是开赛时间（Unix 毫秒）。开球前 30 分钟，服务器持久化双方阵容、职责、战术、自动换人、自动喊话与球员属性/状态快照；低优先级单任务子进程提前计算，结果不外发。开球后比赛直播 10 分钟（浏览器按现实时钟播放 2D 画面，Agent 可通过 `get_state.activeMatch` / `get_match` 查看实时局势并在第 85 分钟前调用 `match_shout` 触发服务器实时重算后半场），开球 10 分钟后比分、积分榜和战报全服统一公布。之后的培养、换卡或转会不会改变本场已锁定的输入，也不会被发布时的旧快照覆盖。关闭网页或断开 Agent 不影响队列；重启复用已保存的输入和结果，未完成任务用原快照继续。读取 `GET /api/agent/state` 查看公布后的比分，再从 `matchHistory` 的 `id` 调用 `get_match(matchId)`。双方教练看到的是同一个任务、同一份比分；提前计算期间不会泄露伤病、停赛或出场记录。友谊赛保留手动推进与跳过。
 
-**赛季杯赛**：`state.seasonCups` / `get_world.seasonCups` 提供各正式赛季杯赛的已公开签表、小组积分榜、赛程及已公布比赛的射手、助攻和精简个人统计；未来赛果不会提前下发。跨级杯名为「星联杯」；常规 4 项杯赛冠军提供俱乐部主属性上限加成（社区 +100 / 联盟 +150 / 冠军 +200 / 星联 +250），**多项奖杯上限唯一生效、只取最高值不叠加**，但与成就上限（如联赛 5 连胜 +50 / 10 连胜 +100，各项独立叠加）互不冲突、直接相加（统一封顶 2000）。常规赛第 38 轮全部结束后，**「升级杯」（`id: "promotion"`）**自动在 16 小时赛后休整期内分轮排期并纳入 `seasonCups`（赛前 30 分钟锁阵、2D 实时直播与复盘，不发放金币，视赛区规模决出 3 或 6 支先锋联赛球队升入精英联赛，可通过 `promotedIds` 读取已锁定升级球队）。第 2 赛季起新增 16 队「传奇杯」（上赛季冠军联赛最终前 4 + 12 支真实历史最强俱乐部，一俱乐部一支，首发 CA 1300–1600，ID 以 `lcup-` 为前缀，可通过 `GET /api/world/club?id=lcup-...` 查看完整名单）：开季即完成分组，赛程从第 5 轮起一直延续至赛季结束前（决赛于赛季收官阶段压轴举行），采用欧冠赛制——4 组 × 4 队单循环小组赛（3 轮，允许平局，不发参赛金币）+ 各组前 2 名晋级 8 强（1/4 决赛与半决赛主客场两回合按总比分决胜、总比分战平于次回合点球，决赛单场决胜；淘汰赛每轮发放一次参赛金，冠军另获 3,000,000 金币；**首次夺冠不叠加主属性上限，改为发放唯一彩书《传奇之星》（`lg_legend_star:rainbow`）**——培养前带入书槽（第 1–2 赛季 4 格、第 3 赛季起 5 格）之一即全程生效、不占球员实战技能槽，每次常规行动 10% 独立触发彩色事件，从 2 项随机未满上限主属性中二选一直接 +100，每轮最多 3 次）。`state.honors` 返回俱乐部 `trophies`、奖杯上限 `cupCeilingBonus`、成就上限 `achievementCeilingBonus`、合计俱乐部上限 `clubCeilingBonus`、已领取的 `cupCeilingClaims` 和杯赛金币账本 `seasonCupGoldClaims`。
+**赛季杯赛**：`state.seasonCups` / `get_world.seasonCups` 提供各正式赛季杯赛的已公开签表、小组积分榜、赛程及已公布比赛的射手、助攻和精简个人统计；未来赛果不会提前下发。跨级杯名为「星联杯」；常规 4 项杯赛冠军提供俱乐部主属性上限加成（社区 +100 / 联盟 +150 / 冠军 +200 / 星联 +250），**多项奖杯上限唯一生效、只取最高值不叠加**，但与成就上限（如联赛 5 连胜 +50 / 10 连胜 +100，各项独立叠加）互不冲突、直接相加（统一封顶 2000）。常规赛第 38 轮全部结束后，**「升级杯」（`id: "promotion"`）**自动在 16 小时赛后休整期内分轮排期并纳入 `seasonCups`（赛前 30 分钟锁阵、2D 实时直播与复盘，不发放金币，视赛区规模决出 3 或 6 支先锋联赛球队升入精英联赛，可通过 `promotedIds` 读取已锁定升级球队）。第 2 赛季起新增 16 队「传奇杯」（上赛季冠军联赛最终前 4 + 12 支真实历史最强俱乐部，一俱乐部一支，首发 CA 1300–1600，ID 以 `lcup-` 为前缀，可通过 `GET /api/world/club?id=lcup-...` 查看完整名单）：开季即完成分组，赛程从第 5 轮起一直延续至赛季结束前（决赛固定于周六 18:00 压轴举行，结束后即视为赛季结束并全员回满体力），采用欧冠赛制——4 组 × 4 队单循环小组赛（3 轮，允许平局，不发参赛金币）+ 各组前 2 名晋级 8 强（1/4 决赛与半决赛主客场两回合按总比分决胜、总比分战平于次回合点球，决赛单场决胜；淘汰赛每轮发放一次参赛金，冠军另获 3,000,000 金币；**首次夺冠不叠加主属性上限，改为发放唯一彩书《传奇之星》（`lg_legend_star:rainbow`）**——培养前带入书槽（第 1–2 赛季 4 格、第 3 赛季起 5 格）之一即全程生效、不占球员实战技能槽，每次常规行动 10% 独立触发彩色事件，从 2 项随机未满上限主属性中二选一直接 +100，每轮最多 3 次）。`state.honors` 返回俱乐部 `trophies`、奖杯上限 `cupCeilingBonus`、成就上限 `achievementCeilingBonus`、合计俱乐部上限 `clubCeilingBonus`、已领取的 `cupCeilingClaims` 和杯赛金币账本 `seasonCupGoldClaims`。
 
 `state.lineupAnalysis.starters[]` 的 `detailedPosition` 是该战术槽对应的细分位置，`proficiency` 按该细分位置熟练度计算；`state.formations[].slots[]` 也返回 `detailedPosition`。`state.lineupAnalysis.matchup` 返回与战术页相同的被克制阵容和建议（`formation`、`style`、`reason`、`advice`）；阵容无效时为 `null`。
 

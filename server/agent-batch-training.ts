@@ -1,5 +1,5 @@
 import type { GameState } from '../src/game/types.ts'
-import { runAutoTraining, startTrainingWithSupport } from '../src/game/actions.ts'
+import { runAutoTraining, setAutoTrainingConfig, startTrainingWithSupport } from '../src/game/actions.ts'
 import { affordableRoundsForPlayer, cardDisplayCA, hasUnfinishedTrainingSession, resolveEffectiveBatchPoints, shouldAutoRecycleCard, type BatchPointsSetting, type BatchRoundResult } from '../src/game/batch-training.ts'
 import { cardDisplayName, cardsOf, recyclePlayerCards } from '../src/game/cards.ts'
 import { keepCandidate, TRAINING_POINT_TIERS } from '../src/game/training.ts'
@@ -9,7 +9,7 @@ import { derivedRng } from '../src/game/rng.ts'
 // 每轮含多场同步模拟，限制单次请求的总工作量。
 const MAX_ROUNDS = 3
 
-type Entry = { playerId: string; rounds: number; points: BatchPointsSetting; bookKeys?: string[] }
+type Entry = { playerId: string; rounds: number; points: BatchPointsSetting; bookKeys?: string[]; targetCa?: number | null }
 const fail = (error: string) => ({ ok: false as const, error })
 
 export function recycleAgentCards(game: GameState, cardIds: string[]) {
@@ -30,15 +30,24 @@ export function runAgentBatchTraining(game: GameState, body: Record<string, unkn
   const entries: Entry[] = []
   const ids = new Set<string>()
   for (const entry of players) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return fail('players 需要包含 { playerId, rounds?, points?, bookKeys? }')
-    const { playerId, rounds = 1, points = 0, bookKeys } = entry as Record<string, unknown>
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return fail('players 需要包含 { playerId, rounds?, points?, bookKeys?, targetCa? }')
+    const { playerId, rounds = 1, points = 0, bookKeys, targetCa } = entry as Record<string, unknown>
     if (typeof playerId !== 'string' || !playerId || ids.has(playerId)) return fail('playerId 无效或重复')
     const player = game.roster.find(item => item.id === playerId)
     if (!player || isYouthTrainee(player)) return fail(`球员不在一线队或尚未正式提拔：${playerId}`)
     if (typeof rounds !== 'number' || !Number.isInteger(rounds) || rounds < 1 || rounds > MAX_ROUNDS) return fail(`rounds 必须是 1–${MAX_ROUNDS} 的整数`)
     if (!TRAINING_POINT_TIERS.some(tier => tier.points === points)) return fail('points 只能是 0、10、20 或 30')
     if (bookKeys !== undefined && (!Array.isArray(bookKeys) || bookKeys.some(key => typeof key !== 'string'))) return fail('bookKeys 必须是技能书 key 数组')
-    entries.push({ playerId, rounds, points: points as BatchPointsSetting, bookKeys: bookKeys as string[] | undefined })
+    if (targetCa !== undefined && targetCa !== null && (typeof targetCa !== 'number' || !Number.isFinite(targetCa) || targetCa < 0 || targetCa > 2000)) {
+      return fail('targetCa 必须是 0–2000 的数字或 null')
+    }
+    entries.push({
+      playerId,
+      rounds,
+      points: points as BatchPointsSetting,
+      bookKeys: bookKeys as string[] | undefined,
+      ...(targetCa !== undefined ? { targetCa: targetCa === null || targetCa === 0 ? null : Math.round(targetCa) } : {}),
+    })
     ids.add(playerId)
   }
   if (entries.reduce((sum, entry) => sum + entry.rounds, 0) > MAX_ROUNDS) return fail(`每次批量请求最多培养 ${MAX_ROUNDS} 轮`)
@@ -47,8 +56,11 @@ export function runAgentBatchTraining(game: GameState, body: Record<string, unkn
   const draft = structuredClone(game)
   const playersResult: { playerId: string; rounds: BatchRoundResult[]; skippedRounds: number }[] = []
   let completedRounds = 0
-  for (const { playerId, rounds, points, bookKeys } of entries) {
+  for (const { playerId, rounds, points, bookKeys, targetCa } of entries) {
     const player = draft.roster.find(item => item.id === playerId)!
+    if (targetCa !== undefined) {
+      setAutoTrainingConfig(draft, playerId, { targetCa: targetCa === null ? undefined : targetCa })
+    }
     const affordable = Math.min(rounds, affordableRoundsForPlayer(draft, player, now))
     const results: BatchRoundResult[] = []
     for (let round = 1; round <= affordable; round++) {

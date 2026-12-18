@@ -1,11 +1,17 @@
-import { joinRoster, transferWindowOpen } from './market.ts'
+import { bestMarketValue, joinRoster, transferWindowOpen } from './market.ts'
 import { basePlayerMarketValue } from './pricing.ts'
-import { checkTransferBudget, checkWageCapForSigning, spendTransferFunds } from './board.ts'
+import { checkTransferBudget, checkWageCapForSigning, creditTransferSale, spendTransferFunds } from './board.ts'
+import { closeFinishedTraining, destroyPlayerCards, untrainedPlayer } from './cards.ts'
+import { economyOf } from './economy.ts'
+import { sanitizeAutoSubPlan } from './match/management.ts'
+import { endSatisfactionMembership } from './satisfaction-game.ts'
+import { MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
-import { FFP_START_SEASON, ffpTransferRestrictionError } from './ffp.ts'
+import { FFP_START_SEASON, breakYouthLoyalty, creditFfpRecycledCap, ffpTransferRestrictionError } from './ffp.ts'
 import { recordTransfer } from './transfer-news.ts'
-import { computeBuyerTransferTax, recordSeasonTransferSpend, requiredFreeSigningFee, seasonTransferSpendOf } from './transfer-rules.ts'
+import { antiFlipCapForPlayer, applySolidarityTax, computeBuyerTransferTax, recordSeasonTransferSpend, requiredFreeSigningFee, seasonTransferSpendOf } from './transfer-rules.ts'
+import { isYouthTrainee, youthTransferBlocked } from './youth.ts'
 import type { GameState, MarketReport, Player } from './types.ts'
 
 /**
@@ -15,6 +21,14 @@ import type { GameState, MarketReport, Player } from './types.ts'
  */
 export const AUCTION_DURATION_MS = 60 * 60_000
 export const AUCTION_EXTEND_MS = 10 * 60_000
+/** 玩家俱乐部市场挂牌：无人出价默认展示 24 小时；首次有人出价后收窄至 2 小时成交（最后 10 分钟加价顺延 10 分钟）。 */
+export const PLAYER_LISTING_DURATION_MS = 24 * 60 * 60_000
+export const PLAYER_LISTING_BID_COUNTDOWN_MS = 2 * 60 * 60_000
+/** 宽松护栏：挂牌起拍价须落在当前身价的 80%–150%，竞拍不设上限。 */
+export const PLAYER_LISTING_MIN_RATIO = 0.80
+export const PLAYER_LISTING_MAX_RATIO = 1.50
+/** 通过全服市场买入球员后，48 小时内不可再次挂牌。 */
+export const PLAYER_LISTING_BUY_LOCK_MS = 48 * 60 * 60_000
 /** S5 起取消 2% 沉没跟价手续费。 */
 export const AUCTION_RAISE_FEE_RATE = 0
 export const AUCTION_RAISE_FEE_MIN = 0
@@ -37,13 +51,23 @@ export function aiMaxBidsForSeason(seasonIndex?: number, balance = 0): number {
 
 export type AuctionBid = { accountId: string; club: string; amount: number; at: number; maxBid?: number }
 
+export type ClubListingMeta = {
+  sellerAccountId: string
+  sellerClubName: string
+  askingPrice: number
+  /** 挂牌展示快照（原始属性、不带培养卡），供全服玩家与 AI 浏览估值。 */
+  player: Player
+}
+
 export type Auction = {
   playerId: string
   playerName: string
   startedAt: number
   endsAt: number
-  /** 按时间顺序，最后一个是当前最高价。 */
+  /** 按时间顺序，最后一个是当前最高价。俱乐部挂牌在首次出价前为空数组。 */
   bids: AuctionBid[]
+  /** 玩家俱乐部挂牌专属元数据（省略则为自由球星竞拍）。 */
+  listing?: ClubListingMeta
 }
 
 export type AuctionResult = MarketReport
@@ -67,10 +91,15 @@ export function auctionRaiseFee(_amount: number): number {
   return 0
 }
 
-/** 跟价：记下这口价；最后 10 分钟以内跟价，倒计时重新回到 10 分钟；若前领跑者设有代理最高封顶，自动替其跟防。 */
+/** 跟价：记下这口价；俱乐部挂牌首次出价后倒计时收窄至 2 小时，后续在最后 10 分钟以内跟价顺延至 10 分钟。 */
 function raise(auction: Auction, bid: AuctionBid): void {
+  const isFirstListingBid = Boolean(auction.listing) && auction.bids.length === 0
   auction.bids.push(bid)
-  auction.endsAt = Math.max(auction.endsAt, bid.at + AUCTION_EXTEND_MS)
+  if (isFirstListingBid) {
+    auction.endsAt = Math.min(auction.endsAt, bid.at + PLAYER_LISTING_BID_COUNTDOWN_MS)
+  } else {
+    auction.endsAt = Math.max(auction.endsAt, bid.at + AUCTION_EXTEND_MS)
+  }
 }
 
 function applyBidWithProxyDefense(
@@ -79,10 +108,15 @@ function applyBidWithProxyDefense(
   player: Player,
   now: number,
 ): boolean {
+  if (auction.bids.length === 0) {
+    raise(auction, bid)
+    return false
+  }
   const prevLeader = leadingBid(auction)
   raise(auction, bid)
   if (prevLeader.maxBid && prevLeader.maxBid >= bid.amount && prevLeader.accountId !== bid.accountId) {
-    const minRaise = Math.max(bid.amount + 1, Math.ceil(bid.amount * (1 + AUCTION_MIN_RAISE)), basePlayerMarketValue(player))
+    const floor = auction.listing?.askingPrice ?? basePlayerMarketValue(player)
+    const minRaise = Math.max(bid.amount + 1, Math.ceil(bid.amount * (1 + AUCTION_MIN_RAISE)), floor)
     const defenseAmount = Math.min(prevLeader.maxBid, minRaise)
     if (defenseAmount > bid.amount) {
       raise(auction, {
@@ -100,9 +134,106 @@ function applyBidWithProxyDefense(
 
 /** 已知原始估值时直接计算最低出价，避免热路径重复跑全属性估值。 */
 export function minimumBidFromValue(value: number, auction?: Auction | null): number {
-  if (!value || !auction?.bids.length) return value
+  const floor = auction?.listing ? auction.listing.askingPrice : value
+  if (!floor || !auction?.bids.length) return floor
   const current = leadingBid(auction).amount
-  return Math.max(value, Math.ceil(current * (1 + AUCTION_MIN_RAISE)), current + 1)
+  return Math.max(floor, Math.ceil(current * (1 + AUCTION_MIN_RAISE)), current + 1)
+}
+
+/** 玩家俱乐部挂牌起拍价合法区间（宽松护栏：80%–150% 身价，取整到千位）。 */
+export function playerListingPriceRange(game: GameState, player: Player): { value: number; min: number; max: number } {
+  const value = bestMarketValue(game, player)
+  const roundK = (v: number) => Math.max(1_000, Math.round(v / 1_000) * 1_000)
+  return {
+    value,
+    min: roundK(value * PLAYER_LISTING_MIN_RATIO),
+    max: roundK(value * PLAYER_LISTING_MAX_RATIO),
+  }
+}
+
+/** 计算球员通过市场买入后的 48 小时挂牌冷却剩余毫秒数（0 表示已解锁）。 */
+export function marketListingLockRemaining(player: Pick<Player, 'acquiredMeta'>, now = Date.now()): number {
+  const until = player.acquiredMeta?.marketListedLockUntil ?? 0
+  return until > now ? until - now : 0
+}
+
+/** 玩家将本队球员挂牌到全服市场（默认 24 小时，全服玩家与 AI 均可竞拍，有人出价后 2 小时成交）。 */
+export function createPlayerListing(
+  market: FreeMarket,
+  game: GameState,
+  sellerAccountId: string,
+  playerId: string,
+  askingPriceRaw?: number,
+  now = Date.now(),
+): { ok: true; auction: Auction } | { ok: false; error: string } {
+  if (game.activeMatch && !game.activeMatch.context.isLeague) return { ok: false, error: '比赛进行中不能挂牌' }
+  if (!transferWindowOpen(game)) return { ok: false, error: '转会窗口已关闭' }
+  if (game.season.finished) return { ok: false, error: '赛季已结束，无法挂牌' }
+  const player = game.roster.find((item) => item.id === playerId)
+  if (!player) return { ok: false, error: '球员不在你的阵容中' }
+  if (player.loan) return { ok: false, error: '租入球员不可挂牌出售' }
+  if (isYouthTrainee(player) || youthTransferBlocked(player)) return { ok: false, error: '在营青年或提拔未满一周的青训球员不能挂牌' }
+  if (isTsubasaPlayer(player)) return { ok: false, error: '联动球员不允许出售' }
+  if (isRetiringThisSeason(game, player)) return { ok: false, error: retiringLockReason(player) }
+  const session = game.training?.[playerId]
+  if (session && !session.completed) return { ok: false, error: '该球员正在培养中，无法挂牌' }
+  if (game.market?.listings.some((item) => item.player.id === playerId)) return { ok: false, error: '该球员已在 9 折速卖队列中' }
+  if (market.auctions.some((item) => item.playerId === playerId)) return { ok: false, error: '该球员已经在全服市场挂牌或竞拍中' }
+  const lockLeft = marketListingLockRemaining(player, now)
+  if (lockLeft > 0) {
+    const hours = Math.ceil(lockLeft / 3_600_000)
+    return { ok: false, error: `市场买入未满 48 小时，还需约 ${hours} 小时才可再次挂牌` }
+  }
+  const { value, min, max } = playerListingPriceRange(game, player)
+  if (!(value > 0)) return { ok: false, error: '球员身价无效' }
+  const flipAudit = antiFlipCapForPlayer(game, player, value)
+  if (player.acquiredMeta?.bosman && flipAudit.blockedReason) {
+    return { ok: false, error: flipAudit.blockedReason }
+  }
+  const askingPrice = askingPriceRaw !== undefined && Number.isFinite(askingPriceRaw) && askingPriceRaw > 0
+    ? Math.round(askingPriceRaw)
+    : value
+  if (!Number.isSafeInteger(askingPrice) || askingPrice < min || askingPrice > max) {
+    return { ok: false, error: `挂牌起拍价须在身价的 80%–150% 之间（${min.toLocaleString()} – ${max.toLocaleString()}）` }
+  }
+  const remaining = game.roster.filter((item) => item.id !== playerId)
+  if (remaining.length < MIN_SQUAD) return { ok: false, error: `阵容必须保留至少 ${MIN_SQUAD} 人` }
+  const repaired = repairLineup(remaining, game.lineup)
+  if (!validateLineup(remaining, repaired.lineup).valid) return { ok: false, error: '售出后无法组成合法首发阵容' }
+
+  const snapshot = untrainedPlayer(player)
+  delete snapshot.equippedCardId
+  snapshot.contract = undefined
+  const auction: Auction = {
+    playerId: player.id,
+    playerName: player.name,
+    startedAt: now,
+    endsAt: now + PLAYER_LISTING_DURATION_MS,
+    bids: [],
+    listing: {
+      sellerAccountId,
+      sellerClubName: game.clubName,
+      askingPrice,
+      player: snapshot,
+    },
+  }
+  market.auctions.push(auction)
+  market.version += 1
+  return { ok: true, auction }
+}
+
+/** 撤回尚未有人出价的俱乐部挂牌。 */
+export function cancelPlayerListing(
+  market: FreeMarket,
+  sellerAccountId: string,
+  playerId: string,
+): { ok: true } | { ok: false; error: string } {
+  const index = market.auctions.findIndex((item) => item.playerId === playerId && item.listing?.sellerAccountId === sellerAccountId)
+  if (index < 0) return { ok: false, error: '未找到该球员的市场挂牌' }
+  if (market.auctions[index].bids.length > 0) return { ok: false, error: '已有买家出价，挂牌已进入 2 小时成交倒计时，不可撤回' }
+  market.auctions.splice(index, 1)
+  market.version += 1
+  return { ok: true }
 }
 
 /** 开拍按原始属性估值；已有出价时至少加 5% 且至少多 1。 */
@@ -123,17 +254,17 @@ export function committedFunds(auctions: Auction[], accountId: string, except?: 
 const leadingCount = (auctions: Auction[], accountId: string, except?: string) =>
   auctions.filter((auction) => auction.playerId !== except && auction.bids.length > 0 && leadingBid(auction).accountId === accountId).length
 
-/** 电脑球队出价：没有账号，只有俱乐部和钱，规则和玩家一样（必须够最低价、不能自己压自己）。 */
+/** 电脑球队出价：没有账号，只有俱乐部和钱，规则和玩家一样（必须够最低价、不能自己压自己）；同时支持自由市场与玩家挂牌。 */
 export function placeAIBid(market: FreeMarket, club: { id: string; name: string }, playerId: string, amount: number, now: number, seasonIndex?: number, balance = 0): BidResult {
   const accountId = `${AI_BID_PREFIX}${club.id}`
-  const player = market.pool.find((item) => item.id === playerId)
-  if (!player) return fail('这名球员已经不在自由市场了')
+  const auction = market.auctions.find((item) => item.playerId === playerId)
+  const player = market.pool.find((item) => item.id === playerId) ?? auction?.listing?.player
+  if (!player) return fail('这名球员已经不在市场了')
   if (seasonIndex !== undefined ? isRetiringThisSeason(seasonIndex, player) : player.retiringSeason !== undefined) {
     return fail(retiringLockReason(player))
   }
   if (!Number.isSafeInteger(amount) || amount <= 0) return fail('出价必须是正整数')
-  const auction = market.auctions.find((item) => item.playerId === playerId)
-  if (auction && leadingBid(auction).accountId === accountId) return fail('已经是最高出价')
+  if (auction && auction.bids.length > 0 && leadingBid(auction).accountId === accountId) return fail('已经是最高出价')
   const maxBids = aiMaxBidsForSeason(seasonIndex, balance)
   if (auction && auction.bids.filter((bid) => bid.accountId === accountId).length >= maxBids) return fail('这支球队已经放弃这名球员')
   const minimum = minimumBid(player, auction)
@@ -145,23 +276,24 @@ export function placeAIBid(market: FreeMarket, club: { id: string; name: string 
     market.auctions.push(created)
     return { ok: true, auction: created, outbid: null, fee: 0 }
   }
-  const outbid = leadingBid(auction).accountId
+  const outbid = auction.bids.length > 0 ? leadingBid(auction).accountId : null
   const proxyAutoOutbid = applyBidWithProxyDefense(auction, bid, player, now)
   // 手续费由调用方从电脑球队的账上扣（这里没有它的经济数据）。
   return { ok: true, auction, outbid: proxyAutoOutbid ? null : outbid, fee: auctionRaiseFee(amount), ...(proxyAutoOutbid ? { proxyAutoOutbid } : {}) }
 }
 
 export function placeBid(market: FreeMarket, game: GameState, accountId: string, playerId: string, amount: number, now: number): BidResult {
-  const player = market.pool.find((item) => item.id === playerId)
-  if (!player) return fail('这名球员已经不在自由市场了')
+  const auction = market.auctions.find((item) => item.playerId === playerId)
+  const player = market.pool.find((item) => item.id === playerId) ?? auction?.listing?.player
+  if (!player) return fail('这名球员已经不在市场了')
+  if (auction?.listing?.sellerAccountId === accountId) return fail('不能对自己的挂牌球员出价')
   if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
   if (!Number.isSafeInteger(amount) || amount <= 0) return fail('出价必须是正整数')
   if (!transferWindowOpen(game)) return fail('转会窗口已关闭')
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player })
   if (ffpErr) return fail(ffpErr)
   if (game.roster.some((item) => item.id === playerId)) return fail('他已经在你的阵容里')
-  const auction = market.auctions.find((item) => item.playerId === playerId)
-  if (auction && leadingBid(auction).accountId === accountId) return fail('你已经是最高出价')
+  if (auction && auction.bids.length > 0 && leadingBid(auction).accountId === accountId) return fail('你已经是最高出价')
   const minimum = minimumBid(player, auction)
   if (minimum <= 0) return fail('球员估值无效')
   if (amount < minimum) return fail(`出价至少 ${minimum.toLocaleString()}`)
@@ -177,25 +309,26 @@ export function placeBid(market: FreeMarket, game: GameState, accountId: string,
     market.auctions.push(created)
     return { ok: true, auction: created, outbid: null, fee: 0 }
   }
-  const prevLeader = leadingBid(auction)
+  const prevLeader = auction.bids.length > 0 ? leadingBid(auction) : null
   const proxyAutoOutbid = applyBidWithProxyDefense(auction, bid, player, now)
   if (proxyAutoOutbid) {
     return { ok: true, auction, outbid: null, fee: 0, proxyAutoOutbid: true }
   }
-  return { ok: true, auction, outbid: prevLeader.accountId, fee: 0 }
+  return { ok: true, auction, outbid: prevLeader ? prevLeader.accountId : null, fee: 0 }
 }
 
 /** 代理最高价自动跟价竞拍：开拍或加价时提交心理上限 maxBid，系统只按最小增幅自动领跑至上限。 */
 export function placeProxyBid(market: FreeMarket, game: GameState, accountId: string, playerId: string, maxBid: number, now: number): BidResult {
-  const player = market.pool.find((item) => item.id === playerId)
-  if (!player) return fail('这名球员已经不在自由市场了')
+  const auction = market.auctions.find((item) => item.playerId === playerId)
+  const player = market.pool.find((item) => item.id === playerId) ?? auction?.listing?.player
+  if (!player) return fail('这名球员已经不在市场了')
+  if (auction?.listing?.sellerAccountId === accountId) return fail('不能对自己的挂牌球员出价')
   if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
   if (!Number.isSafeInteger(maxBid) || maxBid <= 0) return fail('心理上限出价必须是正整数')
   if (!transferWindowOpen(game)) return fail('转会窗口已关闭')
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player })
   if (ffpErr) return fail(ffpErr)
   if (game.roster.some((item) => item.id === playerId)) return fail('他已经在你的阵容里')
-  const auction = market.auctions.find((item) => item.playerId === playerId)
   const minimum = minimumBid(player, auction)
   if (minimum <= 0) return fail('球员估值无效')
   const wageCheck = checkWageCapForSigning(game, player)
@@ -211,6 +344,11 @@ export function placeProxyBid(market: FreeMarket, game: GameState, accountId: st
     const created: Auction = { playerId, playerName: player.name, startedAt: now, endsAt: now + AUCTION_DURATION_MS, bids: [bid] }
     market.auctions.push(created)
     return { ok: true, auction: created, outbid: null, fee: 0 }
+  }
+  if (auction.bids.length === 0) {
+    if (maxBid < minimum) return fail(`出价至少 ${minimum.toLocaleString()}`)
+    raise(auction, { accountId, club: game.clubName, amount: minimum, at: now, maxBid })
+    return { ok: true, auction, outbid: null, fee: 0 }
   }
 
   const prevLeader = leadingBid(auction)
@@ -258,6 +396,8 @@ export function directSignRegularFreeAgent(market: FreeMarket, game: GameState, 
   spendTransferFunds(game, totalCost)
   recordSeasonTransferSpend(game, amount + freeSigningFee)
   joinRoster(game, player, amount, false)
+  const joined = game.roster.find((item) => item.id === player.id)
+  if (joined?.acquiredMeta) joined.acquiredMeta.marketListedLockUntil = now + PLAYER_LISTING_BUY_LOCK_MS
   recordTransfer(game, player, game.clubName, amount, 'free', undefined, now)
   market.pool = market.pool.filter((item) => item.id !== playerId)
   market.version += 1
@@ -266,7 +406,7 @@ export function directSignRegularFreeAgent(market: FreeMarket, game: GameState, 
   return { ok: true, player, amount }
 }
 
-export type Settlement = { result: AuctionResult; winnerId: string | null }
+export type Settlement = { result: AuctionResult; winnerId: string | null; sellerAccountId?: string }
 
 /** 结算时电脑球队要做的三件事：有多少钱、还能不能收人、收下之后钱和人都怎么记。 */
 export type AIBidder = {
@@ -274,12 +414,13 @@ export type AIBidder = {
   /** 可用资金（余额 − 留底 − 未回复报价/其他领先竞拍的预留）；缺省回退到 balance。 */
   available?: (clubId: string, exceptAuctionPlayerId?: string) => number
   canSign: (clubId: string, player: Player, auction: Auction, bid: AuctionBid) => boolean
-  sign: (clubId: string, player: Player, amount: number) => void
+  sign: (clubId: string, player: Player, amount: number, auction?: Auction) => void
 }
 
 /**
- * 结算到期的竞拍。最高价者买不起（钱花掉了）或阵容满了，就顺延给下一个出价的人；
- * 都不行就回到市场。正在踢由客户端推进的比赛（友谊赛）的人先等一等，比赛结束再结算。
+ * 结算到期的竞拍（含自由球星竞拍与玩家俱乐部市场挂牌）。
+ * 最高价者买不起（钱花掉了）或阵容满了，就顺延给下一个出价的人；都不行就流拍。
+ * 正在踢由客户端推进的比赛（友谊赛）的人先等一等，比赛结束再结算。
  */
 export function settleAuctions(market: FreeMarket, gameOf: (accountId: string) => GameState | undefined, now: number, ai?: AIBidder): Settlement[] {
   const settled: Settlement[] = []
@@ -291,6 +432,100 @@ export function settleAuctions(market: FreeMarket, gameOf: (accountId: string) =
       seen.add(bid.accountId)
       return true
     })
+
+    if (auction.listing) {
+      const listing = auction.listing
+      const sellerGame = gameOf(listing.sellerAccountId)
+      const sellerBusy = sellerGame?.activeMatch
+      if (sellerBusy && !sellerBusy.context.isLeague) continue
+      const sellerPlayer = sellerGame?.roster.find((item) => item.id === auction.playerId)
+      const sellerCanSell = (() => {
+        if (!sellerGame || !sellerPlayer || sellerPlayer.loan || isTsubasaPlayer(sellerPlayer)) return false
+        const remaining = sellerGame.roster.filter((item) => item.id !== sellerPlayer.id)
+        if (remaining.length < MIN_SQUAD) return false
+        const repaired = repairLineup(remaining, sellerGame.lineup)
+        return validateLineup(remaining, repaired.lineup).valid
+      })()
+      const eligible = sellerCanSell && sellerPlayer
+        ? contenders.find((bid) => {
+            if (bid.accountId === listing.sellerAccountId) return false
+            const clubId = aiClubIdOf(bid.accountId)
+            if (clubId) return !!ai
+              && (ai.available?.(clubId, auction.playerId) ?? ai.balance(clubId)) >= bid.amount
+              && ai.canSign(clubId, listing.player, auction, bid)
+            const buyerGame = gameOf(bid.accountId)
+            return !!buyerGame
+              && !buyerGame.roster.some((item) => item.id === auction.playerId)
+              && checkTransferBudget(buyerGame, bid.amount).ok
+              && !ffpTransferRestrictionError(buyerGame, { incoming: listing.player })
+              && checkWageCapForSigning(buyerGame, listing.player).ok
+          })
+        : undefined
+      const buyerBusy = eligible && !isAIBid(eligible.accountId) ? gameOf(eligible.accountId)?.activeMatch : undefined
+      if (buyerBusy && !buyerBusy.context.isLeague) continue
+      market.auctions = market.auctions.filter((item) => item !== auction)
+      market.version += 1
+      if (eligible && sellerGame && sellerPlayer) {
+        // 卖方离队、销毁个人培养卡、扣 8% 团结税入账
+        closeFinishedTraining(sellerGame, sellerPlayer.id)
+        creditFfpRecycledCap(sellerGame, sellerPlayer)
+        endSatisfactionMembership(sellerGame, sellerPlayer.id)
+        const remaining = sellerGame.roster.filter((item) => item.id !== sellerPlayer.id)
+        const repaired = repairLineup(remaining, sellerGame.lineup)
+        sellerGame.roster = remaining
+        sellerGame.lineup = repaired.lineup
+        if (sellerGame.autoSubs) sellerGame.autoSubs = sanitizeAutoSubPlan(sellerGame.roster, sellerGame.lineup, sellerGame.autoSubs)
+        const { net } = applySolidarityTax(eligible.amount)
+        const sellerEco = economyOf(sellerGame)
+        sellerEco.balance += net
+        creditTransferSale(sellerGame, net)
+        const freshPlayer = untrainedPlayer(sellerPlayer)
+        breakYouthLoyalty(freshPlayer)
+        freshPlayer.contract = undefined
+        delete freshPlayer.valuationSince
+        delete freshPlayer.equippedCardId
+        destroyPlayerCards(sellerGame, sellerPlayer)
+        recordTransfer(sellerGame, freshPlayer, eligible.club, eligible.amount, 'club', sellerGame.clubName, now)
+
+        const clubId = aiClubIdOf(eligible.accountId)
+        if (clubId) {
+          ai!.sign(clubId, freshPlayer, eligible.amount, auction)
+        } else {
+          const buyerGame = gameOf(eligible.accountId)!
+          spendTransferFunds(buyerGame, eligible.amount)
+          joinRoster(buyerGame, freshPlayer, eligible.amount, false)
+          const joined = buyerGame.roster.find((item) => item.id === freshPlayer.id)
+          if (joined?.acquiredMeta) joined.acquiredMeta.marketListedLockUntil = now + PLAYER_LISTING_BUY_LOCK_MS
+          recordTransfer(buyerGame, freshPlayer, buyerGame.clubName, eligible.amount, 'club', sellerGame.clubName, now)
+        }
+        const result: AuctionResult = {
+          playerId: auction.playerId,
+          playerName: auction.playerName,
+          club: eligible.club,
+          seller: sellerGame.clubName,
+          amount: eligible.amount,
+          at: now,
+          kind: 'club',
+          age: freshPlayer.age,
+          bidders: seen.size,
+        }
+        market.log = [result, ...market.log].slice(0, LOG_SIZE)
+        settled.push({ result, winnerId: eligible.accountId, sellerAccountId: listing.sellerAccountId })
+      } else {
+        const result: AuctionResult = {
+          playerId: auction.playerId,
+          playerName: auction.playerName,
+          club: null,
+          seller: listing.sellerClubName,
+          amount: 0,
+          at: now,
+        }
+        if (seen.size > 0) market.log = [result, ...market.log].slice(0, LOG_SIZE)
+        settled.push({ result, winnerId: null, sellerAccountId: listing.sellerAccountId })
+      }
+      continue
+    }
+
     const player = market.pool.find((item) => item.id === auction.playerId)
     const eligible = contenders.find((bid) => {
       const clubId = aiClubIdOf(bid.accountId)
@@ -310,13 +545,15 @@ export function settleAuctions(market: FreeMarket, gameOf: (accountId: string) =
     if (eligible && player) {
       const clubId = aiClubIdOf(eligible.accountId)
       if (clubId) {
-        ai!.sign(clubId, player, eligible.amount)
+        ai!.sign(clubId, player, eligible.amount, auction)
       } else {
         const game = gameOf(eligible.accountId)!
         const settleTax = computeBuyerTransferTax({ amount: eligible.amount, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })
         spendTransferFunds(game, settleTax.totalCost)
         recordSeasonTransferSpend(game, eligible.amount)
         joinRoster(game, player, eligible.amount, false)
+        const joined = game.roster.find((item) => item.id === player.id)
+        if (joined?.acquiredMeta) joined.acquiredMeta.marketListedLockUntil = now + PLAYER_LISTING_BUY_LOCK_MS
       }
       market.pool = market.pool.filter((item) => item.id !== player.id)
       market.version += 1

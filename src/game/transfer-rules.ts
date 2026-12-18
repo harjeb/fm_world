@@ -271,7 +271,7 @@ export function aiUntouchableIds(
 
 /** 俱乐部对这名球员的态度：主力/轮换/冷板凳、动态折扣/溢价、要价、非卖品（含 FFP/合同年/解约金解锁）。 */
 export function assessRelease(input: {
-  player: Pick<Player, 'id' | 'age' | 'contract' | 'retiringSeason'>
+  player: Pick<Player, 'id' | 'age' | 'contract' | 'retiringSeason' | 'acquiredMeta'>
   lineup: Pick<Lineup, 'starters' | 'bench'>
   minutes?: readonly number[]
   value: number
@@ -404,7 +404,23 @@ export function assessRelease(input: {
   }
 
   const value = Math.max(0, Math.round(input.value))
-  const rawAsking = required === null || value <= 0 ? null : roundPrice(value * (1 + required))
+  let rawAsking = required === null || value <= 0 ? null : roundPrice(value * (1 + required))
+  // 防高卖低买套利：AI 刚买入的新援（本季或上季，非危机/清洗且非合同年），底价保底不低于买入价的 1.15× / 1.05×。
+  const acqFee = input.player.acquiredMeta?.acquiredFee ?? 0
+  const acqSeason = input.player.acquiredMeta?.acquiredSeason
+  if (rawAsking !== null && acqFee > 0 && !input.fireSale && !input.clubCrisis && !contractLastYear) {
+    const seasonsSince = input.seasonIndex !== undefined && acqSeason !== undefined
+      ? Math.max(0, input.seasonIndex - acqSeason)
+      : 0
+    if (seasonsSince <= 1) {
+      const floorRatio = seasonsSince === 0 ? 1.15 : 1.05
+      const acquiredFloor = roundPrice(acqFee * floorRatio)
+      if (acquiredFloor > rawAsking) {
+        rawAsking = acquiredFloor
+        reasons.push(`新援买入成本保护：底价不低于买入价的 ${Math.round(floorRatio * 100)}%（${acquiredFloor.toLocaleString()}）`)
+      }
+    }
+  }
   const asking = rawAsking !== null && releaseClause && releaseClause > 0 ? Math.min(rawAsking, roundPrice(releaseClause)) : rawAsking
   return {
     status,
