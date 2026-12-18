@@ -3736,13 +3736,43 @@ export class PesMatch {
       }
       // 内收边卫：无球时主动收窄肋部；当本方中卫前顶上抢时大幅内收并拖后保护中路空当。
       const backlineCover = this.pref(p, 'backlineCover')
-      if (this.rules.fullbackDefTuck && p.line <= 0.35 && Math.abs(p.hn.y - 0.5) >= 0.24) {
-        // 所有边后卫的基础防守内收：球在弱侧进入本方半场时收窄保护远门柱/肋部；中卫上抢或对手中路前插单刀时内收补中。
+      if (this.rules.fullbackDefTuck && p.line <= 0.45 && Math.abs(p.hn.y - 0.5) >= 0.24) {
+        // 所有边后卫与三中卫翼卫的基础防守内收：
+        // 1) 球在弱侧进入本方半场时收窄保护远门柱/肋部；
+        // 2) 球深入本方禁区/肋部（非本侧边线）时，两边卫一起向禁区宽度收缩（若本侧边路有对手接应则留在大禁区线兼顾）；
+        // 3) 中卫上抢或对手中路前插单刀时内收补中。
         const fbSide = Math.sign(ly0) || 1
         const depthFactor = clamp01((16 * K - bxt) / (44 * K))
         const weakFactor = clamp01((6 * K - byt * fbSide) / (26 * K))
         if (depthFactor > 0 && weakFactor > 0) {
           ly = lerp(ly, fbSide * 7.5 * K, 0.50 * depthFactor * weakFactor)
+        }
+        // 三中卫阵型翼卫（如 3-5-2 的 lwb/rwb，p.line ≈ 0.42）在本方后场落位时退回防线高度，与三中卫连成五后卫
+        if (p.line > 0.35 && bxt < -16 * K) {
+          const wbDrop = clamp01((-16 * K - bxt) / (24 * K))
+          lx = Math.min(lx, lerp(lx, lineX + 2.5 * K, 0.72 * wbDrop))
+        }
+        const opp = this.other(t)
+        const boxDepth = clamp01((-22 * K - bxt) / (20 * K))
+        const centralBall = clamp01((16 * K - byt * fbSide) / (16 * K))
+        if (boxDepth > 0 && centralBall > 0) {
+          let hasFlankThreat = false
+          for (let i = 0; i < opp.players.length; i++) {
+            const o = opp.players[i]
+            if (o.slot === 0) continue
+            const oLx = o.pos.x * dir
+            const oLy = o.pos.y * dir
+            if (oLx < -12 * K && oLy * fbSide > 16 * K) {
+              hasFlankThreat = true
+              break
+            }
+          }
+          const isWeakSide = byt * fbSide <= 0
+          const targetY = hasFlankThreat
+            ? fbSide * (isWeakSide ? 15.5 : 17.5) * K
+            : fbSide * (isWeakSide ? 10.0 : 12.5) * K
+          const boxBlend = (hasFlankThreat ? 0.56 : isWeakSide ? 0.78 : 0.68) * boxDepth * centralBall
+          ly = lerp(ly, targetY, boxBlend)
         }
         if (backlineCover === 0 && byt * fbSide < 22 * K && this.hasSteppedUpCentralDefender(t, p, lineX)) {
           const coverBlend = byt * fbSide < 6 * K ? 0.34 : 0.22
@@ -3750,14 +3780,13 @@ export class PesMatch {
           lx -= K * 1.2
         }
         // 对方无球中路前锋/跑动者已经插到防线附近或身后：即使球还在中前场或边路，边后卫也立即内收并退至球门侧保护。
-        const opp = this.other(t)
         let bestRunner: PesPlayer | null = null
         let bestRunnerLx = Infinity
         for (let i = 0; i < opp.players.length; i++) {
           const o = opp.players[i]
           if (o.slot === 0 || o.pid === b.owner) continue
           if (Math.abs(o.pos.y) > 16 * K) continue
-          const oLx = o.pos.x * t.dir
+          const oLx = o.pos.x * dir
           if (oLx < 8 * K && (oLx < lineX + 5 * K || o.mode === 'run') && oLx < bestRunnerLx) {
             bestRunnerLx = oLx
             bestRunner = o
@@ -3766,7 +3795,8 @@ export class PesMatch {
         if (bestRunner) {
           const runnerThreat = clamp01((10 * K - bestRunnerLx) / (32 * K))
           const tuckBlend = clamp(0.32 + 0.42 * runnerThreat, 0, 0.78)
-          const coverY = clamp(bestRunner.pos.y * 0.55 + fbSide * 7.5 * K, -12 * K, 12 * K)
+          const bestRunnerLy = bestRunner.pos.y * dir
+          const coverY = clamp(bestRunnerLy * 0.55 + fbSide * 7.5 * K, -12 * K, 12 * K)
           ly = lerp(ly, coverY, tuckBlend)
           if (bestRunnerLx < lx + 2 * K) {
             lx = Math.min(lx, lerp(lx, bestRunnerLx - 2.0 * K, clamp(0.45 + 0.45 * runnerThreat, 0, 0.9)))

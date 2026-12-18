@@ -7,7 +7,7 @@
  * - 把赛前喊话计划转换成比赛引擎的预约喊话；
  * - 转会/竞拍/报价时按模型给的目标顺序挑人，资金上限与普通 AI 完全同规则。
  */
-import type { FacilityId, Lineup, Player, ScheduledMatchShout, ShoutKind, TierId } from './types.ts'
+import type { AutoSubPlan, FacilityId, Lineup, Player, ScheduledMatchShout, ShoutKind, TierId } from './types.ts'
 import type { managerDefaults } from './super-ai-personality.ts'
 
 export const SUPER_AI_NAME = '超级AI'
@@ -52,7 +52,14 @@ export type SuperAiClubRuntime = {
   /** 已经为哪一场（`赛季-轮次`）做过赛前决策。 */
   decisionKey?: string
   /** 本场锁阵时生效的赛前计划；过了开球时间自动失效。 */
-  plan?: { kickoffAt: number; restBelow: number; shouts: SuperAiShout[]; lineup?: Lineup }
+  plan?: {
+    kickoffAt: number
+    restBelow: number
+    shouts: SuperAiShout[]
+    lineup?: Lineup
+    autoSubs?: AutoSubPlan
+    conserveStamina?: boolean
+  }
   /** 转会窗口里按顺序追逐的目标（下一次决策前一直有效）。 */
   targets?: SuperAiTarget[]
   failures?: number

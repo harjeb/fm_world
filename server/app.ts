@@ -2395,7 +2395,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
               onInjury: true,
             }
           : game.autoSubs ?? emptyAutoSubs()
-        : undefined,
+        : superPlan?.autoSubs
+          ? structuredClone(superPlan.autoSubs)
+          : undefined,
       injuries,
       suspended: Object.entries(bans).filter(([, ban]) => ban.matches > 0).map(([id]) => id),
       medical: game ? economyOf(game).medical : sharedWorld.aiClubs?.[clubId]?.economy.medical ?? 1,
@@ -2418,7 +2420,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // 没有教练的电脑球队：开球时体能低于 80 的先休息；超过 3 天未上线的玩家球队则进入 aiTakeover 自动轮换。
       ...(game && account ? { coachId: account.id } : {}),
       ...(game ? (aiTakeover ? { aiTakeover: true } : {}) : { ai: true }),
-      ...(superPlan ? { superAi: { restBelow: superPlan.restBelow, shouts: structuredClone(superPlan.shouts) } } : {}),
+      ...(superPlan ? {
+        superAi: {
+          restBelow: superPlan.restBelow,
+          shouts: structuredClone(superPlan.shouts),
+          ...(superPlan.conserveStamina !== undefined ? { conserveStamina: superPlan.conserveStamina } : {}),
+        },
+      } : {}),
       ...(worldClub ? { ffpMeta: { tier: worldClub.tier, accountId: account?.id, ffp: game ? game.ffp : sharedWorld.aiClubs?.[clubId]?.ffp } } : {}),
     }
   }

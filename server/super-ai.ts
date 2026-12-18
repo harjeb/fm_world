@@ -14,9 +14,9 @@ import { analyzeAIDepth } from '../src/game/ai-depth.ts'
 import { caOf, PLAYABLE_PROFICIENCY } from '../src/game/ca.ts'
 import { publicClubCosmetics, type PublicClubCosmetics } from '../src/game/club-cosmetics.ts'
 import { lineupRating } from '../src/game/club-rating.ts'
-import { settleCondition } from '../src/game/condition.ts'
 import { POSITION_LABELS } from '../src/game/data/attributes.ts'
 import { FORMATION_LIST, FORMATIONS, isLegacyFormation } from '../src/game/data/formations.ts'
+import { ROLES_BY_POSITION } from '../src/game/data/roles.ts'
 import { FFP_START_SEASON, aiFfpAllowsSigning, evaluateClubFfp } from '../src/game/ffp.ts'
 import { legendCoachForClub } from '../src/game/legend-coaches.ts'
 import { sellerSquadError } from '../src/game/market.ts'
@@ -54,8 +54,21 @@ import {
   type SuperAiTarget,
 } from '../src/game/super-ai.ts'
 import { aiBuyDayOf, aiBuysLeft, aiUntouchableIds, assessRelease } from '../src/game/transfer-rules.ts'
+import {
+  analyzeScheduleCongestion,
+  buildSuperAiAutoSubs,
+  buildSuperAiMatchPlanRules,
+  classifyOpponentTags,
+  collectOpponentHeadToHead,
+  hardenSuperAiLineup,
+  pickCounterCardsForSuperAi,
+  projectKickoffCondition,
+  type OpponentThreatTag,
+  type SuperAiScheduleContext,
+} from '../src/game/super-ai-matchday.ts'
 import type {
   AITeam,
+  AutoSubPlan,
   Fixture,
   Lineup,
   Player,
@@ -146,8 +159,8 @@ const systemPrompt = (manager: ReturnType<typeof superAiPersonality>) => [
   'manager.defaults 和 manager.suggestedTraining 仅是本轮建议。根据伤停、体能、天气、球探报告和预算临场调整，高温时权衡轮换和压迫强度。偏离惯用打法时在 analysis 中简述原因，不把临时调整当作新的执教风格。',
   '',
   '【核心玩法规则与限制（必须遵守）】',
-  `1. 阵容与位置：必须是合法 11 人制阵型，首发 11 人且恰好 1 名门将（GK 位置仅限 GK 属性 > 0 的球员）。球员在目标位置熟练度 ≥ ${PLAYABLE_PROFICIENCY} 为完全胜任，低于 65 属性会明显折损。替补最多 12 人，切勿重复 ID 或放入伤员/停赛球员。`,
-  '2. 体能与轮换：restBelow（40–85）决定赛前自动轮换体能低于该值的疲劳球员。联赛启用特定高耗能比赛计划时会额外耗体能。',
+  `1. 阵容与位置：必须是合法 11 人制阵型，首发 11 人且恰好 1 名门将（GK 位置仅限 GK 属性 > 0 的球员）。可为每位首发指定与该槽位大位置匹配的职责 role（见 options.rolesByPosition，留空用阵型默认职责）。球员在目标位置熟练度 ≥ ${PLAYABLE_PROFICIENCY} 为完全胜任，低于 65 属性会明显折损。替补最多 12 人且应尽量覆盖各线（GK/CB/W/CM/ST），切勿重复 ID 或放入伤员/停赛球员。`,
+  '2. 体能与轮换：squad[].cond 已推算至本场开球时刻的预计体能（injured 亦按开球时刻判定）。nextMatch.schedule 给出未来 8 小时内的赛程密度（conserveStamina/hoursToNextMatch/recommendedRestBelow），密集赛程时优先合理轮休，避免主力透支。restBelow（40–85）决定赛前自动轮换阈值；高耗能比赛计划会额外耗体能。',
   `3. 场边喊话与传奇教练：每场最多预约 ${SUPER_AI_MAX_SHOUTS} 次喊话，最晚第 ${SUPER_AI_LAST_SHOUT_MINUTE} 分钟，相邻两次间隔至少 12 分钟；指定 targetPlayerId 时须为预计首发成员。可设 autoShout=true 让引擎自动补位喊话。若俱乐部绑定了主教练指挥技（command），可配合其触发条件与分钟段（例如未领先/落后/领先时）安排战术或喊话节奏。`,
   `4. 转会与 FFP 同权：所有报价与竞拍走普通 AI 相同的资金上限与每日/赛季买入名额（buysLeft），不能透支。transfers.buy 最多列出 ${SUPER_AI_MAX_TARGETS} 名 candidates 中确实能改善短板的球员与心理最高价 maxFee（空数组表示本轮不买人）；transfers.sell 最多挂牌 ${SUPER_AI_MAX_SELL} 名冗员或高薪包袱。`,
   `5. 培养与设施：training.focus 最多指定 ${SUPER_AI_MAX_FOCUS} 名本队球员 ID 在轮训中优先训练（不增加总次数）；facilities 按优先升级顺序排列设施 ID。`,
@@ -159,7 +172,7 @@ const systemPrompt = (manager: ReturnType<typeof superAiPersonality>) => [
   '  "analysis": "简短的排兵、针对对手与引援分析",',
   '  "lineup": {',
   '    "formationId": "4231",',
-  '    "starters": [{ "slotId": "gk", "playerId": "球员ID" }],',
+  '    "starters": [{ "slotId": "gk", "playerId": "球员ID", "role": "可选职责ID" }],',
   '    "bench": ["替补ID1"],',
   `    "tacticalStyle": "${manager.style}",`,
   `    "matchPlan": "${manager.plan}",`,
@@ -371,11 +384,12 @@ export function buildSuperAiPrompt(input: {
   const starterIds = new Set(team.lineup.starters.map((s) => s.playerId))
   const injuries = sharedWorld.matchBook?.injuries ?? {}
   const suspensions = sharedWorld.matchBook?.suspensions ?? {}
+  const conditionAt = sharedWorld.matchBook?.conditionAt ?? {}
   const rosterIds = new Set(team.players.map((p) => p.id))
+  const kickoffAt = Number.isFinite(fixture.kickoffAt) ? fixture.kickoffAt! : seasonRoundKickoff(division, fixture.round)
 
   const squad = team.players.map((p) => {
-    const condProbe = { condition: p.condition ?? 100, recoveryAt: p.recoveryAt }
-    settleCondition(condProbe, at, division.gameDayMs)
+    const projectedCond = projectKickoffCondition(p, kickoffAt, division.gameDayMs, conditionAt[p.id])
     const isGk = p.positions.GK > 0
     const ca = Math.round(caOf(p.attrs, isGk))
     const profs: Record<string, number> = {}
@@ -389,8 +403,8 @@ export function buildSuperAiPrompt(input: {
       age: p.age ?? 24,
       ca,
       pot: Math.round(Number.isFinite(p.pa) ? p.pa : ca),
-      cond: Math.round(condProbe.condition),
-      injured: Boolean(injuries[p.id] && injuries[p.id] > at),
+      cond: projectedCond,
+      injured: Boolean(injuries[p.id] && injuries[p.id] > kickoffAt),
       suspended: Boolean(suspensions[p.id] && suspensions[p.id].matches > 0),
       starter: starterIds.has(p.id),
       value: Math.round(basePlayerMarketValue(p)),
@@ -445,7 +459,26 @@ export function buildSuperAiPrompt(input: {
   const candidateIds = new Set(candidates.map((c) => c.id))
 
   const environment = leagueRoundEnvironment(division, fixture.round)
-  const defaults = managerDefaults(manager, environment?.temperature)
+  const baseDefaults = managerDefaults(manager, environment?.temperature)
+  const schedule: SuperAiScheduleContext = analyzeScheduleCongestion({
+    world: sharedWorld.world,
+    division,
+    clubId: club.id,
+    kickoffAt,
+    baseRestBelow: baseDefaults.restBelow,
+  })
+  const defaults = { ...baseDefaults, restBelow: schedule.recommendedRestBelow }
+  const ownSquadRank = Math.round(lineupRating(team.players, team.lineup))
+  const oppSquadRank = oppTeam ? Math.round(lineupRating(oppTeam.players, oppTeam.lineup)) : undefined
+  const oppFormationId = oppTeam?.lineup.formationId ?? oppClub?.liveFormationId ?? oppClub?.formationId
+  const oppTacticalStyle = oppTeam?.lineup.tacticalStyle ?? oppClub?.liveTacticalStyle
+  const opponentTags: OpponentThreatTag[] = classifyOpponentTags({
+    ownRank: ownSquadRank,
+    oppRank: oppSquadRank,
+    oppFormationId,
+    oppStyle: oppTacticalStyle,
+  })
+  const headToHead = collectOpponentHeadToHead(division.fixtures, club.id, oppId, fixture.round)
   const suggestedTraining = squad.filter(p => !p.injured && !p.suspended && p.pot > p.ca)
     .sort((a, b) => candidateFit(manager, b) - candidateFit(manager, a) || b.pot - a.pot)
     .slice(0, 2).map(p => p.id)
@@ -490,6 +523,9 @@ export function buildSuperAiPrompt(input: {
       season,
       round: fixture.round,
       homeAway,
+      schedule,
+      ...(opponentTags.length ? { opponentTags } : {}),
+      ...(headToHead ? { headToHead } : {}),
       ...(environment ? { conditions: officialEnvironmentSummary(environment), preparation: matchPreparation(environment, aiClub.economy.weather, homeAway === 'home') } : {}),
       scouting: opponentReport(division, oppId, club.id, {
         beforeRound: fixture.round, style: oppTeam?.lineup.tacticalStyle ?? oppClub?.liveTacticalStyle,
@@ -503,9 +539,9 @@ export function buildSuperAiPrompt(input: {
         isTakeover: Boolean(oppOwner?.isTakeover),
         rankPos: oppTable?.rank,
         points: oppTable?.points,
-        squadRank: oppTeam ? Math.round(lineupRating(oppTeam.players, oppTeam.lineup)) : undefined,
-        formationId: oppTeam?.lineup.formationId ?? oppClub?.liveFormationId ?? oppClub?.formationId,
-        tacticalStyle: oppTeam?.lineup.tacticalStyle ?? oppClub?.liveTacticalStyle,
+        squadRank: oppSquadRank,
+        formationId: oppFormationId,
+        tacticalStyle: oppTacticalStyle,
         recentForm: teamRecentForm(division, oppId),
         topPlayers: oppPlayers,
       },
@@ -519,6 +555,7 @@ export function buildSuperAiPrompt(input: {
         label: f.label,
         slots: f.slots.map((s) => `${s.id}:${s.position}`),
       })),
+      rolesByPosition: ROLES_BY_POSITION,
       styles: STYLE_IDS.map((id) => ({ id, name: STYLES_REV3[id].name })),
       matchPlans: MATCH_PLAN_LIST.map((m) => ({ id: m.id, name: m.name, tagline: m.tagline })),
       shouts: SHOUT_KINDS.map((id) => ({ id, label: SHOUT_META[id].label, desc: SHOUT_META[id].shortDesc })),
@@ -530,6 +567,8 @@ export function buildSuperAiPrompt(input: {
     system: systemPrompt(manager),
     defaults,
     suggestedTraining,
+    schedule,
+    opponentTags,
     user: JSON.stringify(userPayload),
     candidateIds,
     lastFixtureOpponent: lastOpponentName,
@@ -540,7 +579,15 @@ function applyDecisionLineup(
   team: AITeam,
   club: WorldClub,
   decision: SuperAiDecision,
-): { lineup?: Lineup; actions: string[] } {
+  ctx: {
+    kickoffAt: number
+    gameDayMs: number
+    injuries: Readonly<Record<string, number>>
+    suspended: ReadonlySet<string>
+    conditionAt?: Readonly<Record<string, number>>
+    conserveStamina: boolean
+  },
+): { lineup?: Lineup; autoSubs?: AutoSubPlan; actions: string[] } {
   const actions: string[] = []
   if (!decision.lineup) return { actions }
   const raw: Record<string, unknown> = { ...decision.lineup }
@@ -569,8 +616,36 @@ function applyDecisionLineup(
   }
 
   const check = validateLineup(team.players, candidate)
-  const finalLineup = check.valid ? candidate : repairLineup(team.players, candidate).lineup
+  const validLineup = check.valid ? candidate : repairLineup(team.players, candidate).lineup
+  if (!validateLineup(team.players, validLineup).valid) return { actions }
+
+  const injuredIds = new Set(
+    Object.entries(ctx.injuries)
+      .filter(([, until]) => until > ctx.kickoffAt)
+      .map(([id]) => id),
+  )
+  const hardened = hardenSuperAiLineup({
+    players: team.players,
+    lineup: validLineup,
+    kickoffAt: ctx.kickoffAt,
+    gameDayMs: ctx.gameDayMs,
+    restBelow: decision.restBelow,
+    injuredIds,
+    suspendedIds: ctx.suspended,
+    conditionAt: ctx.conditionAt,
+  })
+  const finalLineup: Lineup = {
+    ...hardened.lineup,
+    matchPlanRules: hardened.lineup.matchPlanRules?.length
+      ? hardened.lineup.matchPlanRules
+      : buildSuperAiMatchPlanRules(ctx.conserveStamina),
+  }
   if (!validateLineup(team.players, finalLineup).valid) return { actions }
+  const autoSubs = buildSuperAiAutoSubs({
+    players: team.players,
+    lineup: finalLineup,
+    conserveStamina: ctx.conserveStamina,
+  })
 
   team.lineup = finalLineup
   team.formationId = finalLineup.formationId
@@ -579,7 +654,8 @@ function applyDecisionLineup(
   actions.push(`阵型:${finalLineup.formationId}`)
   if (finalLineup.tacticalStyle) actions.push(`风格:${finalLineup.tacticalStyle}`)
   if (finalLineup.matchPlan) actions.push(`计划:${finalLineup.matchPlan}`)
-  return { lineup: finalLineup, actions }
+  if (hardened.fixes.length) actions.push(`护栏修正:${hardened.fixes.length}`)
+  return { lineup: finalLineup, autoSubs, actions }
 }
 
 export function createSuperAiDirector(deps: SuperAiDirectorDeps): SuperAiDirector {
@@ -792,12 +868,34 @@ export function createSuperAiDirector(deps: SuperAiDirectorDeps): SuperAiDirecto
     const applyAt = deps.now()
     if (applyAt >= kickoffAt - LINEUP_LOCK_MS || fixture.played || deps.sharedWorld.world.seasonIndex !== season
       || deps.sharedWorld.superAi !== state || nextPendingFixture(division, clubId) !== fixture) return
-    const applied = applyDecisionLineup(team, club, decision)
+    const suspendedSet = new Set(
+      Object.entries(deps.sharedWorld.matchBook?.suspensions ?? {})
+        .filter(([, ban]) => ban.matches > 0)
+        .map(([id]) => id),
+    )
+    const applied = applyDecisionLineup(team, club, decision, {
+      kickoffAt,
+      gameDayMs: division.gameDayMs,
+      injuries: deps.sharedWorld.matchBook?.injuries ?? {},
+      suspended: suspendedSet,
+      conditionAt: deps.sharedWorld.matchBook?.conditionAt,
+      conserveStamina: prompt.schedule.conserveStamina,
+    })
+    const switchedCards = pickCounterCardsForSuperAi({
+      team,
+      aiClub,
+      tier: club.tier ?? 'division2',
+      seasonIndex: season,
+      round: fixture.round,
+      oppTags: prompt.opponentTags,
+    })
     runtime.plan = {
       kickoffAt,
       restBelow: decision.restBelow,
       shouts: decision.shouts,
+      conserveStamina: prompt.schedule.conserveStamina,
       ...(applied.lineup ? { lineup: structuredClone(applied.lineup) } : {}),
+      ...(applied.autoSubs ? { autoSubs: structuredClone(applied.autoSubs) } : {}),
     }
     runtime.targets = decision.buy
     const directives: NonNullable<(typeof aiClub)['superAi']> = {
@@ -815,6 +913,7 @@ export function createSuperAiDirector(deps: SuperAiDirectorDeps): SuperAiDirecto
     }
 
     const actions = [...applied.actions]
+    if (switchedCards > 0) actions.push(`换卡:${switchedCards}`)
     if (decision.shouts.length) actions.push(`喊话:${decision.shouts.length}`)
     if (decision.buy.length) actions.push(`引援:${decision.buy.length}`)
     if (decision.sell.length) actions.push(`出售:${decision.sell.length}`)

@@ -71,8 +71,8 @@ export type LockedTeam = {
   setPieceRoutines?: import('../src/game/set-piece-routines.ts').SetPieceRoutines
   /** 锁阵时冻结的 AI 追逐未解锁杯赛/成就上限意图。 */
   aiCeilingChase?: import('../src/game/types.ts').AICeilingChase
-  /** 超级AI（LLM 执教）锁阵时冻结的赛前计划：轮换阈值与预约喊话；阵容与战术原样保留。 */
-  superAi?: { restBelow: number; shouts: import('../src/game/super-ai.ts').SuperAiShout[] }
+  /** 超级AI（LLM 执教）锁阵时冻结的赛前计划：轮换阈值、预约喊话与控体标记；阵容与战术原样保留。 */
+  superAi?: { restBelow: number; shouts: import('../src/game/super-ai.ts').SuperAiShout[]; conserveStamina?: boolean }
 }
 export type MatchJob = {
   id: string

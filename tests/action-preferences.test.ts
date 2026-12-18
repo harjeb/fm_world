@@ -518,4 +518,49 @@ describe('职责驱动的行动偏好：默认档位、硬约束与职责专属�
     expect(Math.abs(roleCover.y)).toBeLessThan(Math.abs(normalCover.y))
     expect(roleCover.x * team.dir).toBeLessThan(normalCover.x * team.dir)
   })
+
+  it('球深入本方禁区中路时，主客队两边后卫与三中卫翼卫均收缩进禁区宽度内护框而非滞留边线', () => {
+    const { m, team, opp } = setupDecisionMatch()
+    const formationTarget = (p: PesPlayer) => (m as unknown as { formationTarget(p: PesPlayer): { x: number; y: number } }).formationTarget(p)
+    const leftFb = team.players.find((q) => q.slot !== 0 && q.line <= 0.35 && q.hn.y < 0.26)!
+    const rightFb = team.players.find((q) => q.slot !== 0 && q.line <= 0.35 && q.hn.y > 0.74)!
+    leftFb.prefs = {}
+    rightFb.prefs = {}
+    team.presser = -1
+    team.presser2 = -1
+    // 对手全员不在两侧边线（球与进攻点集中在禁区中路，复现线上截图场景）
+    for (const o of opp.players) {
+      if (o.slot !== 0) o.pos = { x: -20 * team.dir, y: 0 }
+    }
+    opp.players[9].pos = { x: -40 * team.dir, y: 4 * team.dir }
+    Object.assign(m.ball, { x: -40 * team.dir, y: 4 * team.dir, owner: opp.players[9].pid, frozen: false })
+    m.rules.fullbackDefTuck = true
+
+    const leftTarget = formationTarget(leftFb)
+    const rightTarget = formationTarget(rightFb)
+    // 弱侧边卫收进禁区保护后点（|y| <= 15m），强侧边卫也收进禁区肋部（|y| <= 18.5m），不再滞留边线（±26m+）
+    expect(Math.abs(leftTarget.y)).toBeLessThan(15)
+    expect(Math.abs(rightTarget.y)).toBeLessThan(18.5)
+
+    // 模拟 3-5-2 翼卫（p.line = 0.42）：同样收进禁区宽度并回撤到防线附近
+    leftFb.line = 0.42
+    const wbTarget = formationTarget(leftFb)
+    expect(Math.abs(wbTarget.y)).toBeLessThan(15)
+    expect(wbTarget.x * team.dir).toBeLessThan(-24)
+
+    // 客队镜像场景（dir = -1）：同样正确收进禁区宽度，不会坐标符号反转
+    const awayLeftFb = opp.players.find((q) => q.slot !== 0 && q.line <= 0.35 && q.hn.y < 0.26)!
+    const awayRightFb = opp.players.find((q) => q.slot !== 0 && q.line <= 0.35 && q.hn.y > 0.74)!
+    awayLeftFb.prefs = {}
+    awayRightFb.prefs = {}
+    for (const h of team.players) {
+      if (h.slot !== 0) h.pos = { x: -20 * opp.dir, y: 0 }
+    }
+    team.players[9].pos = { x: -40 * opp.dir, y: 4 * opp.dir }
+    Object.assign(m.ball, { x: -40 * opp.dir, y: 4 * opp.dir, owner: team.players[9].pid, frozen: false })
+    const awayLeftTarget = formationTarget(awayLeftFb)
+    const awayRightTarget = formationTarget(awayRightFb)
+    expect(Math.abs(awayLeftTarget.y)).toBeLessThan(15)
+    expect(Math.abs(awayRightTarget.y)).toBeLessThan(18.5)
+  })
 })

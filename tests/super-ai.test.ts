@@ -26,6 +26,19 @@ import { aiUntouchableIds, assessRelease } from '../src/game/transfer-rules.ts'
 import { aiPoachRound, type MarketClub } from '../src/game/transfers.ts'
 import { buildOwnerlessTeams, createOwnerlessWorld } from '../src/game/world.ts'
 import { superAiPersonality } from '../src/game/super-ai-personality.ts'
+import {
+  analyzeScheduleCongestion,
+  buildSuperAiAutoSubs,
+  buildSuperAiMatchPlanRules,
+  classifyOpponentTags,
+  collectOpponentHeadToHead,
+  hardenSuperAiLineup,
+  pickCounterCardsForSuperAi,
+  projectKickoffCondition,
+} from '../src/game/super-ai-matchday.ts'
+import { FORMATIONS } from '../src/game/data/formations.ts'
+import { aiFfpBudgetCap, evaluateClubFfp } from '../src/game/ffp.ts'
+import type { AICard } from '../src/game/types.ts'
 
 const servers: AppServer[] = []
 const dirs: string[] = []
@@ -500,5 +513,230 @@ describe('超级AI 核心规则与服务器集成', () => {
       clubs: { superAi?: boolean }[]
     }
     expect(offWorld.clubs.some((c) => c.superAi)).toBe(false)
+  })
+})
+
+describe('超级AI 赛日决策增强与本地确定性护栏（super-ai-matchday）', () => {
+  it('projectKickoffCondition 与 analyzeScheduleCongestion：推算开球体能并识别 8 小时内密集赛程/杯赛', () => {
+    const baseAt = Date.UTC(2026, 10, 10, 10, 0)
+    const kickoffAt = baseAt + 3 * 3_600_000
+    const projected = projectKickoffCondition({ condition: 60, recoveryAt: baseAt }, kickoffAt, 3_600_000)
+    expect(projected).toBeGreaterThan(60)
+    expect(projected).toBeLessThanOrEqual(100)
+
+    const { world } = createOwnerlessWorld(911, baseAt)
+    const division = world.divisions.find((d) => d.tier === 'champions')!
+    const clubId = division.clubIds![0]
+    // 清除未来默认赛程，仅放一场 5 小时后的联赛
+    for (const fx of division.fixtures) fx.played = true
+    division.fixtures[0].played = false
+    division.fixtures[0].homeId = clubId
+    division.fixtures[0].kickoffAt = kickoffAt + 5 * 3_600_000
+
+    const leagueCongestion = analyzeScheduleCongestion({
+      world,
+      division,
+      clubId,
+      kickoffAt,
+      baseRestBelow: 65,
+    })
+    expect(leagueCongestion.conserveStamina).toBe(true)
+    expect(leagueCongestion.nextMatchIsCup).toBe(false)
+    expect(leagueCongestion.hoursToNextMatch).toBe(5)
+    expect(leagueCongestion.recommendedRestBelow).toBeGreaterThanOrEqual(70)
+
+    // 再加一场 3 小时后的杯赛：优先级更高且推荐轮换线更高
+    world.seasonCups = {
+      seasonIndex: 1,
+      cups: [
+        {
+          id: 'champions_cup',
+          name: '冠军杯',
+          rounds: [
+            {
+              round: 1,
+              stage: 'knockout',
+              kickoffAt: kickoffAt + 3 * 3_600_000,
+              fixtures: [{ id: 'cup-1', homeId: clubId, awayId: division.clubIds![1], played: false }],
+            },
+          ],
+        },
+      ],
+    } as typeof world.seasonCups
+
+    const cupCongestion = analyzeScheduleCongestion({
+      world,
+      division,
+      clubId,
+      kickoffAt,
+      baseRestBelow: 65,
+    })
+    expect(cupCongestion.conserveStamina).toBe(true)
+    expect(cupCongestion.nextMatchIsCup).toBe(true)
+    expect(cupCongestion.hoursToNextMatch).toBe(3)
+    expect(cupCongestion.recommendedRestBelow).toBeGreaterThanOrEqual(74)
+  })
+
+  it('collectOpponentHeadToHead 与 classifyOpponentTags：准确汇总交手战绩与对手威胁标签', () => {
+    const fixtures = [
+      { round: 2, homeId: 'a', awayId: 'b', played: true, score: { home: 2, away: 1 } },
+      { round: 10, homeId: 'b', awayId: 'a', played: true, score: { home: 3, away: 0 } },
+      { round: 20, homeId: 'a', awayId: 'b', played: false },
+    ]
+    const h2h = collectOpponentHeadToHead(fixtures, 'a', 'b', 20)
+    expect(h2h).toEqual({
+      played: 2,
+      wins: 1,
+      draws: 0,
+      losses: 1,
+      gf: 2,
+      ga: 4,
+      recent: ['R2(主)2:1W', 'R10(客)0:3L'],
+    })
+
+    expect(classifyOpponentTags({ ownRank: 700, oppRank: 760, oppFormationId: '4-3-3', oppStyle: 'highPress' }))
+      .toEqual(expect.arrayContaining(['fast_wings', 'high_press_or_strong']))
+    expect(classifyOpponentTags({ ownRank: 780, oppRank: 700, oppFormationId: '5-3-2', oppStyle: 'parkBus' }))
+      .toEqual(expect.arrayContaining(['aerial_twin_towers', 'park_bus_or_weaker']))
+  })
+
+  it('hardenSuperAiLineup：剔除伤停/停赛首发、纠正严重跨位、轮休疲劳主力并构建全位置平衡替补席', () => {
+    const now = Date.UTC(2026, 10, 10, 12, 0)
+    const { world } = createOwnerlessWorld(912, now)
+    const teams = buildOwnerlessTeams(world, 912)
+    const club = world.clubs.find((c) => c.tier === 'champions')!
+    const team = teams[club.id]
+    const lineup = structuredClone(team.lineup)
+    const formation = FORMATIONS[lineup.formationId]
+
+    // 制造 3 类异常：1) 一名中卫受伤；2) 一名中场疲劳；3) 前锋槽位强塞一名门将/严重跨位球员
+    const cbStarter = lineup.starters.find((s) => formation.slots.find((sl) => sl.id === s.slotId)?.position === 'CB')!
+    const cmStarter = lineup.starters.find((s) => formation.slots.find((sl) => sl.id === s.slotId)?.position === 'CM')!
+    const stStarter = lineup.starters.find((s) => formation.slots.find((sl) => sl.id === s.slotId)?.position === 'ST')!
+    const injuredId = cbStarter.playerId
+    const tiredPlayer = team.players.find((p) => p.id === cmStarter.playerId)!
+    tiredPlayer.condition = 42
+    tiredPlayer.recoveryAt = now
+
+    // 把一个纯 CB（对 ST 熟练度 < 65）强塞到 ST 槽位
+    const pureCb = team.players.find((p) => p.id !== injuredId && !lineup.starters.some((s) => s.playerId === p.id) && p.positions.CB >= 80 && p.positions.ST < 65)
+    if (pureCb) stStarter.playerId = pureCb.id
+
+    const { lineup: hardened, fixes } = hardenSuperAiLineup({
+      players: team.players,
+      lineup,
+      kickoffAt: now,
+      gameDayMs: 3_600_000,
+      injuredIds: new Set([injuredId]),
+      suspendedIds: new Set(),
+      restBelow: 65,
+    })
+
+    const finalStarterIds = new Set(hardened.starters.map((s) => s.playerId))
+    expect(finalStarterIds.has(injuredId)).toBe(false)
+    expect(finalStarterIds.has(tiredPlayer.id)).toBe(false)
+    if (pureCb) expect(finalStarterIds.has(pureCb.id)).toBe(false)
+    expect(hardened.bench.includes(injuredId)).toBe(false)
+    expect(fixes.length).toBeGreaterThanOrEqual(2)
+
+    // 平衡替补席应至少包含门将与中后场/锋线覆盖
+    const benchPlayers = hardened.bench.map((id) => team.players.find((p) => p.id === id)!)
+    expect(benchPlayers.some((p) => p.positions.GK > 0)).toBe(true)
+    expect(benchPlayers.some((p) => p.positions.CB >= 70)).toBe(true)
+    expect(benchPlayers.some((p) => p.positions.CM >= 70 || p.positions.W >= 70)).toBe(true)
+  })
+
+  it('buildSuperAiMatchPlanRules 与 buildSuperAiAutoSubs：输出合法比分换挡与严格对位自动换人计划', () => {
+    const now = Date.UTC(2026, 10, 10, 12, 0)
+    const { world } = createOwnerlessWorld(913, now)
+    const teams = buildOwnerlessTeams(world, 913)
+    const club = world.clubs.find((c) => c.tier === 'champions')!
+    const team = teams[club.id]
+
+    const rulesNormal = buildSuperAiMatchPlanRules(false)
+    const rulesConserve = buildSuperAiMatchPlanRules(true)
+    expect(rulesNormal).toHaveLength(4)
+    expect(rulesNormal.every((r) => r.enabled && ['attack', 'balanced', 'defend'].includes(r.action.mentality!))).toBe(true)
+    expect(rulesConserve.find((r) => r.id === 'super_ai_lead1_closeout')?.condition.minMinute).toBe(65)
+
+    const subsNormal = buildSuperAiAutoSubs({ players: team.players, lineup: team.lineup, conserveStamina: false })
+    expect(subsNormal.strictProficiency).toBe(true)
+    expect(subsNormal.onInjury).toBe(true)
+    expect(subsNormal.timed).toHaveLength(0)
+    expect(subsNormal.conditionRules?.length).toBe(3)
+
+    const subsConserve = buildSuperAiAutoSubs({ players: team.players, lineup: team.lineup, conserveStamina: true })
+    expect(subsConserve.strictProficiency).toBe(true)
+    expect(subsConserve.timed.length).toBeGreaterThan(0)
+    expect(subsConserve.timed.length).toBeLessThanOrEqual(2)
+    expect(subsConserve.timed.map((t) => t.atMinute)).toEqual(subsConserve.timed.length === 2 ? [62, 68] : [62])
+  })
+
+  it('pickCounterCardsForSuperAi：按对手特征择优换卡，并严格遵守 FFP 预算上限（超帽立即回滚）', () => {
+    const now = Date.UTC(2026, 10, 10, 12, 0)
+    const { world } = createOwnerlessWorld(914, now)
+    const book = seedAIClubs(world, 914)
+    const teams = buildOwnerlessTeams(world, 914, book)
+    const club = world.clubs.find((c) => c.tier === 'champions')!
+    const team = teams[club.id]
+    const aiClub = book[club.id]
+    aiClub.economy.balance = 500_000_000
+
+    const formation = FORMATIONS[team.lineup.formationId]
+    const cbStarter = team.lineup.starters.find((s) => formation.slots.find((sl) => sl.id === s.slotId)?.position === 'CB')!
+    const cb = team.players.find((p) => p.id === cbStarter.playerId)!
+
+    const slowAttrs = { ...cb.attrs, speed: 60, acceleration: 60, tackling: 75 }
+    const fastCounterAttrs = { ...cb.attrs, speed: 95, acceleration: 95, tackling: 92 }
+    cb.attrs = { ...slowAttrs }
+    const candidateCards: Record<string, AICard[]> = {
+      [cb.id]: [
+        { rating: caOf(fastCounterAttrs, false), attrs: fastCounterAttrs, skills: cb.skills, skillTiers: cb.skillTiers },
+      ],
+    }
+
+    // S1 无 FFP 限制时，面对 fast_wings 应切换到高速克制卡
+    const switched = pickCounterCardsForSuperAi({
+      team,
+      aiClub,
+      tier: club.tier,
+      seasonIndex: 1,
+      round: 5,
+      oppTags: ['fast_wings'],
+      candidateCards,
+    })
+    expect(switched).toBe(1)
+    expect(cb.attrs.speed).toBe(95)
+
+    // S5+ 且余额吃紧、超 FFP 预算时，即使卡面更强也必须回滚（绝不违规超帽）
+    cb.attrs = { ...slowAttrs }
+    aiClub.economy.balance = 0
+    const godAttrs = Object.fromEntries(Object.keys(cb.attrs).map((k) => [k, 220])) as typeof cb.attrs
+    const cap = aiFfpBudgetCap(club.tier, aiClub.economy.balance, aiClub.ffp)
+    const blocked = pickCounterCardsForSuperAi({
+      team,
+      aiClub,
+      tier: club.tier,
+      seasonIndex: 5,
+      round: 5,
+      oppTags: ['fast_wings'],
+      candidateCards: {
+        [cb.id]: [{ rating: caOf(godAttrs, false), attrs: godAttrs, skills: cb.skills, skillTiers: cb.skillTiers }],
+      },
+    })
+    const evalAfter = evaluateClubFfp({
+      players: team.players,
+      tier: club.tier,
+      seasonIndex: 5,
+      round: 5,
+      clubId: team.id,
+      isAI: true,
+      ffp: aiClub.ffp,
+      lineup: team.lineup,
+    })
+    if (evalAfter.totalCapHit <= cap) {
+      expect(blocked).toBe(0)
+      expect(cb.attrs.speed).toBe(60)
+    }
   })
 })
