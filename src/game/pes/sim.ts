@@ -693,7 +693,10 @@ export class PesMatch {
       const rawTempo = inPoss ? this.tacticsParams.tempoValue[t.tactics.instructions.possession.tempo] : 0.5
       const effTempo = 0.5 + (rawTempo - 0.5) * execution(p.familiarity ?? 1, this.tacticsParams, INSTRUCTION_DIFFICULTY.tempo)
       const base = 0.25 - 0.08 * effTempo
-      const skill = 0.13 * (1 - p.ab.positioning)
+      const techRead = this.rules.rebalanceV2
+        ? 0.045 * (((p.ab.vision ?? 0.65) + (p.ab.control ?? 0.65)) * 0.5 - 0.65)
+        : 0
+      const skill = 0.13 * (1 - p.ab.positioning) - techRead
       return clamp(base + skill + this.rng.float() * 0.07, 0.09, 0.42)
     }
     const tempo = t.tactics.tempo
@@ -4002,9 +4005,10 @@ export class PesMatch {
     ty = p.pos.y + dx * sa + dy * ca
 
     const dd = len(tx - p.pos.x, ty - p.pos.y)
-    const speed = this.v2 && verdict?.result === 'out'
+    const passCrisp = this.rules.rebalanceV2 ? (1 + 0.08 * (p.ab.passing - 0.65)) : 1
+    const speed = (this.v2 && verdict?.result === 'out'
       ? clamp(Math.max(12 + dd * 0.55, dd * 0.92), 14, 30)
-      : clamp(8 + dd * 0.45, 9, 27)
+      : clamp(8 + dd * 0.45, 9, 27)) * passCrisp
     const u = norm(tx - p.pos.x, ty - p.pos.y)
     let loft = target ? false : dd > 32 * K || (this.laneClearance(p.pos, mate.pos, this.other(t).players) < 1.6 && dd > 17 * K)
     if (this.v2) {
@@ -4621,7 +4625,10 @@ export class PesMatch {
     const bestTeam = this.teams[best.ti]
     const rawHoldBase = 0.55 + this.rng.float() * 0.55
     const shortQuick = this.rules.rebalanceV2 && (bestTeam.tactics.instructions ? bestTeam.tactics.instructions.possession.passing === 'short' : bestTeam.tactics.direct < 0.3)
-    const holdBase = shortQuick ? Math.max(0.28, rawHoldBase - 0.14) : rawHoldBase
+    const techRelease = this.rules.rebalanceV2
+      ? clamp(1 - 0.42 * (((best.ab.control ?? 0.65) + (best.ab.composure ?? 0.65)) * 0.5 - 0.65), 0.78, 1.24)
+      : 1
+    const holdBase = (shortQuick ? Math.max(0.28, rawHoldBase - 0.14) : rawHoldBase) * techRelease
     if (bestTeam.tactics.instructions) {
       const rawTempo = this.tacticsParams.tempoValue[bestTeam.tactics.instructions.possession.tempo]
       const effTempo = 0.5 + (rawTempo - 0.5) * execution(best.familiarity ?? 1, this.tacticsParams, INSTRUCTION_DIFFICULTY.tempo)

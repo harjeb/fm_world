@@ -233,9 +233,9 @@ export class SettlementKernel {
         + wVis * effVision
         + 0.20 * this.ratings.eff(carrier, 'composure')
         + 0.10 * this.ratings.eff(receiver, 'firstTouch', { finalThird: receiverFinalThird })
-      if (main && longish) {
-        // 长传/直塞/传中时，视野与拦截者预判形成线路博弈（零和）
-        a += (effVision - this.ratings.eff(main, 'anticipation')) * 0.10
+      if (main && (longish || carrierFinalThird)) {
+        // 长传/直塞/传中及三区渗透时，视野与拦截者预判形成线路博弈（零和）
+        a += (effVision - this.ratings.eff(main, 'anticipation')) * (longish ? 0.18 : 0.14)
       }
       if (markSkills && carrier.skills.includes('lg_vision_master')) {
         this.hooks.markSkill(carrier, 'lg_vision_master', true, true)
@@ -358,12 +358,15 @@ export class SettlementKernel {
       }
     }
     c -= pressure * 0.8
-    if (this.hooks.simV2 && pressure > 2 && pressureDist) {
-      // 高压逼抢下，持球人镇定 vs 逼抢者抢断/敏捷/预判的相对优势（零和，避免全员高评分整体膨胀）
+    if (this.hooks.simV2 && pressure > (reb ? 1.2 : 2) && pressureDist) {
+      // 高压逼抢下，持球人镇定/停球 vs 逼抢者抢断/敏捷/预判的相对优势（零和，避免全员高评分整体膨胀）
       const oppPress = reb
         ? 0.40 * this.ratings.eff(pressureDist, 'tackling') + 0.35 * this.ratings.eff(pressureDist, 'agility') + 0.25 * this.ratings.eff(pressureDist, 'anticipation')
         : 0.6 * this.ratings.eff(pressureDist, 'tackling') + 0.4 * this.ratings.eff(pressureDist, 'agility')
-      c += (this.ratings.eff(carrier, 'composure') - oppPress) * 0.022 * Math.min(pressure, 6)
+      const carrierTech = reb
+        ? 0.55 * this.ratings.eff(carrier, 'composure') + 0.45 * this.ratings.eff(carrier, 'firstTouch')
+        : this.ratings.eff(carrier, 'composure')
+      c += (carrierTech - oppPress) * (reb ? 0.065 : 0.022) * Math.min(pressure, 6)
     }
     if (weak) c -= 4
     if (type === 'cross') c += 2
