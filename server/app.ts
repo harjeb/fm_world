@@ -8109,7 +8109,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       advanceAccount(account)
       if (typeof body.reportId !== 'string' || !body.reportId || !Number.isSafeInteger(body.baseRevision)) return json(res, 400, { error: '报告或版本无效' })
-      if (body.baseRevision !== account.revision) { await sendJson(409, { error: '存档已变化，请刷新报告', revision: account.revision, game: publicGame(account) }, true); return }
+      const baseRevision = Number(body.baseRevision)
+      const serverAdvanced = baseRevision >= (account.lastUserRevision ?? account.revision)
+      if (baseRevision > account.revision || (baseRevision !== account.revision && !serverAdvanced)) { await sendJson(409, { error: '存档已变化，请刷新报告', revision: account.revision, game: publicGame(account) }, true); return }
       const game = structuredClone(account.game)
       const marketReport = game.scoutReports?.find(r => r.id === body.reportId)?.source === 'market'
       const outcome = deleteScoutReport(game, body.reportId, now())
@@ -8315,7 +8317,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       advanceAccount(account)
       if (typeof body.expeditionId !== 'string' || !body.expeditionId || !Number.isSafeInteger(body.baseRevision)) return json(res, 400, { error: '外派记录或版本无效' })
-      if (body.baseRevision !== account.revision) { await sendJson(409, { error: '存档已变化，请刷新报告', revision: account.revision, game: publicGame(account) }, true); return }
+      const baseRevision = Number(body.baseRevision)
+      const serverAdvanced = baseRevision >= (account.lastUserRevision ?? account.revision)
+      if (baseRevision > account.revision || (baseRevision !== account.revision && !serverAdvanced)) { await sendJson(409, { error: '存档已变化，请刷新报告', revision: account.revision, game: publicGame(account) }, true); return }
       const game = structuredClone(account.game)
       const outcome = deleteScoutExpedition(game, body.expeditionId, now())
       if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true); return }

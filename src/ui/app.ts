@@ -5283,12 +5283,14 @@ document.addEventListener('click', async (event) => {
       cardActionPending = true
       syncAutoTraining()
       try {
-        if (isOnlineMode()) await deleteScoutingOnline(reportId)
-        else {
+        if (isOnlineMode()) {
+          const next = await deleteScoutingOnline(reportId)
+          applyOnlineGame(next, '球探报告已删除，费用不退还。')
+        } else {
           const result = commitOfflineTransaction(() => deleteScoutReport(game, reportId, Date.now()))
           if (!result.ok) throw new Error(result.error ?? '删除失败')
+          ui.notice = '球探报告已删除，费用不退还。'
         }
-        ui.notice = '球探报告已删除，费用不退还。'
       } catch (error) { ui.notice = error instanceof Error ? error.message : '删除失败' }
       finally { cardActionPending = false }
       render()
@@ -5400,12 +5402,14 @@ document.addEventListener('click', async (event) => {
       cardActionPending = true
       syncAutoTraining()
       try {
-        if (isOnlineMode()) await deleteScoutExpeditionOnline(expeditionId)
-        else {
+        if (isOnlineMode()) {
+          const next = await deleteScoutExpeditionOnline(expeditionId)
+          applyOnlineGame(next, '球探外派记录已删除。')
+        } else {
           const result = commitOfflineTransaction(() => deleteScoutExpedition(game, expeditionId, Date.now()))
           if (!result.ok) throw new Error(result.error ?? '删除失败')
+          ui.notice = '球探外派记录已删除。'
         }
-        ui.notice = '球探外派记录已删除。'
       } catch (error) {
         ui.notice = error instanceof Error ? error.message : '删除失败'
       } finally {
