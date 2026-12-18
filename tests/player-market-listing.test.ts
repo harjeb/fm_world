@@ -12,7 +12,10 @@ import {
   settleAuctions,
   type FreeMarket,
 } from '../src/game/auction.ts'
+import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
+import { createAIClub } from '../src/game/ai-club.ts'
 import { createInitialGame } from '../src/game/state.ts'
+import { aiBuyDayOf } from '../src/game/transfer-rules.ts'
 
 describe('全服俱乐部市场挂牌（24h 展示 / 出价后 2h 成交 / 80%-150% 起拍 / 48h 冷却）', () => {
   it('校验 80%–150% 起拍区间、无人出价可撤回、有人出价后缩短至 2 小时且锁定不可撤回', () => {
@@ -94,5 +97,58 @@ describe('全服俱乐部市场挂牌（24h 展示 / 出价后 2h 成交 / 80%-1
 
     const reTryAfter = createPlayerListing(market, buyer2, 'buyer-2', extra.id, undefined, tSettle + PLAYER_LISTING_BUY_LOCK_MS + 1_000)
     expect(reTryAfter.ok).toBe(true)
+  })
+
+  it('AI 常规每日/赛季买人次数用完后，不抢普通自由球员，但仍会竞拍符合需求的玩家市场挂牌', () => {
+    const seller = createInitialGame(44444, '卖家队')
+    seller.season.index = 5
+    if (seller.world) seller.world.seasonIndex = 5
+
+    // 选一名高 CA 非门将明星挂牌，确保对 AI 来说是明确补强
+    const star = structuredClone(seller.aiTeams[0].players.find((p) => p.positions.GK === 0)!)
+    star.id = 'listed-star-for-ai-quota-bypass'
+    star.age = 24
+    seller.roster.push(star)
+
+    // 另一名同级别自由球员放在 pool 中，验证 AI 买人次用完时不会买自由池
+    const freeAgent = structuredClone(star)
+    freeAgent.id = 'free-star-blocked-by-quota'
+
+    const aiTeam = structuredClone(seller.aiTeams[1])
+    aiTeam.players = aiTeam.players.filter((p) => p.id !== star.id)
+    const aiState = createAIClub(aiTeam, 'champions', 55555)
+    aiState.economy.balance = 120_000_000
+    const now = 1_700_000_000_000
+    const buyDay = aiBuyDayOf(now, 0)
+    // 把该 AI 的赛季名额与当日名额全部打满（0 剩余）
+    aiState.transfers = {
+      season: 5,
+      buys: 20,
+      firstHalfBuys: 10,
+      secondHalfBuys: 10,
+      dayIndex: buyDay,
+      dayBuys: 3,
+    }
+
+    const market: FreeMarket = { pool: [freeAgent], auctions: [], log: [], version: 1 }
+    const { min } = playerListingPriceRange(seller, star)
+    const listed = createPlayerListing(market, seller, 'seller-1', star.id, min, now)
+    expect(listed.ok).toBe(true)
+
+    const res = runAIAuctionMarket(
+      market,
+      [{ id: aiTeam.id, name: aiTeam.name, tier: 'champions', team: aiTeam, state: aiState }],
+      5,
+      now + 60_000,
+      () => true,
+      25,
+      55555,
+      0,
+    )
+    expect(res.bids).toBeGreaterThanOrEqual(1)
+    // AI 抢了玩家挂牌的 star，但没有开拍自由池里的 freeAgent
+    const listingAuction = market.auctions.find((a) => a.playerId === star.id)
+    expect(listingAuction?.bids.some((b) => b.accountId === `ai:${aiTeam.id}`)).toBe(true)
+    expect(market.auctions.some((a) => a.playerId === freeAgent.id)).toBe(false)
   })
 })

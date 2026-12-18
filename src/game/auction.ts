@@ -408,7 +408,7 @@ export type AIBidder = {
   /** 可用资金（余额 − 留底 − 未回复报价/其他领先竞拍的预留）；缺省回退到 balance。 */
   available?: (clubId: string, exceptAuctionPlayerId?: string) => number
   canSign: (clubId: string, player: Player, auction: Auction, bid: AuctionBid) => boolean
-  sign: (clubId: string, player: Player, amount: number) => void
+  sign: (clubId: string, player: Player, amount: number, auction?: Auction) => void
 }
 
 /**
@@ -483,7 +483,7 @@ export function settleAuctions(market: FreeMarket, gameOf: (accountId: string) =
 
         const clubId = aiClubIdOf(eligible.accountId)
         if (clubId) {
-          ai!.sign(clubId, freshPlayer, eligible.amount)
+          ai!.sign(clubId, freshPlayer, eligible.amount, auction)
         } else {
           const buyerGame = gameOf(eligible.accountId)!
           spendTransferFunds(buyerGame, eligible.amount)
@@ -538,7 +538,7 @@ export function settleAuctions(market: FreeMarket, gameOf: (accountId: string) =
     if (eligible && player) {
       const clubId = aiClubIdOf(eligible.accountId)
       if (clubId) {
-        ai!.sign(clubId, player, eligible.amount)
+        ai!.sign(clubId, player, eligible.amount, auction)
       } else {
         const game = gameOf(eligible.accountId)!
         spendTransferFunds(game, eligible.amount)

@@ -71,6 +71,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
       ;[orderedClubs[i], orderedClubs[j]] = [orderedClubs[j], orderedClubs[i]]
     }
   }
+  const hasClubListings = market.auctions.some(a => Boolean(a.listing) && a.endsAt > now)
   for (const club of orderedClubs) {
     const id = `ai:${club.id}`
     const maxBids = aiMaxBidsForSeason(season, club.state.economy.balance)
@@ -79,13 +80,16 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
       const clubAuctionHolds = auctionHoldsByClub.get(club.id)
       const commitments = clubAuctionHolds?.length ? (offers.length ? [...offers, ...clubAuctionHolds] : clubAuctionHolds) : offers
       const context = aiRecruitmentContext({ ...club, season, settledRound: round, now, buyDay, commitments })
-      if (!context.maxBuysLeft || context.projected.length >= AI_SQUAD_LIMIT) break
+      if (context.projected.length >= AI_SQUAD_LIMIT) break
+      if (!context.maxBuysLeft && !hasClubListings) break
       // 补位的报价还未结算时，不提前按已齐两套去追补强。
       if (!context.usesPriorities && !context.depth.missing && commitments.length) break
       const candidates: Array<{ player: Player; value: number; ca: number; price: number; auction: Auction | undefined }> = []
       for (const t of targets) {
         if (!t.value) continue
         const a = auctions.get(t.player.id)
+        // AI 买人次数用完后不再开拍/抢自由球员，但仍可按正常引援规则参与玩家俱乐部挂牌竞价。
+        if (!context.maxBuysLeft && !a?.listing) continue
         if (a) {
           if (a.endsAt <= now || (a.bids.length > 0 && leadingBid(a).accountId === id)) continue
           let ownBids = 0
@@ -112,7 +116,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
         const plan = aiBidFor({ state: club.state, tier: club.tier, squad: context.projected, depth: context.depth,
           get squadStats() { return context.squadStats },
           player, value, minimum: price, rival: hasBids ? leadingBid(auction!).amount : null,
-          committed: context.committedFunds + fee, buysLeft: context.buysLeft(player), priority })
+          committed: context.committedFunds + fee, buysLeft: auction?.listing ? Math.max(1, context.buysLeft(player)) : context.buysLeft(player), priority })
         if (plan === null) continue
         const stepRate = season >= FFP_START_SEASON
           ? (club.state.economy.balance >= 120_000_000 ? 1.10 : 1.06)

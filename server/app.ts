@@ -3187,10 +3187,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!buyer) return false
       const buyDay = aiBuyDayOf(at, sharedWorld.world.clockShift ?? 0)
       const context = aiRecruitmentContext({ ...buyer, season: serverSeason(), settledRound: settledWorldRound(), now: at, buyDay })
+      const isPlayerListing = Boolean(auction.listing)
       return !context.projectedIds.has(player.id) && context.availableBudget >= bid.amount
-        && context.buysLeft(untrainedPlayer(player)) > 0 && context.projected.length < AI_SQUAD_LIMIT
+        && (isPlayerListing || context.buysLeft(untrainedPlayer(player)) > 0) && context.projected.length < AI_SQUAD_LIMIT
     },
-    sign: (clubId, player, amount) => {
+    sign: (clubId, player, amount, auction) => {
       const state = sharedWorld.aiClubs?.[clubId]
       const team = sharedWorld.teams?.[clubId]
       if (!state || !team) return
@@ -3210,7 +3211,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         || Boolean(state.replacementNeeds?.some((need) => need.season === season && need.position === primaryPosition(signing)))
       )
       recordAISigning(state, signing, amount)
-      noteAIBuy(state, season, { round, day: buyDay, useReplacementCredit })
+      // 玩家市场挂牌不占用 AI 常规每日/赛季买人名额
+      if (!auction?.listing) noteAIBuy(state, season, { round, day: buyDay, useReplacementCredit })
       if (state.replacementNeeds?.length) {
         const signedPos = primaryPosition(signing)
         const needIdx = state.replacementNeeds.findIndex((need) => need.season === season && need.position === signedPos)
