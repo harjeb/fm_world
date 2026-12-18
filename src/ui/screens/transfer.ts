@@ -770,8 +770,11 @@ function boardBudgetStrip(): string {
   const tier = game.season?.tier ?? 'division2'
   const spentThisSeason = seasonTransferSpendOf(game)
   const seasonAllowance = TIER_SEASON_TRANSFER_ALLOWANCE[tier] ?? TIER_SEASON_TRANSFER_ALLOWANCE.division2
+  const remainingAllowance = Math.max(0, seasonAllowance - spentThisSeason)
   const surtaxPct = Math.round(SEASONAL_TRANSFER_SURTAX_RATE * 100)
-  const spendHtml = `<span><small class="muted">本季引援免税额（超额 +${surtaxPct}%）</small><b class="num-text ${spentThisSeason > seasonAllowance ? 'down' : ''}">${spentThisSeason.toLocaleString()} / ${seasonAllowance.toLocaleString()}</b><small class="muted">（单笔 >300 万另收阶梯印花税）</small></span>`
+  const spendHtml = spentThisSeason < 0
+    ? `<span><small class="muted">本季市场净花费（卖人抵扣 · 超额 +${surtaxPct}%）</small><b class="num-text up">净回款 ${(-spentThisSeason).toLocaleString()}</b><small class="muted">（剩余免税额 ${remainingAllowance.toLocaleString()} · 单笔 >300 万另收印花税）</small></span>`
+    : `<span><small class="muted">本季市场净花费（卖人抵扣 · 超额 +${surtaxPct}%）</small><b class="num-text ${spentThisSeason > seasonAllowance ? 'down' : ''}">${spentThisSeason.toLocaleString()} / ${seasonAllowance.toLocaleString()}</b><small class="muted">（单笔 >300 万另收阶梯印花税）</small></span>`
   if (isBoardWageCapReplacedByFfp(game)) {
     const ffpEval = previewGameFfp(game, isOnlineMode() ? onlineState.user?.id : undefined)
     return `<div class="board-budget-strip">

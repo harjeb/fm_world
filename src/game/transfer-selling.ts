@@ -24,6 +24,7 @@ import {
   aiBuyDayOf,
   antiFlipCapForPlayer,
   applySolidarityTax,
+  creditSeasonTransferSale,
   makeUnhappy,
   noteAIBuy,
 } from './transfer-rules.ts'
@@ -410,6 +411,7 @@ export function executePlayerSaleToAI(input: {
   const { tax, net } = applySolidarityTax(grossUpfront)
   economyOf(game).balance += net
   creditTransferSale(game, net)
+  if (net > 0) creditSeasonTransferSale(game, net)
 
   if (instTotal > 0) {
     const netPerSeason = Math.round((instTotal * 0.92) / 2)

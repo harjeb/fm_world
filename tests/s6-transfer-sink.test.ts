@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest'
 import {
   computeBuyerTransferStampTax,
   computeBuyerTransferTax,
+  creditSeasonTransferSale,
   freeSigningFeeRateForBaseCa,
   recordSeasonTransferSpend,
   requiredFreeSigningFee,
   seasonTransferSpendOf,
 } from '../src/game/transfer-rules.ts'
+import { executePlayerSaleToAI } from '../src/game/transfer-selling.ts'
+import { createAIClub } from '../src/game/ai-club.ts'
 import { negotiationDemands, negotiationTerms } from '../src/game/negotiation.ts'
 import { basePlayerMarketValue } from '../src/game/pricing.ts'
 import { createInitialGame } from '../src/game/state.ts'
@@ -24,7 +27,7 @@ function findRealPlayerByBaseCa(players: Player[], minCa: number, maxCa: number)
   return structuredClone(found)
 }
 
-describe('S6 买方阶梯转会印花税与单季累计引援超额附加税', () => {
+describe('S6 买方阶梯转会印花税与单季交易市场净花费附加税', () => {
   it('300 万及以下免税，300-800/800-1500/1500 万以上按 8%/15%/22% 超额累进', () => {
     expect(computeBuyerTransferStampTax(0)).toBe(0)
     expect(computeBuyerTransferStampTax(3_000_000)).toBe(0)
@@ -53,15 +56,46 @@ describe('S6 买方阶梯转会印花税与单季累计引援超额附加税', (
     expect(champOver.totalCost).toBe(11_660_000)
   })
 
-  it('单季累计支出换季自动清零', () => {
+  it('卖人会冲减交易市场净花费额度（先买后卖恢复额度，先卖后买扩大免税空间），换季自动清零', () => {
     const game = createInitialGame(12345)
-    game.season.index = 5
-    if (game.world) game.world.seasonIndex = 5
-    expect(seasonTransferSpendOf(game)).toBe(0)
-    recordSeasonTransferSpend(game, 4_500_000)
-    expect(seasonTransferSpendOf(game)).toBe(4_500_000)
     game.season.index = 6
     if (game.world) game.world.seasonIndex = 6
+    expect(seasonTransferSpendOf(game)).toBe(0)
+
+    // 先买 500 万，再卖 300 万 -> 净花费 200 万
+    recordSeasonTransferSpend(game, 5_000_000)
+    creditSeasonTransferSale(game, 3_000_000)
+    expect(seasonTransferSpendOf(game)).toBe(2_000_000)
+
+    // 先卖大于买形成净回款（-400 万）：先锋联赛 600 万免税额 + 400 万净回款 = 1000 万免附加税空间
+    creditSeasonTransferSale(game, 6_000_000)
+    expect(seasonTransferSpendOf(game)).toBe(-4_000_000)
+    const buyWithinCredit = computeBuyerTransferTax({ amount: 9_000_000, tier: 'division2', spentBefore: seasonTransferSpendOf(game) })
+    expect(buyWithinCredit.seasonalSurtax).toBe(0)
+    expect(buyWithinCredit.spentAfter).toBe(5_000_000)
+    const buyOverCredit = computeBuyerTransferTax({ amount: 12_000_000, tier: 'division2', spentBefore: seasonTransferSpendOf(game) })
+    expect(buyOverCredit.seasonalSurtax).toBe(240_000) // (-4M + 12M - 6M) * 12%
+
+    // 真实卖人给 AI 俱乐部：实收净额自动扣减本季交易市场花费额度
+    const buyerTeam = game.aiTeams[0]
+    const sellerPlayer = game.roster[game.roster.length - 1]
+    const beforeSpend = seasonTransferSpendOf(game)
+    const { netReceived } = executePlayerSaleToAI({
+      game,
+      player: sellerPlayer,
+      buyer: { id: buyerTeam.id, name: buyerTeam.name, team: buyerTeam, state: createAIClub({ id: buyerTeam.id, tier: 'champions' }, 12345) },
+      grossUpfront: 5_000_000,
+      now: Date.now(),
+      season: 6,
+      kind: 'offer',
+      offerValue: 5_000_000,
+    })
+    expect(netReceived).toBe(4_600_000) // 扣 8% 团结税
+    expect(seasonTransferSpendOf(game)).toBe(beforeSpend - netReceived)
+
+    // 换季自动清零
+    game.season.index = 7
+    if (game.world) game.world.seasonIndex = 7
     expect(seasonTransferSpendOf(game)).toBe(0)
   })
 })
@@ -148,7 +182,7 @@ describe('S6 高基础 CA 博斯曼免签 / 自由市场硬性签字费', () => 
     game.economy.balance = 30_000_000
     if (game.board?.current) game.board.current.transferBudget = 0
 
-    const pool = [...game.aiTeams.flatMap(t => t.players), ...game.freeStars]
+    const pool = [...game.aiTeams.flatMap(t => t.players), ...game.freeStars].filter(p => (p.basePositions ?? p.positions).GK === 0)
     const star = findRealPlayerByBaseCa(pool, 240, 265)
     star.id = 'auction-tax-test-star'
     const market: FreeMarket = { pool: [star], auctions: [], log: [], version: 1 }

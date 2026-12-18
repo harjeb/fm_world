@@ -551,7 +551,7 @@ export function computeBuyerTransferStampTax(amount: number): number {
   return Math.round(total)
 }
 
-/** 计算买方综合转会税（单笔阶梯印花税 + 单季累计引援超额附加税），税款直接销毁退出循环。 */
+/** 计算买方综合转会税（单笔阶梯印花税 + 单季交易市场净花费超额附加税），税款直接销毁退出循环。 */
 export function computeBuyerTransferTax(input: {
   amount: number
   tier?: TierId
@@ -560,7 +560,7 @@ export function computeBuyerTransferTax(input: {
   const baseAmount = Math.max(0, Math.round(input.amount))
   const tier: TierId = input.tier ?? 'division2'
   const seasonAllowance = TIER_SEASON_TRANSFER_ALLOWANCE[tier] ?? TIER_SEASON_TRANSFER_ALLOWANCE.division2
-  const spentBefore = Math.max(0, Math.round(input.spentBefore ?? 0))
+  const spentBefore = Math.round(input.spentBefore ?? 0)
   const spentAfter = spentBefore + baseAmount
   const stampTax = computeBuyerTransferStampTax(baseAmount)
   const excessStart = Math.max(spentBefore, seasonAllowance)
@@ -580,15 +580,15 @@ export function computeBuyerTransferTax(input: {
   }
 }
 
-/** 读取玩家本赛季已累计的买人现金支出（换季自动归零）。 */
+/** 读取玩家本赛季交易市场净花费（买人现金支出 − 卖人实收现金，可为负；换季自动归零）。 */
 export function seasonTransferSpendOf(game: Pick<GameState, 'transferLedger' | 'season' | 'world'>): number {
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
   const record = game.transferLedger?.seasonTransferSpend
   if (!record || record.seasonIndex !== seasonIndex) return 0
-  return Math.max(0, Math.round(record.amount))
+  return Math.round(record.amount)
 }
 
-/** 累加玩家本赛季的买人现金支出（不含税款本身，按成交现金计入免税额消耗）。 */
+/** 累加玩家本赛季交易市场花费（不含税款本身，按成交现金计入净花费额度）。 */
 export function recordSeasonTransferSpend(
   game: Pick<GameState, 'transferLedger' | 'season' | 'world'>,
   amount: number,
@@ -604,9 +604,33 @@ export function recordSeasonTransferSpend(
     activeLoans: [],
   })
   const prev = ledger.seasonTransferSpend?.seasonIndex === seasonIndex
-    ? Math.max(0, Math.round(ledger.seasonTransferSpend.amount))
+    ? Math.round(ledger.seasonTransferSpend.amount)
     : 0
   const next = prev + add
+  ledger.seasonTransferSpend = { seasonIndex, amount: next }
+  return next
+}
+
+/** 扣减玩家本赛季交易市场花费额度（卖出球员实收现金会冲减已用额度，允许为负以累加剩余免税空间）。 */
+export function creditSeasonTransferSale(
+  game: Pick<GameState, 'transferLedger' | 'season' | 'world'>,
+  amount: number,
+): number {
+  const credit = Math.max(0, Math.round(amount))
+  if (credit <= 0) return seasonTransferSpendOf(game)
+  const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
+  const ledger = game.transferLedger ?? (game.transferLedger = {
+    installmentsOut: [],
+    installmentsIn: [],
+    addOnsPending: [],
+    sellOnClauses: [],
+    preContracts: [],
+    activeLoans: [],
+  })
+  const prev = ledger.seasonTransferSpend?.seasonIndex === seasonIndex
+    ? Math.round(ledger.seasonTransferSpend.amount)
+    : 0
+  const next = prev - credit
   ledger.seasonTransferSpend = { seasonIndex, amount: next }
   return next
 }

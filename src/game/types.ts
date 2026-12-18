@@ -621,7 +621,7 @@ export type TransferLedger = {
   preContracts: Array<{ id: string; playerId: string; playerName: string; fromClubId: string; fromClubName: string; toClubId: string; toClubName: string; arrivesSeason: number; wage: number; years: number; signingFee: number; role: 'star' | 'first-team' | 'rotation' | 'prospect'; releaseClause?: number; goal?: 'title' | 'promotion' | 'top-half' | 'survival' }>
   activeLoans: LoanAgreement[]
   negotiationCooldowns?: Record<string, number>
-  /** 本赛季累计买人现金支出（用于单季累计引援超额附加税，换季自动按 seasonIndex 清零）。 */
+  /** 本赛季交易市场净花费（买人现金支出 − 卖人实收现金，可为负，用于单季超额附加税，换季自动按 seasonIndex 清零）。 */
   seasonTransferSpend?: { seasonIndex: number; amount: number }
 }
 
