@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.4.7'
+export const APP_VERSION = 'v1.4.8'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.4.8',
+    date: '2026-12-18',
+    headline: '「推给 AI」升级为全服「市场挂牌」，玩家与 AI 共同竞拍',
+    summary: '支持将本队球员挂牌至全服转会市场，全服玩家俱乐部与 AI 球队均可出价竞购，首次出价后 2 小时成交。',
+    items: [
+      {
+        badge: '市场挂牌',
+        tone: 'good',
+        title: '全服俱乐部市场挂牌（24 小时展示 · 出价后 2 小时成交）',
+        desc: '联机「卖人与外租」原「推给 AI」升级为「市场挂牌」：可按身价 80%–150% 设定起拍价并公开挂牌 24 小时，全服玩家与 AI 俱乐部均可出价或使用代理封顶。无人出价前可随时撤回，首次出价后锁定并收窄至 2 小时成交（最后 10 分钟加价顺延 10 分钟）；卖方成交扣除 8% 团结税，通过市场买入的球员 48 小时内不可再次挂牌。',
+      },
+      {
+        badge: '批量培养',
+        tone: 'gold',
+        title: '一键批量培养支持「指定目标 CA」',
+        desc: '一键批量培养顶部与球员列表现均支持直接填写目标 CA 上限，一键套用或逐人微调，并与单人自动培养同步。',
+      },
+    ],
+  },
   {
     version: 'v1.4.7',
     date: '2026-12-18',

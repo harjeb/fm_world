@@ -539,6 +539,8 @@ export type PlayerAcquiredMeta = {
   acquiredSeason: number
   acquiredRound: number
   bosman?: boolean
+  /** 通过全服市场买入后的再次挂牌冷却截止时间戳（默认 48 小时）。 */
+  marketListedLockUntil?: number
 }
 
 export type StructuredOffer = {

@@ -23,6 +23,12 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
     untrainedById.set(player.id, player)
     targets.push({ player, value: minimumBid(p), ca: caOf(player.attrs, player.positions.GK > 0) })
   }
+  for (const auction of market.auctions) {
+    if (!auction.listing || auction.endsAt <= now || untrainedById.has(auction.playerId)) continue
+    const player = untrainedPlayer(auction.listing.player)
+    untrainedById.set(player.id, player)
+    targets.push({ player, value: minimumBid(player), ca: caOf(player.attrs, player.positions.GK > 0) })
+  }
   if (!targets.length) return { bids, fees }
   const buyDay = aiBuyDayOf(now, clockShift)
   // 预构建各 AI 俱乐部领先竞拍占用表，出价成交时仅局部刷新受影响的 1–2 家，避免每队重复扫全池。
@@ -30,6 +36,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
   const rebuildClubAuctionHolds = (clubId: string) => {
     const holds: AITransferCommitment[] = []
     for (const auction of market.auctions) {
+      if (!auction.bids.length) continue
       const lead = leadingBid(auction)
       if (!lead || aiClubIdOf(lead.accountId) !== clubId || !Number.isSafeInteger(lead.amount) || lead.amount <= 0) continue
       const player = untrainedById.get(auction.playerId)
@@ -40,6 +47,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
     else auctionHoldsByClub.delete(clubId)
   }
   for (const auction of market.auctions) {
+    if (!auction.bids.length) continue
     const lead = leadingBid(auction)
     const clubId = lead && aiClubIdOf(lead.accountId)
     if (!lead || !clubId || !Number.isSafeInteger(lead.amount) || lead.amount <= 0) continue
@@ -79,7 +87,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
         if (!t.value) continue
         const a = auctions.get(t.player.id)
         if (a) {
-          if (a.endsAt <= now || leadingBid(a).accountId === id) continue
+          if (a.endsAt <= now || (a.bids.length > 0 && leadingBid(a).accountId === id)) continue
           let ownBids = 0
           for (let i = 0; i < a.bids.length; i++) if (a.bids[i].accountId === id) ownBids++
           if (ownBids >= maxBids) continue
@@ -99,25 +107,26 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
           }
           if (minTier && TIER_RANK[minTier] > TIER_RANK[club.tier]) continue
         }
-        const fee = auction ? auctionRaiseFee(price) : 0
+        const hasBids = Boolean(auction && auction.bids.length > 0)
+        const fee = hasBids ? auctionRaiseFee(price) : 0
         const plan = aiBidFor({ state: club.state, tier: club.tier, squad: context.projected, depth: context.depth,
           get squadStats() { return context.squadStats },
-          player, value, minimum: price, rival: auction ? leadingBid(auction).amount : null,
+          player, value, minimum: price, rival: hasBids ? leadingBid(auction!).amount : null,
           committed: context.committedFunds + fee, buysLeft: context.buysLeft(player), priority })
         if (plan === null) continue
         const stepRate = season >= FFP_START_SEASON
           ? (club.state.economy.balance >= 120_000_000 ? 1.10 : 1.06)
           : 1.05
-        const bidAmount = auction
+        const bidAmount = hasBids
           ? Math.min(plan, Math.max(price, Math.round((price * stepRate) / 1000) * 1000))
           : price
-        const prevLeaderClubId = auction ? aiClubIdOf(leadingBid(auction).accountId) : null
+        const prevLeaderClubId = hasBids ? aiClubIdOf(leadingBid(auction!).accountId) : null
         const bid = placeAIBid(market, club, player.id, bidAmount, now, season, club.state.economy.balance)
         if (!bid.ok) continue
         auctions.set(player.id, bid.auction)
         if (prevLeaderClubId && prevLeaderClubId !== club.id) rebuildClubAuctionHolds(prevLeaderClubId)
         rebuildClubAuctionHolds(club.id)
-        const newLeaderClubId = aiClubIdOf(leadingBid(bid.auction).accountId)
+        const newLeaderClubId = bid.auction.bids.length > 0 ? aiClubIdOf(leadingBid(bid.auction).accountId) : null
         if (newLeaderClubId && newLeaderClubId !== club.id && newLeaderClubId !== prevLeaderClubId) rebuildClubAuctionHolds(newLeaderClubId)
         fees += bid.fee; club.state.economy.balance -= bid.fee
         placed = true; bids++

@@ -150,7 +150,7 @@ import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, star
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../game/transfer-selling.ts'
 import { exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, recallLoanOutPlayer } from '../game/transfer-contracts-loans.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { OnlineUncertainError, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
+import { OnlineUncertainError, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, cancelPlayerListingOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, listPlayerOnMarketOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { TRANSFER_SOLIDARITY_TAX_RATE, UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -2322,7 +2322,7 @@ function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerI
     return
   }
   const player = kind === 'bid'
-    ? marketState.pool.find((item) => item.id === playerId)
+    ? (marketState.pool.find((item) => item.id === playerId) ?? marketState.auctions.find((item) => item.playerId === playerId)?.listing?.player)
     : kind === 'free'
       ? game.freeStars.find((item) => item.id === playerId)
       : worldTransferTeams(game).find((team) => team.id === clubId)?.players.find((item) => item.id === playerId)
@@ -3729,6 +3729,31 @@ document.addEventListener('click', async (event) => {
       } catch (err) {
         showNotice(err instanceof Error ? err.message : '召回失败')
       }
+      break
+    }
+    case 'list-player-market': {
+      if (!playerId) break
+      if (!isOnlineMode()) { showNotice('市场挂牌仅在联机模式可用'); break }
+      const input = document.querySelector<HTMLInputElement>(`[data-sell-asking="${CSS.escape(playerId)}"]`)
+      const asking = input ? Number(input.value) : undefined
+      try {
+        const res = await listPlayerOnMarketOnline(playerId, Number.isFinite(asking) && (asking ?? 0) > 0 ? Math.round(asking!) : undefined)
+        showNotice(res.ok ? '已成功挂牌至全服市场（展示 24 小时，首次出价后 2 小时成交）！' : (res.error ?? '挂牌失败'))
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : '挂牌失败')
+      }
+      render()
+      break
+    }
+    case 'cancel-market-listing': {
+      if (!playerId || !isOnlineMode()) break
+      try {
+        const res = await cancelPlayerListingOnline(playerId)
+        showNotice(res.ok ? '已撤回该球员的市场挂牌。' : (res.error ?? '撤回失败'))
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : '撤回失败')
+      }
+      render()
       break
     }
     case 'proxy-bid-open': {

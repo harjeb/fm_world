@@ -1958,6 +1958,26 @@ export async function proxyBidOnline(playerId: string, maxBid: number): Promise<
   return data
 }
 
+export async function listPlayerOnMarketOnline(playerId: string, askingPrice?: number): Promise<{ ok: boolean; error?: string; auction?: Auction }> {
+  const data = await requestJson<{ ok: boolean; error?: string; auction?: Auction } & MarketMessage>('/api/market/list-player', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ playerId, ...(askingPrice !== undefined ? { askingPrice } : {}) }),
+  })
+  applyMarket(data)
+  return data
+}
+
+export async function cancelPlayerListingOnline(playerId: string): Promise<{ ok: boolean; error?: string }> {
+  const data = await requestJson<{ ok: boolean; error?: string } & MarketMessage>('/api/market/cancel-listing', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ playerId }),
+  })
+  applyMarket(data)
+  return data
+}
+
 export async function directSignOnline(playerId: string): Promise<GameState> {
   await requireSyncedOnline()
   return submitGameAction('/api/market/direct-sign', { playerId }, ACTION_TIMEOUT_MS, (data) => {

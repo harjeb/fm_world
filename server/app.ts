@@ -83,7 +83,7 @@ import {
 } from '../src/game/match/shouts.ts'
 import type { MatchState } from '../src/game/match/types.ts'
 import { buildTraceMatchState, decodeTraceChunk, findCheckpointForClock, findCheckpointForFrame } from '../src/game/pes/trace.ts'
-import { absorbFreeAgents, aiClubIdOf, committedFunds, directSignRegularFreeAgent, leadingBid, minimumBid, placeBid, placeProxyBid, settleAuctions, type AIBidder, type Auction, type AuctionResult, type BidResult, type FreeMarket } from '../src/game/auction.ts'
+import { absorbFreeAgents, aiClubIdOf, cancelPlayerListing, committedFunds, createPlayerListing, directSignRegularFreeAgent, leadingBid, minimumBid, placeBid, placeProxyBid, settleAuctions, type AIBidder, type Auction, type AuctionResult, type BidResult, type FreeMarket } from '../src/game/auction.ts'
 import { isOnMarketToday } from '../src/game/market-window.ts'
 import { bestElevenRating, lineupRating } from '../src/game/club-rating.ts'
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
@@ -3311,16 +3311,24 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const results = settleAuctions(market, (id) => db.accounts.find((account) => account.id === id)?.game, now(), aiBidder)
     if (!results.length) return
     let aiWon = false
-    for (const { winnerId } of results) {
-      if (winnerId && aiClubIdOf(winnerId)) { aiWon = true; continue }
-      const winner = winnerId ? db.accounts.find((account) => account.id === winnerId) : undefined
-      if (!winner) continue
-      publishClub(winner)
-      winner.revision++
-      winner.lastUserRevision = winner.revision
-      winner.updatedAt = now()
-      persistAccount(winner)
-      broadcast(winner)
+    const touchedAccountIds = new Set<string>()
+    for (const { winnerId, sellerAccountId } of results) {
+      if (winnerId && aiClubIdOf(winnerId)) {
+        aiWon = true
+      } else if (winnerId) {
+        touchedAccountIds.add(winnerId)
+      }
+      if (winnerId && sellerAccountId) touchedAccountIds.add(sellerAccountId)
+    }
+    for (const accId of touchedAccountIds) {
+      const acc = db.accounts.find((account) => account.id === accId)
+      if (!acc) continue
+      publishClub(acc)
+      acc.revision++
+      acc.lastUserRevision = acc.revision
+      acc.updatedAt = now()
+      persistAccount(acc)
+      broadcast(acc)
     }
     if (aiWon) sharedTeamsPublicVersion++
     persistMarket()
@@ -7846,6 +7854,35 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         passwordChanged: wantsPassword,
         ...(nextToken ? { token: nextToken } : {}),
       })
+      return
+    }
+
+    if (url.pathname === '/api/market/list-player' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      settleDueAuctions()
+      const playerId = typeof body.playerId === 'string' ? body.playerId : ''
+      const askingPrice = typeof body.askingPrice === 'number' ? body.askingPrice : undefined
+      const result = createPlayerListing(market, account.game, account.id, playerId, askingPrice, now())
+      if (result.ok) {
+        persistMarket()
+        broadcastMarket()
+      }
+      json(res, result.ok ? 200 : 400, { ...result, ...marketPayload() })
+      return
+    }
+
+    if (url.pathname === '/api/market/cancel-listing' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      settleDueAuctions()
+      const playerId = typeof body.playerId === 'string' ? body.playerId : ''
+      const result = cancelPlayerListing(market, account.id, playerId)
+      if (result.ok) {
+        persistMarket()
+        broadcastMarket()
+      }
+      json(res, result.ok ? 200 : 400, { ...result, ...marketPayload() })
       return
     }
 
