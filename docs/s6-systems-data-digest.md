@@ -38,6 +38,23 @@
 - fast 最低 5: mentality:attack -3.34pp；style:highPress -2.91pp；style:wingPlay -2.8pp；style:fluidCounter -2.28pp；style:directCounter -2.12pp
 - fast 最高 5: formation:4-1-2-1-2 1.71pp；formation:5-3-2 2.39pp；style:parkBus 2.9pp；style:catenaccio 3.27pp；mentality:defend 5.16pp
 
+
+## §六 交叉验证：worker-core mirror65 夹具 vs 本目录自建夹具（core-crosscheck.json）
+
+同一组风格对、同一批种子方向；core 用 4 对（n=8/引擎），本目录为 matrices 的 n=16/80。
+
+- blank-vs-control：
+  - pes: core 胜率 25%（n=8，xG 1.471/1.462） vs 自建 胜率 31%（n=16，xG 1.423/1.067）
+  - fast: core 胜率 50%（n=8，xG 3.21/3.203） vs 自建 胜率 39%（n=80，xG 2.155/1.981）
+- highPress-vs-longBall：
+  - pes: core 胜率 75%（n=8，xG 2.338/2.268） vs 自建 胜率 62%（n=16，xG 1.647/1.202）
+  - fast: core 胜率 12%（n=8，xG 3.914/4.303） vs 自建 胜率 38%（n=80，xG 2.427/2.555）
+- wingPlay-vs-directCounter：
+  - pes: core 胜率 25%（n=8，xG 1.391/1.719） vs 自建 胜率 25%（n=16，xG 0.989/1.252）
+  - fast: core 胜率 38%（n=8，xG 2.518/4.238） vs 自建 胜率 30%（n=80，xG 2.017/2.356）
+
+结论：3 组对的胜负方向在两种夹具下一致（highPress vs longBall 在 PES 偏 highPress、在 fast 偏 longBall 的引擎内反转也复现），量级差异来自名单与样本量。
+
 ## §七 五大专项馆（xgΔ=主队进攻 xG 变化；xgAΔ=主队被射 xG 变化；ptsΔ=场均积分变化）
 ### complex pes
 - complex:st:L5: n=16 胜率 37.5% xgΔ 0.018 [0.004,0.042] xgAΔ -0.024 [-0.073,0.000] ptsΔ 0.188
