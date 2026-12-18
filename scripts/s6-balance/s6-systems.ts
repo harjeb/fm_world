@@ -16,7 +16,7 @@
  *   npx tsx scripts/s6-balance/s6-systems.ts --seed=20261218 --n-pes=8 --n-fast=40 --shard=0/6
  *   npx tsx scripts/s6-balance/s6-systems.ts --only=complex,chemistry --quick
  */
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
   STYLE_LIST_REV3,
@@ -438,6 +438,42 @@ function scanAudit(): AuditEntry[] {
   }))
 }
 
+/**
+ * 专项馆 bonus 字段的“引擎是否真的读”审计：
+ * 在 src/game 里（排除 position-complex.ts 自身与测试）统计每个字段名的引用次数。
+ * 0 = 定义了但没人读（里程碑文案是 UI-only）；>0 = 至少一处引擎读取。
+ */
+const POSITION_COMPLEX_FIELDS = [
+  'exec',
+  'stBoxOnTarget', 'stPressRelief', 'stOneVOneBoost', 'stBoxVolleyGoal',
+  'cbBoxBlock', 'cbCleanTackle', 'cbAerialDef', 'cbCoverIntercept',
+  'cmPressPass', 'cmSecondBall', 'cmThroughLong', 'cmTransitionPass',
+  'wCrossAcc', 'wStaminaScale', 'wWideDribble', 'wCrossAssist',
+  'gkParryReduction', 'gkLongShotSave', 'gkCrossClaim', 'gkOneVOneSave',
+] as const
+
+function scanBonusFieldUsage(): { field: string; engineRefs: number; consumed: boolean }[] {
+  const root = resolve(process.cwd(), 'src/game')
+  const files: string[] = []
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) walk(path)
+      else if (entry.name.endsWith('.ts') && !entry.name.includes('.test.')) files.push(path)
+    }
+  }
+  walk(root)
+  const sources = files
+    .filter((path) => !path.endsWith('position-complex.ts') && !path.endsWith('types.ts'))
+    .map((path) => ({ path: path.replace(`${process.cwd()}\\`, '').replace(`${process.cwd()}/`, '').replace(/\\/g, '/'), text: readFileSync(path, 'utf8') }))
+  return POSITION_COMPLEX_FIELDS.map((field) => {
+    const pattern = new RegExp(`\\b${field}\\b`, 'g')
+    let engineRefs = 0
+    for (const source of sources) engineRefs += source.text.match(pattern)?.length ?? 0
+    return { field, engineRefs, consumed: engineRefs > 0 }
+  })
+}
+
 /* ---------- 汇总 ---------- */
 
 type PairDelta = { n: number; mean: number; ci: [number, number] }
@@ -523,6 +559,13 @@ function armMetrics(
     triggerByPosition: metrics.skillByPosition,
     duplicateSkillInstances: metrics.duplicateSkillInstances,
     imprintByPosition: metrics.imprintByPosition,
+    staminaByPosition: metrics.staminaByPosition,
+    staminaByPositionDelta: Object.fromEntries(
+      Object.entries(metrics.staminaByPosition).map(([position, value]) => [
+        position,
+        round(value - (baseMetrics?.staminaByPosition[position] ?? value), 2),
+      ]),
+    ),
     matchTotals: {
       goals: total((row) => row.goalsA + row.goalsB),
       goalsDelta: baseTotal((row) => row.goalsA + row.goalsB) === null ? null : round(total((row) => row.goalsA + row.goalsB) - (baseTotal((row) => row.goalsA + row.goalsB) ?? 0)),
@@ -641,6 +684,7 @@ function main(): void {
     arms: rows,
     leakage,
     sourceAudit: scanAudit(),
+    positionComplexFieldUsage: scanBonusFieldUsage(),
     unsampled,
     wallMs: Date.now() - started,
   }

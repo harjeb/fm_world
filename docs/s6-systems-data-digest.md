@@ -140,6 +140,37 @@
 - 4-4-2（2 前锋）：pes xgΔ 0.062 ptsΔ 0.063；fast xgΔ 0.056 ptsΔ 0.013
 - 4-1-4-1（1 前锋）：pes xgΔ -0.003 ptsΔ 0.250；fast xgΔ 0.068 ptsΔ 0.038
 
+## §七 专项馆字段接线审计（src/game 中除 position-complex.ts 与测试外的引用次数）
+- `exec`: engineRefs=27 
+- `stBoxOnTarget`: engineRefs=1 
+- `stPressRelief`: engineRefs=2 
+- `stOneVOneBoost`: engineRefs=1 
+- `stBoxVolleyGoal`: engineRefs=1 
+- `cbBoxBlock`: engineRefs=1 
+- `cbCleanTackle`: engineRefs=1 
+- `cbAerialDef`: engineRefs=1 
+- `cbCoverIntercept`: engineRefs=1 
+- `cmPressPass`: engineRefs=1 
+- `cmSecondBall`: engineRefs=1 
+- `cmThroughLong`: engineRefs=1 
+- `cmTransitionPass`: engineRefs=1 
+- `wCrossAcc`: engineRefs=1 
+- `wStaminaScale`: engineRefs=0 （未接线：里程碑文案存在但引擎从不读取）
+- `wWideDribble`: engineRefs=1 
+- `wCrossAssist`: engineRefs=0 （未接线：里程碑文案存在但引擎从不读取）
+- `gkParryReduction`: engineRefs=0 （未接线：里程碑文案存在但引擎从不读取）
+- `gkLongShotSave`: engineRefs=1 
+- `gkCrossClaim`: engineRefs=1 
+- `gkOneVOneSave`: engineRefs=1 
+
+## §七 两翼馆体力减免探针（按位置终场体力，PES n=16 / fast n=80）
+- baseline-neutral pes: W=29.65 Δvs基线=0；全队均值 59.84
+- baseline-neutral fast: W=6.27 Δvs基线=0；全队均值 56.80
+- complex:w:L10 pes: W=29.64 Δvs基线=-0.01；全队均值 59.82
+- complex:w:L10 fast: W=6.44 Δvs基线=0.17；全队均值 56.86
+- complex:w:L20 pes: W=29.66 Δvs基线=0.01；全队均值 59.84
+- complex:w:L20 fast: W=6.57 Δvs基线=0.3；全队均值 56.97
+
 ## 源码审计（本次工作树实时扫描，file:line）
 ### positionComplex（五大专项馆）
 两套引擎都通过共享结算内核 SettlementKernel 的 positionComplexOf 钩子读取；PES 另有边路体力减免直连 sim.ts。
@@ -219,6 +250,7 @@ MatchRatings.eff 读取 traitConditionMet，两套引擎共用同一评分器。
 - src/game/pes/sim.ts:433 `...(side === 'home' && init.weatherHomeAdvantage ? { weatherHomeAdvantage: true } : {}),`
 - src/game/pes/sim.ts:657 `const tempPace = effectiveTemperatureMoveScale(this.envPhysics.paceScale, team?.weatherStage, !!team?.weatherHomeAdvantage)`
 - src/game/pes/sim.ts:669 `return playerEnvironmentStartScale(physics.playerStartScale, this.environment.surface, holder, team?.weatherStage, !!team?.weatherHomeAdvantage)`
+
 ## 复现命令（仓库根目录）
 ```bash
 # 1) 分片跑全部格子（每格 PES n=16、fast n=80；断点续跑，重跑只补缺失种子）

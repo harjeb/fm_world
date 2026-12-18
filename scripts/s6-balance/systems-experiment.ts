@@ -91,6 +91,8 @@ export type MatchRow = {
   skill: SkillTrigger[]
   imprintActions: number
   imprintByPosition: Record<string, number>
+  /** 主队按位置的终场体力（位置 → %）。 */
+  staminaByPosition: Record<string, number>
   duplicateSkills: string[]
   wallMs: number
 }
@@ -203,6 +205,7 @@ function toRow(
     skill: skills,
     imprintActions: outcome.events.styleImprintActions,
     imprintByPosition: { ...outcome.imprintByPosition },
+    staminaByPosition: Object.fromEntries(Object.entries(outcome.staminaByPosition).map(([position, value]) => [position, aSide === 'home' ? value.home : value.away])),
     duplicateSkills: [...outcome.events.duplicateSkills],
     wallMs: outcome.wallMs,
   }
@@ -353,6 +356,7 @@ export type AggregatedMetrics = {
   tacticalLog: number
   imprintActions: number
   imprintByPosition: Record<string, number>
+  staminaByPosition: Record<string, number>
   duplicateSkillInstances: number
   skills: Record<string, { conditions: number; applied: number }>
   skillByPosition: Record<string, { conditions: number; applied: number }>
@@ -387,6 +391,8 @@ export function aggregate(rows: MatchRow[], seed: number): AggregatedMetrics {
   const skills: Record<string, { conditions: number; applied: number }> = {}
   const skillByPosition: Record<string, { conditions: number; applied: number }> = {}
   const imprintByPosition: Record<string, number> = {}
+  const staminaByPositionSums: Record<string, number> = {}
+  let staminaPositionRows = 0
   let duplicateSkillInstances = 0
   for (const row of rows) {
     addResult(record, row.goalsA, row.goalsB)
@@ -416,6 +422,11 @@ export function aggregate(rows: MatchRow[], seed: number): AggregatedMetrics {
       imprintByPosition[position] = (imprintByPosition[position] ?? 0) + count
     }
     duplicateSkillInstances += row.duplicateSkills.length
+    for (const [position, value] of Object.entries(row.staminaByPosition ?? {})) {
+      if (!Number.isFinite(value)) continue
+      staminaByPositionSums[position] = (staminaByPositionSums[position] ?? 0) + value
+    }
+    staminaPositionRows++
     for (const entry of row.skill) {
       const key = entry.skillId
       const bucket = (skills[key] ??= { conditions: 0, applied: 0 })
@@ -462,6 +473,9 @@ export function aggregate(rows: MatchRow[], seed: number): AggregatedMetrics {
     tacticalLog: tacticalLog / Math.max(1, rows.length),
     imprintActions: imprintActions / Math.max(1, rows.length),
     imprintByPosition,
+    staminaByPosition: Object.fromEntries(
+      Object.entries(staminaByPositionSums).map(([position, sum]) => [position, roundN(sum / Math.max(1, staminaPositionRows), 2)]),
+    ),
     duplicateSkillInstances,
     skills,
     skillByPosition,

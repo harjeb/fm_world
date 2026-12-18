@@ -109,6 +109,8 @@ export type MatchOutcome = {
   }
   /** 按位置分组的球风烙印触发次数（位置 → 次数）。 */
   imprintByPosition: Record<string, number>
+  /** 按位置分组的终场体力（位置 → 百分比；只统计主队/客队各自的场上球员）。 */
+  staminaByPosition: Record<string, { home: number; away: number }>
   /** 每名首发球员的体力剩余（按 side+sourceId 索引）。 */
   staminaLeft: Record<string, number>
   /** 本场出场球员的场上位置/职责（按 match player id 索引）；用于按位置拆分技能触发。 */
@@ -246,6 +248,28 @@ function collectOutcome(
   let styleImprintActions = 0
   for (const ps of playerStats) styleImprintActions += ps.styleImprintActions ?? 0
   const imprintByPosition: Record<string, number> = {}
+  const staminaByPosition: Record<string, { home: number; away: number }> = {}
+  const staminaSums: Record<string, { home: number; homeN: number; away: number; awayN: number }> = {}
+  for (const team of state.teams) {
+    for (const player of team.players) {
+      if (!player.onPitch) continue
+      const bucket = (staminaSums[player.position] ??= { home: 0, homeN: 0, away: 0, awayN: 0 })
+      const value = (player.stamina / Math.max(1, player.maxStamina)) * 100
+      if (player.side === 'home') {
+        bucket.home += value
+        bucket.homeN++
+      } else {
+        bucket.away += value
+        bucket.awayN++
+      }
+    }
+  }
+  for (const [position, bucket] of Object.entries(staminaSums)) {
+    staminaByPosition[position] = {
+      home: bucket.homeN ? Math.round((bucket.home / bucket.homeN) * 10) / 10 : Number.NaN,
+      away: bucket.awayN ? Math.round((bucket.away / bucket.awayN) * 10) / 10 : Number.NaN,
+    }
+  }
   const duplicateSkills: string[] = []
   for (const team of state.teams) {
     for (const player of [...team.players, ...team.bench]) {
@@ -285,6 +309,7 @@ function collectOutcome(
     staminaLeft,
     positions,
     imprintByPosition,
+    staminaByPosition,
     homePossession: state.stats.home.possession,
     awayPossession: state.stats.away.possession,
     wallMs,
