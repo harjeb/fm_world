@@ -219,7 +219,7 @@ git diff --stat ea2999a -- src/game server scripts | cat
 
 - 单场成本（本机，12 逻辑核）：PES ≈ 2.6–3.0 s、快速引擎 ≈ 0.2 s，一对 4 场 ≈ 3 s（单进程）；
   `--workers 4` 时约 1.2–1.4 对/s。
-- CPU 预算遵循 `AGENTS.md`：默认 worker 数 = 逻辑 CPU 的一半（上限 6），类型检查串行。
+- CPU 预算遵循 `AGENTS.md`：默认 worker 数 = `min(4, 逻辑 CPU/2)`；显式 `--workers` 最多 6（仍是逻辑 CPU 的一半），类型检查串行。
 - 原始数据、`summary.json`、CSV 全部在未跟踪的 `scripts/s6-balance/out/`，不会进 Git。
 
 ## 7. 已知限制
@@ -228,3 +228,10 @@ git diff --stat ea2999a -- src/game server scripts | cat
 2. `mirror65` 是「65 比赛评分」而非同 CA 重分配；真实 CA 分层见 `world` 场景。
 3. `gap-*` 只跑 stage 1 的 50 对（100 场/引擎），样本量比核心场景小，CI 更宽。
 4. 快速引擎没有 PES 的物理埋点（PL/CF/W/DL/HLR/EF/压迫/决策间隔），这些指标标 UNTESTED，不写 0。
+
+8. `RESULTS.md` 的可复现性：stage 2 首次运行时有 9 对 mirror65 来自早期工作区（客队 ID 尚未加 `a:` 前缀），
+   已用与 `98d8cdf` 相同的代码重跑替换；另抽 20 对 mirror65 + 3 对 world 从零重跑，92 条逐场记录与存档逐字节一致。
+   PES 的 `extended.pressAssignmentsPerMinute` 在无 `instructions` 的比赛里按当前 `core.ts` 归一为 `null`。
+   `dataHash` 只对「同一批原始记录集合」有意义；跨运行的确定性请比较同规模子集的 hash（见 §6）。
+9. 同一 `--out` 目录不支持并发跑批（没有文件锁）：stage 1 曾被并发启动两次，产生 2364 条**逐字节相同**的重复记录，
+   已按 `(scenario, pair, leg, engine)` 去重；重复行不影响聚合，但会让 CPU 超预算，跑批前请确认没有另一个实例在同一目录运行。

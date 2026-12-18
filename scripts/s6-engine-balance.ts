@@ -207,6 +207,14 @@ function intOption(name: string, fallback: number): number {
 
 function maxWorkers(): number {
   const cpus = Math.max(1, os.cpus()?.length ?? 1)
+  // 默认 4（12 核机器只占 1/3，留出余量给其他人的进程）；显式 --workers 最多 6，
+  // 上限仍是 AGENTS.md 的「逻辑 CPU 一半」，避免默认值把整台机器占满。
+  return Math.max(1, Math.min(4, Math.floor(cpus / 2)))
+}
+
+/** 显式 --workers 的上限：AGENTS.md 的逻辑 CPU 一半，最宽到 6。 */
+function workerCap(): number {
+  const cpus = Math.max(1, os.cpus()?.length ?? 1)
   return Math.max(1, Math.min(6, Math.floor(cpus / 2)))
 }
 
@@ -277,7 +285,7 @@ async function main(): Promise<void> {
       pairs: pairsOverride ?? (stage === 2 ? scenario.pairsStage2 : scenario.pairsStage1),
     }))
 
-  const workers = Math.min(intOption('workers', maxWorkers()), maxWorkers())
+  const workers = Math.min(intOption('workers', maxWorkers()), workerCap())
   const ignoreRaw = hasFlag('ignore-raw')
   const summarizeOnly = hasFlag('summarize')
   const priorRows = ignoreRaw ? [] : loadRawRows(rawDir)
@@ -389,6 +397,7 @@ async function main(): Promise<void> {
       generatedAt: facts.runFinishedAt,
       renderedAt: new Date().toISOString(),
       wallTimeSeconds: facts.wallTimeSeconds,
+      ...(Array.isArray(facts.notes) ? { notes: facts.notes as string[] } : {}),
       scenarios: scenarios.map((scenario) => ({ id: scenario.id, label: scenario.label, squad: scenario.squad, awayScale: scenario.awayScale, pairs: scenario.pairs, note: scenario.note })),
       engineParams: {
         pes: 'new PesGame({seed,home,away,knockout:false,durationSeconds:900,offside:true,environment,noInjuries:false,metrics:true}) + PesEngine.simulate()',
@@ -470,6 +479,8 @@ export function renderDigest(summary: {
   lines.push(`- 墙钟：${String(summary.meta.wallTimeSeconds)}s；逐场记录 ${summary.counts.totalRows} 条；dataHash \`${summary.dataHash}\``)
   lines.push(`- 缺失：${summary.counts.missing.length ? summary.counts.missing.join('；') : '无'}`)
   lines.push(`- 已知缺口：${String(summary.meta.knownGap)}`)
+  const notes = summary.meta.notes as string[] | undefined
+  if (notes?.length) for (const note of notes) lines.push(`- 重渲染说明：${note}`)
   lines.push('')
   lines.push('引擎参数（对齐 `server/match-job.ts`）：')
   lines.push('')
