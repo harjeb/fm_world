@@ -614,14 +614,31 @@ function autoControls(player: Player): string {
   const config = autoTrainingConfig(game, player.id)
   const on = config.autopilot === true
   const label = autoPresetLabel(player, config)
+  const labelWithCa = config.targetCa ? `${label} · 控CA≤${config.targetCa}` : label
   if (!on) {
     return `<div class="train-auto">
-      <button class="auto-switch" role="switch" aria-checked="false" data-action="training-auto-toggle" data-player="${esc(player.id)}"><i></i><span>自动培养</span></button>
+      <button class="auto-switch" role="switch" aria-checked="false" data-action="training-auto-toggle" data-player="${esc(player.id)}"><i></i><span>${config.targetCa ? `自动培养 · 控CA≤${config.targetCa}` : '自动培养'}</span></button>
     </div>`
   }
   return `<div class="train-auto">
     <button class="auto-switch on" role="switch" aria-checked="true" data-action="training-auto-toggle" data-player="${esc(player.id)}" title="点击暂停自动培养"><i></i><span>自动培养中</span></button>
-    <button class="btn ghost small" data-action="auto-strategy-open" data-player="${esc(player.id)}" title="切换预设或细调策略">${esc(label)} ▾</button>
+    <button class="btn ghost small" data-action="auto-strategy-open" data-player="${esc(player.id)}" title="切换预设或细调策略">${esc(labelWithCa)} ▾</button>
+  </div>`
+}
+
+function targetCaControl(player: Player, config: ReturnType<typeof autoTrainingConfig>): string {
+  const gk = player.positions.GK > 0
+  const baseCa = Math.round(playerCA(untrainedPlayer(player)))
+  const ceilingCa = Math.round(caCeilingOf(effectiveClubCeilings(player, clubCeilingBonus(game) + legendCoachCeilingBonus(legendCoachClubId(game))), gk))
+  const value = config.targetCa ?? ''
+  return `<div class="training-points" style="margin-top:10px">
+    <div class="field-title">指定目标 CA（选填，留空或 0 为不限）</div>
+    <div class="row-line" style="gap:8px;align-items:center;flex-wrap:wrap">
+      <input id="training-auto-target-ca" data-auto-target-ca="${esc(player.id)}" type="number" min="0" max="2000" step="10" placeholder="不限（最高约 ${ceilingCa}）" value="${value}" style="max-width:190px">
+      <button type="button" class="btn small ghost" data-action="training-auto-target-ca-clear" data-player="${esc(player.id)}" ${config.targetCa ? '' : 'disabled'}>不限</button>
+      <span class="muted small">基础 CA ${baseCa} · 当前上限约 ${ceilingCa}</span>
+    </div>
+    <p class="hint">达到或即将超过目标 CA 时自动控体停涨（优先保留技能书事件），期间仍严格按所选「综合收益 / 主要属性」方向培养。</p>
   </div>`
 }
 
@@ -706,6 +723,7 @@ export function renderAutoStrategyOverlay(): string {
             ${cards}
             ${customCard}
           </div>
+          ${targetCaControl(player, config)}
           ${!session && !game.candidates[player.id] ? trainingPointsPicker(player) : ''}
           <div class="auto-modal-foot">
             <button type="button" class="btn ghost" data-action="auto-strategy-detail-open">细调属性与目标 ▸</button>
@@ -764,6 +782,7 @@ export function renderAutoStrategyOverlay(): string {
           </div>
         </div>
         ${detailBody}
+        ${targetCaControl(player, config)}
         ${!session && !game.candidates[player.id] ? trainingPointsPicker(player) : ''}
         <div class="auto-modal-foot">
           <button type="button" class="btn ghost" data-action="auto-strategy-detail-back">← 一级预设</button>

@@ -243,7 +243,8 @@ export function sliceTraceWindowMeta(
         }
         return normalizedRoster.filter((player) => appeared.has(player.pid))
       })()
-  const reachedEnd = visibleClock === undefined || visibleClock >= (lastChunk?.endTime ?? 0) - 1e-6
+  const fullLastFrame = Math.max(0, header.frameCount - 1)
+  const reachedEnd = allowedFrame >= fullLastFrame && (visibleClock === undefined || visibleClock >= (lastChunk?.endTime ?? 0) - 1e-6)
   const complete = revealedChunks.length >= totalChunks && reachedEnd && (visibleClock === undefined || checkpoints.at(-1)?.finished === true)
   const lastCp = checkpoints[checkpoints.length - 1]
   const maxLogCount = lastCp?.logCount ?? 0

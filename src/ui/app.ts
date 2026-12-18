@@ -1495,6 +1495,27 @@ async function beginTraining(playerId: string): Promise<{ ok: boolean; error?: s
   }
 }
 
+function trainingTargetCaDraft(): { present: boolean; targetCa: number | undefined } {
+  const input = document.querySelector<HTMLInputElement>('input[data-auto-target-ca]')
+  if (!input) return { present: false, targetCa: undefined }
+  const raw = input.value.trim()
+  if (!raw) return { present: true, targetCa: undefined }
+  const num = Number(raw)
+  if (!Number.isFinite(num) || num <= 0) return { present: true, targetCa: undefined }
+  return { present: true, targetCa: Math.round(Math.min(2000, Math.max(1, num))) }
+}
+
+function syncTrainingTargetCaDraft(playerId: string | null | undefined): boolean {
+  if (!playerId) return false
+  const draft = trainingTargetCaDraft()
+  if (!draft.present) return false
+  const current = autoTrainingConfig(game, playerId).targetCa
+  if (current === draft.targetCa) return false
+  setAutoTrainingConfig(game, playerId, { targetCa: draft.targetCa })
+  persist()
+  return true
+}
+
 function trainingTargetDraft(playerId: string): Partial<Record<AttrKey, number>> | undefined {
   const inputs = document.querySelectorAll<HTMLInputElement>('input[data-auto-target]')
   if (!inputs.length) return undefined
@@ -4947,6 +4968,7 @@ document.addEventListener('click', async (event) => {
       const id = playerId ?? ui.trainingPlayerId
       const preset = actionEl.dataset.preset as Exclude<AutoTrainingPresetId, 'custom'> | undefined
       if (!id || !preset) break
+      syncTrainingTargetCaDraft(id)
       const next = applyAutoTrainingPreset(game, id, preset)
       if (next) {
         persist()
@@ -4956,9 +4978,19 @@ document.addEventListener('click', async (event) => {
       render()
       break
     }
+    case 'training-auto-target-ca-clear': {
+      const id = playerId ?? ui.trainingPlayerId
+      if (!id) break
+      setAutoTrainingConfig(game, id, { targetCa: undefined })
+      persist()
+      ui.notice = '已取消目标 CA 限制。'
+      render()
+      break
+    }
     case 'training-auto-mode': {
       const id = playerId ?? ui.trainingPlayerId
       if (!id) break
+      syncTrainingTargetCaDraft(id)
       const mode = actionEl.dataset.mode === 'targets' || actionEl.dataset.mode === 'max' ? actionEl.dataset.mode : 'priority'
       setAutoTrainingConfig(game, id, { mode, preset: mode === 'max' ? 'max' : mode === 'targets' ? 'custom' : undefined })
       persist()
@@ -4995,6 +5027,7 @@ document.addEventListener('click', async (event) => {
     case 'training-auto-save': {
       const id = playerId ?? ui.trainingPlayerId
       if (!id) break
+      const caDraft = trainingTargetCaDraft()
       const targets: Partial<Record<AttrKey, number>> = { ...autoTrainingConfig(game, id).targets }
       document.querySelectorAll<HTMLInputElement>('input[data-auto-target]').forEach((input) => {
         const key = input.dataset.autoTarget as AttrKey | undefined
@@ -5002,9 +5035,13 @@ document.addEventListener('click', async (event) => {
         const value = Number(input.value)
         targets[key] = Number.isFinite(value) ? Math.round(Math.max(0, Math.min(2000, value))) : 0
       })
-      setAutoTrainingConfig(game, id, { targets, preset: 'custom' })
+      setAutoTrainingConfig(game, id, {
+        targets,
+        preset: 'custom',
+        ...(caDraft.present ? { targetCa: caDraft.targetCa } : {}),
+      })
       persist()
-      ui.notice = '最低目标设置已保存。'
+      ui.notice = caDraft.present && caDraft.targetCa ? `最低目标与目标 CA（≤${caDraft.targetCa}）已保存。` : '最低目标设置已保存。'
       render()
       break
     }
@@ -5012,6 +5049,7 @@ document.addEventListener('click', async (event) => {
       const id = playerId ?? ui.trainingPlayerId
       if (!id) break
       const targets = trainingTargetDraft(id)
+      const caDraft = trainingTargetCaDraft()
       if (!game.training[id] && !game.candidates[id]) {
         const started = await beginTraining(id)
         if (!started.ok) {
@@ -5023,13 +5061,19 @@ document.addEventListener('click', async (event) => {
         ui.trainingPlayerId = id
         ui.screen = 'training'
       }
-      setAutoTrainingConfig(game, id, { ...(targets ? { targets, preset: 'custom' as const } : {}), autopilot: true })
+      setAutoTrainingConfig(game, id, {
+        ...(targets ? { targets, preset: 'custom' as const } : {}),
+        ...(caDraft.present ? { targetCa: caDraft.targetCa } : {}),
+        autopilot: true,
+      })
       ui.autoStrategyOpen = false
       ui.autoStrategyDetail = false
       persist()
       const player = game.roster.find((item) => item.id === id)
-      const label = player ? autoPresetLabel(player, autoTrainingConfig(game, id)) : ''
-      ui.notice = `已开启自动培养${label ? `（${label}）` : ''}：后续回合将自动进行。`
+      const nextCfg = autoTrainingConfig(game, id)
+      const label = player ? autoPresetLabel(player, nextCfg) : ''
+      const caNote = nextCfg.targetCa ? ` · 控CA≤${nextCfg.targetCa}` : ''
+      ui.notice = `已开启自动培养${label ? `（${label}${caNote}）` : ''}：后续回合将自动进行。`
       render()
       break
     }
@@ -5064,14 +5108,17 @@ document.addEventListener('click', async (event) => {
       render()
       break
     case 'auto-strategy-detail-open':
+      syncTrainingTargetCaDraft(ui.trainingPlayerId)
       ui.autoStrategyDetail = true
       render()
       break
     case 'auto-strategy-detail-back':
+      syncTrainingTargetCaDraft(ui.trainingPlayerId)
       ui.autoStrategyDetail = false
       render()
       break
     case 'auto-strategy-close':
+      syncTrainingTargetCaDraft(ui.trainingPlayerId)
       ui.autoStrategyOpen = false
       ui.autoStrategyDetail = false
       render()

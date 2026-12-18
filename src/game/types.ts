@@ -2432,4 +2432,6 @@ export type TrainingAutoConfig = {
   priority: AttrKey[]
   /** 最低目标（存档值 0–2000）；没达到就优先安排对应训练。 */
   targets: Partial<Record<AttrKey, number>>
+  /** 可选的目标 CA 上限（留空或 0 表示不限）；达到或即将超过该 CA 时自动控体停涨，期间仍按所选综合收益或主要属性方向培养。 */
+  targetCa?: number
 }

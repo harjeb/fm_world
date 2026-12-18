@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.4.6'
+export const APP_VERSION = 'v1.4.7'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,32 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.4.7',
+    date: '2026-12-18',
+    headline: '培养新增指定目标 CA 功能，修复观赛最后几分钟画面卡住的问题',
+    summary: '支持在培养中自由指定目标 CA 上限并保留原有培养方向选择，同时修复联赛直播最后几分钟画面定格的问题并精简满级烙印标签显示。',
+    items: [
+      {
+        badge: '球员培养',
+        tone: 'good',
+        title: '新增「指定目标 CA」培养控值功能',
+        desc: '自动培养策略面板现支持为球员填写目标 CA 上限（留空或 0 为不限）。设置后仍按所选「综合收益 / 主要属性优先 / 最低目标」方向正常培养，达到目标 CA 后自动停涨属性且不影响技能书学习，方便精准控制阵容 CA。',
+      },
+      {
+        badge: '观赛修复',
+        tone: 'gold',
+        title: '修复比赛直播最后几分钟画面卡住的问题',
+        desc: '修复联赛 2D 直播进行到最后几分钟时偶发画面定格不再推进的问题，现在可流畅观看至终场哨响。',
+      },
+      {
+        badge: '界面优化',
+        tone: '',
+        title: '精简满级风格烙印文字显示',
+        desc: '移除满级风格烙印标签中重复的「（满级）」后缀，阵容与战报展示更清爽。',
+      },
+    ],
+  },
   {
     version: 'v1.4.6',
     date: '2026-12-17',

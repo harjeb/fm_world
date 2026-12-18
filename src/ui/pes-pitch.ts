@@ -632,7 +632,8 @@ function ensureTracePlayback(engine: PesEngine, now: number): TracePlaybackState
       }
     }
     const bufferLeft = tr.meta.allowedClock - targetClock
-    const nearEdge = !tr.meta.complete && (
+    const hasMoreFrames = tr.meta.allowedFrame < Math.max(0, tr.meta.frameCount - 1)
+    const nearEdge = (!tr.meta.complete || hasMoreFrames) && (
       bufferLeft < 14
       || needChunk >= tr.meta.chunks.length
       || tr.meta.recomputing
