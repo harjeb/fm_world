@@ -4964,6 +4964,44 @@ document.addEventListener('click', async (event) => {
     case 'event-option':
       if (actionEl.dataset.option) chooseEvent(actionEl.dataset.option)
       break
+    case 'batch-target-ca-apply': {
+      const input = document.getElementById('batch-target-ca-input') as HTMLInputElement | null
+      const raw = input?.value.trim() ?? (ui.batchTargetCa !== null ? String(ui.batchTargetCa) : '')
+      const num = raw ? Number(raw) : 0
+      const targetCa = Number.isFinite(num) && num > 0 ? Math.round(Math.min(2000, Math.max(1, num))) : undefined
+      ui.batchTargetCa = targetCa ?? null
+      const selectedIds = eligibleBatchPlayers(game)
+        .filter((p) => batchConfigFor(ui.batchPlayerConfigs, p.id).selected)
+        .map((p) => p.id)
+      if (!selectedIds.length) {
+        ui.notice = '请先勾选要设置目标 CA 的球员。'
+        render()
+        break
+      }
+      for (const id of selectedIds) setAutoTrainingConfig(game, id, { targetCa })
+      persist()
+      ui.notice = targetCa
+        ? `已为 ${selectedIds.length} 名已选球员设置目标 CA ≤ ${targetCa}（保留各自培养方向与技能书）。`
+        : `已取消 ${selectedIds.length} 名已选球员的目标 CA 限制。`
+      render()
+      break
+    }
+    case 'batch-target-ca-clear': {
+      ui.batchTargetCa = null
+      const selectedIds = eligibleBatchPlayers(game)
+        .filter((p) => batchConfigFor(ui.batchPlayerConfigs, p.id).selected)
+        .map((p) => p.id)
+      if (!selectedIds.length) {
+        ui.notice = '已清空统一目标 CA 输入。'
+        render()
+        break
+      }
+      for (const id of selectedIds) setAutoTrainingConfig(game, id, { targetCa: undefined })
+      persist()
+      ui.notice = `已取消 ${selectedIds.length} 名已选球员的目标 CA 限制。`
+      render()
+      break
+    }
     case 'training-auto-preset': {
       const id = playerId ?? ui.trainingPlayerId
       const preset = actionEl.dataset.preset as Exclude<AutoTrainingPresetId, 'custom'> | undefined
@@ -7251,6 +7289,22 @@ document.addEventListener('change', async (event) => {
       persist()
       render()
     }
+    return
+  }
+  if (target.dataset.batchTargetCa !== undefined) {
+    const id = target.dataset.batchTargetCa
+    const raw = target.value.trim()
+    const num = raw ? Number(raw) : 0
+    const targetCa = Number.isFinite(num) && num > 0 ? Math.round(Math.min(2000, Math.max(1, num))) : undefined
+    setAutoTrainingConfig(game, id, { targetCa })
+    persist()
+    render()
+    return
+  }
+  if (target.id === 'batch-target-ca-input') {
+    const raw = target.value.trim()
+    const num = raw ? Number(raw) : 0
+    ui.batchTargetCa = Number.isFinite(num) && num > 0 ? Math.round(Math.min(2000, Math.max(1, num))) : null
     return
   }
   if (target.dataset.batchGlobalPreset !== undefined) {

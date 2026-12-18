@@ -172,6 +172,7 @@ export type UIState = {
   batchPlayerConfigs: Record<string, BatchPlayerConfig>
   /** 批量培养快捷自动分解规则（例如 CA < 500 自动分解）。 */
   batchRecycleRule: BatchRecycleRule
+  batchTargetCa: number | null
   /** 球员名单与批量培养共用的技能书配置弹窗。 */
   batchBookPlayerId: string | null
   batchBookTier: SkillTier | 'ALL'
@@ -409,6 +410,7 @@ export const ui: UIState = {
   trainingBookTier: 'ALL',
   batchPlayerConfigs: {},
   batchRecycleRule: { enabled: false, maxCa: 500 },
+  batchTargetCa: null,
   batchBookPlayerId: null,
   batchBookTier: 'ALL',
   batchGlobalBooksOpen: false,

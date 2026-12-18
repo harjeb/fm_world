@@ -298,6 +298,15 @@ function batchSetupPanel(): string {
           <input type="number" id="batch-recycle-ca" min="100" max="2000" step="50" value="${rule.maxCa}">
         </label>
       </div>
+      <div class="batch-points-bar">
+        <span class="muted small">指定目标 CA：</span>
+        <label class="batch-custom-ca" title="指定培养目标 CA 上限（达到后自动停涨属性，综合收益与主要属性方向及技能书学习均照常生效；留空或 0 为不限）">
+          <span>CA ≤</span>
+          <input type="number" id="batch-target-ca-input" min="0" max="2000" step="10" placeholder="不限" value="${ui.batchTargetCa ?? ''}">
+        </label>
+        <button type="button" class="btn small" data-action="batch-target-ca-apply">套用到已选</button>
+        <button type="button" class="btn ghost small" data-action="batch-target-ca-clear">清空已选</button>
+      </div>
       <div class="batch-points-info small">
         <span>培养点余额 <b class="num-text">${balance}</b></span>
         ${summary.estimatedPoints > 0 ? `<span class="${summary.estimatedPoints > balance ? 'warn-text' : 'dim'}" title="自动分解新卡会实时补充培养点；余额不足时将自动降档使用">预计消耗 <b class="num-text">${summary.estimatedPoints}</b> 点</span>` : ''}
@@ -358,6 +367,9 @@ function batchSetupPanel(): string {
         <select class="batch-select batch-preset-select" data-batch-preset="${esc(player.id)}" aria-label="${esc(player.name)} 培养方向">${presetOptions}</select>
       </td>
       <td>
+        <input type="number" class="batch-select" data-batch-target-ca="${esc(player.id)}" min="0" max="2000" step="10" placeholder="不限" value="${autoCfg.targetCa ?? ''}" style="width:76px" aria-label="${esc(player.name)} 目标 CA">
+      </td>
+      <td>
         <button type="button" class="btn ghost small" data-action="open-training" data-player="${esc(player.id)}">单人</button>
       </td>
     </tr>`
@@ -368,7 +380,7 @@ function batchSetupPanel(): string {
 
   return panel(
     '一键批量培养',
-    `${toolbar}${pointsNote}<div class="table-scroll"><table class="dt batch-table"><thead><tr><th class="batch-check-col"><input type="checkbox" id="batch-select-header" aria-label="全选或取消全选" ${players.length > 0 && summary.selectedCount === players.length ? 'checked' : ''}></th><th>位置</th><th>球员</th><th>精力</th><th>培养次数</th><th>培养点</th><th>技能书</th><th>方向</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>${footerNote}`,
+    `${toolbar}${pointsNote}<div class="table-scroll"><table class="dt batch-table"><thead><tr><th class="batch-check-col"><input type="checkbox" id="batch-select-header" aria-label="全选或取消全选" ${players.length > 0 && summary.selectedCount === players.length ? 'checked' : ''}></th><th>位置</th><th>球员</th><th>精力</th><th>培养次数</th><th>培养点</th><th>技能书</th><th>方向</th><th>目标CA</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>${footerNote}`,
     { flush: true, className: 'batch-panel', aside: `<span class="muted small">每轮消耗 ${TRAINING_ENERGY_COST} 精力 · 勾选后即可串行批量培养</span>` },
   )
 }
