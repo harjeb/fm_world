@@ -694,12 +694,13 @@ function renderPositionComplexPanel(seasonIndex: number, eco: ReturnType<typeof 
   const job = complex.activeJob
   const jobDef = job ? POSITION_FACILITIES[job.wing] : undefined
   const jobSpan = job ? Math.max(1, job.finishAt - job.startedAt) : 1
+  const jobRemainingMs = job ? Math.min(jobSpan, Math.max(0, job.finishAt - now)) : 0
   const jobPct = job ? Math.max(0, Math.min(100, Math.round(((now - job.startedAt) / jobSpan) * 100))) : 0
 
   const summaryHtml = `<div class="pos-complex-summary${job ? ' is-busy' : ''}">
     <div class="pos-complex-builder">
       ${job && jobDef
-        ? `${tag('施工中', 'info')}<span>正在扩建 <b>${esc(jobDef.name)}</b>（LV${job.targetLevel - 1} → LV${job.targetLevel}）· 剩余 <b class="num-text">${esc(formatConstructionRemaining(job.finishAt - now))}</b></span><span class="pos-complex-bar" aria-hidden="true"><i style="width:${jobPct}%"></i></span>`
+        ? `${tag('施工中', 'info')}<span>正在扩建 <b>${esc(jobDef.name)}</b>（LV${job.targetLevel - 1} → LV${job.targetLevel}）· 剩余 <b class="num-text">${esc(formatConstructionRemaining(jobRemainingMs))}</b></span><span class="pos-complex-bar" aria-hidden="true"><i style="width:${jobPct}%"></i></span>`
         : `${tag('施工队空闲', 'good')}<span>全局固定 <b>1</b> 个施工队 · 消耗俱乐部现金（不计入 FFP 工资帽），提供非属性场内执行微调。</span>`}
     </div>
     <span class="pos-complex-total num-text">总等级 <b>${totalLv}</b> / ${maxTotal}</span>
@@ -733,7 +734,7 @@ function renderPositionComplexPanel(seasonIndex: number, eco: ReturnType<typeof 
     const btnText = isMax
       ? '已满级'
       : isBuilding
-        ? `施工中 · ${formatConstructionRemaining(job!.finishAt - now)}`
+        ? `施工中 · ${formatConstructionRemaining(jobRemainingMs)}`
         : `升级 LV${nextLv} · ${costLabel}`
     const imgUrl = assetUrl(def.image)
     const canUpgrade = !disabledReason
@@ -747,7 +748,7 @@ function renderPositionComplexPanel(seasonIndex: number, eco: ReturnType<typeof 
     return `<article class="facility-card pos-wing-card${featured ? ' is-featured' : ''}${isBuilding ? ' is-building' : ''}${isMax ? ' is-max' : ''}" data-position-wing="${wingId}">
       <div class="facility-media">
         <img src="${esc(imgUrl)}" alt="${esc(def.name)}" loading="lazy" decoding="async">
-        ${isBuilding ? `<span class="pos-wing-live-badge"><i aria-hidden="true"></i>施工中 · ${esc(formatConstructionRemaining(job!.finishAt - now))}</span>` : ''}
+        ${isBuilding ? `<span class="pos-wing-live-badge"><i aria-hidden="true"></i>施工中 · ${esc(formatConstructionRemaining(jobRemainingMs))}</span>` : ''}
         <span class="facility-badge">${esc(def.badge)}</span>
         <div class="facility-media-title">
           <span class="facility-name">${icon(POSITION_WING_ICONS[wingId], 15)}<b>${esc(def.name)}</b><span class="lv">LV${lv}</span></span>
