@@ -10,6 +10,7 @@
 #   bash scripts/deploy-release.sh --allow-online # 运维已明确授权、并已提前通知玩家时，允许有人在线重启（仍拒绝比赛窗口）
 #   bash scripts/deploy-release.sh --allow-online --countdown 30 [--reason "版本更新维护"] # 全服推送重启倒计时横幅并等待后再停服
 #   bash scripts/deploy-release.sh --allow-unpushed # 运维已明确授权先上线尚未推送至 origin/main 的本地提交
+#   bash scripts/deploy-release.sh --allow-match-window # 运维紧急应急（如比赛任务死锁需切版解卡）时跳过比赛窗口拦截
 set -Eeuo pipefail
 umask 077
 
@@ -21,6 +22,7 @@ public_url=https://fm.gworld.work
 check_only=0
 allow_online=0
 allow_unpushed=0
+allow_match_window=0
 countdown=0
 restart_reason="服务器即将更新重启"
 while [[ $# -gt 0 ]]; do
@@ -28,6 +30,7 @@ while [[ $# -gt 0 ]]; do
     --check-only) check_only=1 ;;
     --allow-online) allow_online=1 ;;
     --allow-unpushed) allow_unpushed=1 ;;
+    --allow-match-window) allow_match_window=1 ;;
     --countdown)
       shift
       [[ $# -gt 0 ]] || { echo "--countdown 需要秒数参数"; exit 64; }
@@ -119,8 +122,12 @@ PY
 
 require_no_online_players
 if ! safe_window; then
-  echo "拒绝重启：当前处于比赛锁定/计算/直播窗口内！"
-  exit 3
+  if [[ $allow_match_window -eq 1 ]]; then
+    echo "已显式授权（--allow-match-window）：忽略比赛窗口拦截，执行应急发布。"
+  else
+    echo "拒绝重启：当前处于比赛锁定/计算/直播窗口内！"
+    exit 3
+  fi
 fi
 echo "在线与比赛窗口检查通过：当前无人在线且非比赛窗口。"
 
