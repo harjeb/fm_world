@@ -1,5 +1,15 @@
 # scripts/s6-balance — S6 双引擎平衡性测试核心 API
 
+默认比较正式联赛路径的 PES 和 FAST v2。`--candidate-v1` 选择第一轮 W，`--candidate-v2` 选择第二轮 E7，`--candidate-v3` 选择第三轮 R3，`--candidate-v4` 选择第四轮 R4，`--candidate` 选择第五轮 R5，五者互斥，**不修改线上默认值**。同一套脚本可以先跑少量场次，再补齐同版本、同种子的更多场次。详见[第一轮记录](../../docs/S6-快算引擎平衡校准报告.md)、[第二轮复核](../../docs/S6-快算二轮校准复核.md)、[第三轮复核](../../docs/S6-快算三轮校准复核.md)、[第四轮复核](../../docs/S6-快算四轮校准复核.md)和[第五轮复核](../../docs/S6-快算五轮校准复核.md)。
+
+### FAST calibration
+
+Use a fresh output directory for each version and seed. The candidate runner validates the raw source fingerprint, only aggregates complete pairs and estimates paired deltas per seed, retaining both legs. The standard run keeps the original per-leg analysis. Additional opt-in mirror fixtures: `world-04`, `world-08`, `world-12`.
+
+- `compare-fast.ts` 在同场景、同种子、相同换边条件下交替跑两版 FAST，默认比较正式版和 R5，加 `--previous` 则比较 R4 和 R5。只写标准输出，逐行 JSON。计时只含 `simulate()`，不含构造、I/O 和比赛记录生成。它不运行 PES。
+- `probeFlow(fixture, seed, engine, candidate = false)` 只用于同步诊断，同一个 JS 上下文内不要并发调用。控球段为同一方连续的传球、射门结算序列，非官方控球时间；详细限制见 `flow.limits`。
+
+
 本目录是 S6 赛季双引擎（**PesEngine 直播/真人引擎** vs **`rulesVersion: 2` 快速模拟 MatchEngine**）平衡性测试的公共底座。
 它只做三件事：**构造与正式赛一致的比赛输入**、**用两套引擎真实跑这场比赛**、**把引擎实际暴露的统计采集下来**。
 不修改任何平衡参数，`src/game/**` 与 `server/**` 一律只读。

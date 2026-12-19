@@ -33,6 +33,7 @@ import { formationRows } from './formation.ts'
 import { PesSettlement, type PesSettlementJSON } from './settle.ts'
 import { evaluateMatchPlan } from './match-plan.ts'
 import {
+  accumulatePlanLoad,
   computeFormationReassignment,
   computeLiveBaseFamiliarity,
   derivePlanIntensity,
@@ -1040,9 +1041,7 @@ export class PesGame {
               team.mentality ?? 'balanced',
               team.instructions ?? instructionsFromLegacyTactics(team.tactics),
             ).staminaMul
-          team.planLoadSum = (team.planLoadSum ?? 0) + curMul
-          team.planLoadTicks = (team.planLoadTicks ?? 0) + 1
-          team.planConditionFactor = Math.round(Math.min(1.18, Math.max(0.84, team.planLoadSum / team.planLoadTicks)) * 1000) / 1000
+          accumulatePlanLoad(team, curMul, 1)
         }
         continue
       }

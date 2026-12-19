@@ -136,6 +136,8 @@ export interface KernelHooks {
   readonly legacyRules: boolean
   /** 2D simV2 增强属性平衡（仅新 PES 比赛启用，不影响旧引擎 pes-equiv 与历史回放）。 */
   readonly simV2?: boolean
+  /** Opt in to the pressure duel without enabling PES-only skills or shot rules. */
+  readonly fastPressDuels?: boolean
   /** PES 普通射门基础进球率的实验覆盖；缺省保留旧规则。 */
   readonly normalShotGoalBase?: number
   /** 综合平衡性更新 v2：启用 vision/offBall 接入、射门机会校准与技能重平衡。 */
@@ -358,7 +360,7 @@ export class SettlementKernel {
       }
     }
     c -= pressure * 0.8
-    if (this.hooks.simV2 && pressure > (reb ? 1.2 : 2) && pressureDist) {
+    if ((this.hooks.simV2 || this.hooks.fastPressDuels) && pressure > (reb ? 1.2 : 2) && pressureDist) {
       // 高压逼抢下，持球人镇定/停球 vs 逼抢者抢断/敏捷/预判的相对优势（零和，避免全员高评分整体膨胀）
       const oppPress = reb
         ? 0.40 * this.ratings.eff(pressureDist, 'tackling') + 0.35 * this.ratings.eff(pressureDist, 'agility') + 0.25 * this.ratings.eff(pressureDist, 'anticipation')
@@ -366,7 +368,8 @@ export class SettlementKernel {
       const carrierTech = reb
         ? 0.55 * this.ratings.eff(carrier, 'composure') + 0.45 * this.ratings.eff(carrier, 'firstTouch')
         : this.ratings.eff(carrier, 'composure')
-      c += (carrierTech - oppPress) * (reb ? 0.065 : 0.022) * Math.min(pressure, 6)
+      const weight = this.hooks.fastPressDuels ? 0.2 : reb ? 0.065 : 0.022
+      c += (carrierTech - oppPress) * weight * Math.min(pressure, 6)
     }
     if (weak) c -= 4
     if (type === 'cross') c += 2
@@ -938,7 +941,7 @@ export class SettlementKernel {
     shooter: MatchPlayerState,
     team: MatchTeamState,
     opp: MatchTeamState,
-    opts: { point: { x: number; y: number }; header: boolean; penalty: boolean; freeKick: boolean; foot?: 'left' | 'right' },
+    opts: { point: { x: number; y: number }; header: boolean; penalty: boolean; freeKick: boolean; foot?: 'left' | 'right'; wingDelivery?: boolean },
     markSkills = false,
   ): ShotModel {
     if (this.hooks.legacyRules) return this.legacyShotModel(shooter, team, opp, opts, markSkills)
@@ -1374,6 +1377,9 @@ export class SettlementKernel {
     // S6 绿茵专项训练综合体（锋线终结馆 / 防线协同馆 / 门将反应实验室）：非属性射门与扑救微调（全满严格控制在 ~10% 强度上限）
     if (!this.hooks.legacyRules && !opts.penalty) {
       const atkComplex = team.positionComplex ?? this.hooks.positionComplexOf?.(team.side)
+      if (atkComplex?.w && opts.wingDelivery && inBoxShot && !opts.freeKick) {
+        onTarget *= 1 + positionComplexBonusFor(atkComplex, 'W').wCrossAssist
+      }
       if (atkComplex && shooter.position === 'ST') {
         const b = positionComplexBonusFor(atkComplex, 'ST')
         if (b.level > 0) {
@@ -1662,7 +1668,7 @@ export class SettlementKernel {
     shooter: MatchPlayerState,
     team: MatchTeamState,
     opp: MatchTeamState,
-    opts: { point: { x: number; y: number }; header: boolean; penalty: boolean; freeKick: boolean; target?: GoalDetail['target']; imprint?: {inside?:boolean;near?:boolean;window?:PlayWindow;now:number} },
+    opts: { point: { x: number; y: number }; header: boolean; penalty: boolean; freeKick: boolean; target?: GoalDetail['target']; wingDelivery?: boolean; imprint?: {inside?:boolean;near?:boolean;window?:PlayWindow;now:number} },
     rng: PCG32,
   ): { action?: ReturnType<typeof imprintPlay.shotRoute>; foot: 'left' | 'right' | undefined; target: GoalDetail['target']; technique: GoalDetail['technique']; model: ShotModel; onTarget: number; goalGiven: number; raw: { block: number; off: number; save: number; goal: number } } {
     const plan = this.planShot(shooter, opp, opts, rng)
@@ -1700,7 +1706,11 @@ export class SettlementKernel {
     const baseWet = matchEnvironmentPhysics(this.hooks.environment).keeperCatchDelta
     const gkTeam = this.ratings.teamOf?.(gk.side)
     const wet = effectiveWeatherKeeperCatchDelta(baseWet, gkTeam?.weatherStage, !!gkTeam?.weatherHomeAdvantage)
-    return clamp(0.35 + diff + (skill ? 0.08 * skillTierMultiplier(gk, 'gk_safe_hands') : 0) + (sggk ? 0.1 * skillTierMultiplier(gk, 'ct_sggk') : 0) + rCatch + wet, 0.12, 0.92)
+    const base = clamp(0.35 + diff + (skill ? 0.08 * skillTierMultiplier(gk, 'gk_safe_hands') : 0) + (sggk ? 0.1 * skillTierMultiplier(gk, 'ct_sggk') : 0) + rCatch + wet, 0.12, 0.92)
+    if (this.hooks.legacyRules) return base
+    const levels = gkTeam?.positionComplex ?? this.hooks.positionComplexOf?.(gk.side)
+    const reduction = positionComplexBonusFor(levels, 'GK').gkParryReduction
+    return Math.min(0.92, base + (1 - base) * reduction)
   }
 
   /** 防守者动手的倾向（盘带犯规和战术犯规共用）：逼抢越凶、角色越爱逼抢越高。新战术指令下保持基准中性，不借上抢频率隐性抬高犯规率。 */

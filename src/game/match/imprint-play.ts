@@ -115,6 +115,12 @@ export function movement(
   }
   return 0
 }
+
+export function isBylineCutback(p: Player, from: Point, to: Point): boolean {
+  return progressOf(p.side, from.x) >= 0.92 && corridor(from.y) && forward(p, from, to) < 0 &&
+    inBox(p.side, to) && distance(to, { x: goalXOf(p.side) - 11 * dirOf(p.side), y: GOAL_Y }) <= 8
+}
+
 export function delivery(
   p: Player,
   q: Player,
@@ -141,15 +147,7 @@ export function delivery(
         (id === 'quick-release' ? dx > 0 : id === 'drop-and-release' ? running && dx > 0 : kind === 'short' && dx < 0)
       )
         result.passer = id
-    } else if (
-      id === 'byline-cutback' &&
-      ground &&
-      progress >= 0.92 &&
-      corridor(from.y) &&
-      dx < 0 &&
-      inBox(p.side, to) &&
-      distance(to, { x: gx - 11 * dirOf(p.side), y: GOAL_Y }) <= 8
-    )
+    } else if (id === 'byline-cutback' && ground && isBylineCutback(p, from, to))
       result.passer = id
     else if (id === 'final-through' && ground && kind === 'through' && progress >= 2 / 3 && running && dx > 0 && inBox(p.side, to))
       result.passer = id

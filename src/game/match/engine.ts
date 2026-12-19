@@ -40,6 +40,8 @@ import { commentLog, commentPossession, restoreCommentary } from './commentary.t
 import { chooseShotFoot, chooseShotTarget, shotAimPoint, shotPositionText, shotTargetText } from './shooting.ts'
 import { GOAL_Y, PITCH_LENGTH, PITCH_WIDTH, buildMatchTeam, opponentSide } from './team.ts'
 import { evaluateMatchPlan } from '../pes/match-plan.ts'
+import { accumulatePlanLoad, derivePlanIntensity, evaluateCustomMatchPlanRules, resolveCustomRuleAction } from '../pes/tactical-plan.ts'
+import { wingStaminaScale } from '../position-complex.ts'
 import { abstractDeliveryGeometry, cornerDeliveryNote, deliverySpotByTarget, effectivePenaltyPlan, orderShootoutWithPlan, resolvePlannedTaker, type CornerDelivery, type DeliveryTarget, type FreeKickTarget } from '../pes/set-piece-plan.ts'
 import {
   activeRoutineFor,
@@ -96,6 +98,7 @@ const GOAL_CENTER = { x: PITCH_LENGTH, y: GOAL_Y }
 type ActionChoice = {
   kind: 'pass' | 'dribble' | 'shoot' | 'clear'
   type?: PassType
+  goalKick?: boolean
   targetId?: string
   start?: { x: number; y: number }
   imprintLocked?: boolean
@@ -151,7 +154,7 @@ export class MatchEngine {
   private playbackBeforeReset?: MatchPlaybackPose
   private intentScheduleCache?: Map<string, { period: number; offset: number }>
 
-  constructor(options: { seed: number; home: MatchTeamInput; away: MatchTeamInput; knockout: boolean; shootoutOffset?: { home: number; away: number }; durationSeconds?: number; offside?: boolean; noInjuries?: boolean; recordPlayback?: boolean; rulesVersion?: number; keeperOnTargetXg?: boolean; homeAtmosphereScale?: number; rebalanceV2?: boolean; normalShotGoalBase?: number; extraTimeVersion?: 1; environment?: import('../match/environment.ts').MatchEnvironment }) {
+  constructor(options: { seed: number; home: MatchTeamInput; away: MatchTeamInput; knockout: boolean; shootoutOffset?: { home: number; away: number }; durationSeconds?: number; offside?: boolean; noInjuries?: boolean; recordPlayback?: boolean; rulesVersion?: number; keeperOnTargetXg?: boolean; homeAtmosphereScale?: number; rebalanceV2?: boolean; fastFlowVersion?: MatchState['fastFlowVersion']; normalShotGoalBase?: number; extraTimeVersion?: 1; environment?: import('../match/environment.ts').MatchEnvironment }) {
     const home = buildMatchTeam(options.home, 'home')
     const away = buildMatchTeam(options.away, 'away')
     this.decisionRng = derivedRng(options.seed, 'match-decision')
@@ -170,6 +173,7 @@ export class MatchEngine {
       ...(options.keeperOnTargetXg ? { keeperOnTargetXg: true } : {}),
       ...(options.homeAtmosphereScale !== undefined ? { homeAtmosphereScale: options.homeAtmosphereScale } : {}),
       ...(options.rebalanceV2 ? { rebalanceV2: true } : {}),
+      ...(this.rules === 'v2' && options.rebalanceV2 && options.fastFlowVersion ? { fastFlowVersion: options.fastFlowVersion } : {}),
       ...(options.normalShotGoalBase !== undefined ? { normalShotGoalBase: options.normalShotGoalBase } : {}),
       step: 0,
       clock: 0,
@@ -478,7 +482,9 @@ export class MatchEngine {
     const periodEnd = this.state.half === 1 ? this.durationSeconds / 2 : this.durationSeconds
     if (this.state.clock >= periodEnd - 1e-6) return
     this.state.tick = (this.state.tick ?? 0) + 1
-    this.state.clock = toTick(this.state.clock + MATCH_BASE_TICK_SECONDS)
+    const before = this.state.clock
+    this.state.clock = toTick(before + MATCH_BASE_TICK_SECONDS)
+    this.advancePlanLoad(before)
     if (this.state.possession) this.addPossessionTime(this.state.possession, MATCH_BASE_TICK_SECONDS)
     this.advancePlayerMinutes(MATCH_BASE_TICK_SECONDS)
   }
@@ -1437,6 +1443,9 @@ export class MatchEngine {
         get rebalanceV2() {
           return !!self.state.rebalanceV2
         },
+        get fastPressDuels() {
+          return self.usesReactiveDefense
+        },
         get normalShotGoalBase() {
           return self.state.normalShotGoalBase
         },
@@ -1476,7 +1485,11 @@ export class MatchEngine {
 
   private staminaFactor(player: MatchPlayerState): number {
     const trait = TRAITS[player.traitId as BaseTraitId]
-    return trait?.effect === 'stamina' ? 1 - trait.value / 100 : 1
+    const factor = trait?.effect === 'stamina' ? 1 - trait.value / 100 : 1
+    if (this.legacyRules) return factor
+    const team = this.getTeam(player.side)
+    const wing = player.position === 'W' ? wingStaminaScale(team.positionComplex?.w ?? 0) : 1
+    return factor * wing * (team.planStaminaMul ?? 1)
   }
 
   private openPlay(): MatchLogEntry | null {
@@ -1812,9 +1825,18 @@ export class MatchEngine {
         chanceType: model.chance.type,
       }
       // 远距离的低质量起脚不再和禁区里的机会等价：距离越远，越倾向再传一脚。
-      let distancePenalty = Math.max(0, carrierGoalDistance - 20) * 0.002
+      // Discount speculative decisions, not the conversion odds of an actual shot.
+      const calibrated = this.state.fastFlowVersion === 1 || this.usesQuickBuildUp
+      const shotQualityWeight = calibrated ? 0.12 : 0.22
+      const rangeRisk = clamp((carrierGoalDistance - 10) / 12, 0, 1)
+      let setupRisk = calibrated ? 0.05 * rangeRisk : 0
+      if (this.usesQuickBuildUp) {
+        const look = this.shotOpening(model.chance.type)
+        setupRisk = 0.14 * model.chance.pressure * (1 - look) + 0.1 * rangeRisk * (1 - 0.5 * look)
+      }
+      let distancePenalty = Math.max(0, carrierGoalDistance - 20) * (calibrated ? 0.004 : 0.002)
       if (carrier.skills.includes('lg_super_long_shot')) distancePenalty *= carrier.skillTiers?.lg_super_long_shot === 'rainbow' ? 0.5 : 0.65
-      choice.q = p * 1 + (1 - p) * -0.03 + chanceValue * 0.22 - distancePenalty - 3 * 0.0012 - 0.2 * 0.0005 + tactical
+      choice.q = p - setupRisk + (1 - p) * -0.03 + chanceValue * shotQualityWeight - distancePenalty - 3 * 0.0012 - 0.2 * 0.0005 + tactical
       candidates.push(choice)
     }
 
@@ -1911,6 +1933,41 @@ export class MatchEngine {
     return risk
   }
 
+  // Both later FAST candidates build on the same passing and shot setup policy.
+  private get usesQuickBuildUp(): boolean {
+    return this.state.fastFlowVersion === 2 || this.usesReactiveDefense
+  }
+
+  private get usesReactiveDefense(): boolean {
+    return this.state.fastFlowVersion === 3 || this.usesShootingWindows
+  }
+
+  private get usesShootingWindows(): boolean {
+    return this.state.fastFlowVersion === 4 || this.state.fastFlowVersion === 5
+  }
+
+  private shotOpening(type: ActionChoice['chanceType']): number {
+    if (type === 'clear_chance' || type === 'open_goal') return 1
+    return type === 'box_open' ? 0.7 : 0
+  }
+
+  // A difficult reception needs time to line up. A skilled receiver can
+  // instead strike first when an outfield marker is about to close the gap.
+  private firstTimeAdjustment(carrier: MatchPlayerState, opp: MatchTeamState, firstTouch: number, tempo: number): number {
+    const control = (firstTouch + this.eff(carrier, 'composure')) / 2
+    const technique = clamp((control - 34) / 20, -1, 1)
+    if (technique < 0) {
+      const depth = Math.max(1, Math.abs(goalXOf(carrier.side) - carrier.x))
+      const angle = clamp(Math.abs(carrier.y - GOAL_Y) / depth, 0, 1)
+      // A rushed pass or a slower extra touch disrupts the natural release.
+      return -technique * (0.35 * angle + 2 * Math.abs(tempo - 1))
+    }
+    const marker = this.kernel.nearestOpponent(opp, carrier, true)
+    if (!marker || distance(marker, carrier) > 14) return 0
+    const closing = clamp((this.eff(marker, 'anticipation') - 40) / 20, 0, 1)
+    return -0.32 * technique * closing
+  }
+
   private computeTiming(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice): { prep: number; execution: number; total: number } {
     const basePrep = choice.kind === 'pass' ? (choice.type === 'short' ? 2 : 2) : choice.kind === 'dribble' ? 1 : choice.kind === 'shoot' ? 1 : 2
     const execution = choice.kind === 'pass' ? (choice.type === 'short' ? 2 : 4) : choice.kind === 'dribble' ? 5 : choice.kind === 'shoot' ? 2 : 4
@@ -1931,14 +1988,52 @@ export class MatchEngine {
     }
     // 增加完整比赛中的触球回合，保持一脚出球技能原有的时间收益。
     const pace = this.legacyRules ? 1 : 0.74
-    const prep = Math.max(0.1, (basePrep + receiveAdjust) * tempo * pace - reduction)
-    return { prep, execution: execution * pace, total: prep + execution * pace }
+    let setup = 0
+    let scale = 1
+    if (this.usesQuickBuildUp) {
+      // Compress both pass preparation and ball flight. Preserve the relative
+      // benefit of one-touch play and the extra time for a longer delivery.
+      if (choice.kind === 'pass') {
+        scale = choice.type === 'short' ? 0.42 : 0.6
+      } else if (choice.kind === 'shoot') {
+        // Pressure costs an extra touch, but a clear opening allows early release.
+        const near = this.nearestOpponent(opp, carrier)
+        const gap = near ? distance(near, carrier) : Infinity
+        const pressure = clamp(1 - gap / 9, 0, 1)
+        const opening = this.shotOpening(choice.chanceType)
+        setup = 1.15 + 0.4 * pressure - 0.5 * opening
+        if (this.usesReactiveDefense && near) {
+          // A clean first touch can beat the closing defender. Only shorten the
+          // wind-up; the actual shot still uses the same settlement model.
+          const advantage = clamp((firstTouch - this.eff(near, 'anticipation')) / 18, 0, 1)
+          const earlyRelease = (1 - pressure * 0.5) * (0.5 * opening + 0.9 * advantage)
+          setup = Math.max(-0.3, setup - earlyRelease)
+          if (this.usesShootingWindows && opening === 1) {
+            // An existing one-on-one or open goal allows an early strike even
+            // without a skill mismatch. Use the quicker route, not both bonuses.
+            const space = clamp((gap - 3) / 4, 0, 1)
+            setup = Math.min(setup, -0.02 - 0.3 * space)
+          }
+        }
+      }
+    } else if (this.state.fastFlowVersion === 1) {
+      setup = choice.kind === 'shoot' ? 1.05 : choice.kind === 'pass' && choice.type !== 'short' ? 0.35 : 0
+    }
+    let prep = setup + Math.max(0.1, ((basePrep + receiveAdjust) * tempo * pace - reduction) * scale)
+    if (this.state.fastFlowVersion === 5 && justReceived && choice.kind === 'shoot' && choice.chanceType === 'clear_chance') {
+      prep = Math.max(0.2, prep + this.firstTimeAdjustment(carrier, opp, firstTouch, tempo))
+    }
+    const flight = execution * pace * scale
+    return { prep, execution: flight, total: prep + flight }
   }
 
   private moveAll(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, requestedTime: number, live=false): void {
     // 终场前最后一步时钟会被截断：跑动时间跟着截断，别让人一步滑出十几米。
     const time = Math.max(0, Math.min(requestedTime, this.atomicPlayEnd() - this.state.clock))
+    // Keep the old three-second idle cost without taxing every extra short touch.
+    const idleCost = this.usesQuickBuildUp ? 0.006 * time : 0.018
     const attacking = carrier.side
+    const touch = this.usesQuickBuildUp && choice.kind === 'pass' ? this.eff(carrier, 'firstTouch') : undefined
     const presser = this.pickPresser(opp, carrier)
     const marking = this.buildMarking(opp, team)
     const targets = new Map<string, { x: number; y: number }>()
@@ -1946,7 +2041,12 @@ export class MatchEngine {
       if (!player.onPitch) continue
       const ownTeam = player.side === team.side ? team : opp
       const otherTeam = player.side === team.side ? opp : team
-      targets.set(player.id, this.desiredTarget(player, attacking === player.side, ownTeam, otherTeam, carrier, choice, presser, marking))
+      const target = this.desiredTarget(player, attacking === player.side, ownTeam, otherTeam, carrier, choice, presser, marking)
+      // Before a goal kick the press must aim outside the kicking team's box.
+      if (this.usesReactiveDefense && choice.goalKick && player.side !== attacking && inBox(player.side, target)) {
+        target.x = this.xFromDepth(attacking, 17)
+      }
+      targets.set(player.id, target)
     }
     for (const player of [...team.players, ...opp.players]) {
       if (!player.onPitch) continue
@@ -1977,7 +2077,18 @@ export class MatchEngine {
       if (player.role === 'st_runner' || player.role === 'w_winger') maxSpeed += 0.3
       // 场地（泥/沙/雪）让起步更吃力，场地适应技能按档位减免。
       maxSpeed *= this.environmentStartScale(player)
-      const moveCap = maxSpeed * time * (0.75 + 0.25 * ratio)
+      // A well-controlled release can catch a slow reader of play a step late.
+      let lag = 0
+      if (touch !== undefined && player.side !== attacking && player.position !== 'GK') {
+        lag = 1.1 * clamp((touch - this.eff(player, 'anticipation')) / 25, 0, 1)
+        if (this.usesReactiveDefense && lag > 0) {
+          // A deceptive release affects the press and nearby markers, not the entire line.
+          const exposure = player.id === presser ? 1 : 1 - smoothstep((distance(player, choice.point) - 14) / 16)
+          const retreat = clamp((player.x - target.x) * dirOf(player.side) / 8, 0, 1)
+          lag *= exposure * (1 - 0.65 * retreat)
+        }
+      }
+      const moveCap = maxSpeed * (lag > 0 ? Math.max(time * 0.55, time - lag) : time) * (0.75 + 0.25 * ratio)
       const dx = target.x - player.x
       const dy = target.y - player.y
       const dist = Math.hypot(dx, dy)
@@ -1996,7 +2107,7 @@ export class MatchEngine {
       const endurance = this.eff(player, 'endurance')
       const enduranceFactor = 0.7 + endurance / 180
       const pressIntensity = 1 + (player.side === opp.side ? PRESS_LEVEL[opp.tactics.press] * 0.08 : 0) + (player.role === 'cm_destroyer' ? 0.06 : 0)
-      let drain = (move * 0.028 + 0.018) * pressIntensity * this.staminaFactor(player) * this.temperatureStaminaScale(player) / enduranceFactor
+      let drain = (move * 0.028 + idleCost) * pressIntensity * this.staminaFactor(player) * this.temperatureStaminaScale(player) / enduranceFactor
       if (!this.legacyRules) drain *= 0.77 // 更密集的动作不应使终场体力按步数额外翻倍。
       if (player.skills.includes('iron_lung')) drain *= 1 - (0.05 + (skillTierMultiplier(player, 'iron_lung') - 1) * 0.25)
       if (this.state.rebalanceV2 && player.skills.includes('injury_prevention')) drain *= Math.max(0.85, 1 - 0.04 * skillTierMultiplier(player, 'injury_prevention'))
@@ -2298,8 +2409,11 @@ export class MatchEngine {
 
     if (player.id === presser) {
       const pressDepth = player.role === 'st_pressing' ? 2.2 : 1.4
-      const targetX = carrier.x - dir * pressDepth
-      const targetY = carrier.y
+      // Follow part of the run instead of closing down the dribbler's old position.
+      const track = this.usesReactiveDefense && choice.kind === 'dribble'
+        ? this.readRun(player, carrier) : 0
+      const targetX = carrier.x - dir * pressDepth + (track ? track * (choice.point.x - carrier.x) : 0)
+      const targetY = track ? carrier.y + track * (choice.point.y - carrier.y) : carrier.y
       return { x: clamp(targetX, 3, PITCH_LENGTH - 3), y: clamp(targetY, 3, PITCH_WIDTH - 3) }
     }
     // ST 防守站位形状由 pitch.ts 的 defendingOffBallTarget 按 roleId 区分，引擎负责压迫者选择与少量偏好修正。
@@ -2317,7 +2431,30 @@ export class MatchEngine {
     const defWidth = team.instructions?.advanced?.defense?.width
     if (defWidth === 'narrow') defendingTarget = { x: defendingTarget.x, y: GOAL_Y + (defendingTarget.y - GOAL_Y) * 0.88 }
     else if (defWidth === 'wide') defendingTarget = { x: defendingTarget.x, y: GOAL_Y + (defendingTarget.y - GOAL_Y) * 1.08 }
-    return this.roleOffBallAdjustment(player, defendingTarget, false, ball, progress, anchorY)
+    const target = this.roleOffBallAdjustment(player, defendingTarget, false, ball, progress, anchorY)
+    if (this.usesReactiveDefense && player.position === 'CB' && progress < 0.55) {
+      // Keep the free centre-backs goal-side without discarding their marking width.
+      const danger = clamp((0.55 - progress) / 0.28, 0, 1)
+      let coverX = carrier.x - dir * 3
+      if (choice.kind === 'dribble') coverX += (choice.point.x - carrier.x) * 0.85
+      if (choice.kind === 'pass' && choice.type === 'through') coverX = choice.point.x - dir * 1.5
+      if ((target.x - coverX) * dir > 0) {
+        target.x += this.readRun(player, carrier) * danger * (coverX - target.x)
+      }
+      target.x = clamp(target.x, 3, PITCH_LENGTH - 3)
+    }
+    return target
+  }
+
+  private readRun(player: MatchPlayerState, carrier: MatchPlayerState): number {
+    const edge = this.eff(carrier, 'firstTouch') - this.eff(player, 'anticipation')
+    if (this.usesShootingWindows) {
+      // The first step can wrong-foot a marker, but even an outclassed
+      // defender can follow part of a run once the direction is visible.
+      const deficit = Math.max(0, edge)
+      return 0.85 * (1 - deficit / (18 + 1.75 * deficit))
+    }
+    return 0.85 * clamp(1 - edge / 18, 0, 1)
   }
 
   private pickPresser(team: MatchTeamState, carrier: MatchPlayerState): string | null {
@@ -2443,6 +2580,20 @@ export class MatchEngine {
     if (advance < -0.02 && fromProgress > 0.45) value -= 0.025 + fromProgress * 0.06
     // 回传门将只有在被逼抢、确实没线路时才合理。
     if (receiver.position === 'GK' && escape < 0.6) value -= 0.05
+    if (this.state.fastFlowVersion === 1 && receiver.position !== 'GK') {
+      // Reward nearby outlets during buildup, tapering off at the penalty area.
+      // Under pressure a direct escape can still be worth the risk.
+      const easyOutlet = clamp((27 - distance(carrier, receiver)) / 13, 0, 1)
+      const buildup = clamp((0.84 - fromProgress) / 0.24, 0, 1)
+      value += 0.135 * easyOutlet * buildup
+      value -= 0.4 * Math.max(0, advance - 0.12) * (1 - escape * 0.5)
+    } else if (this.usesQuickBuildUp && receiver.position !== 'GK') {
+      // Retain some recycling value near the box rather than forcing a shot.
+      const outlet = clamp((29 - distance(carrier, receiver)) / 13, 0, 1)
+      const buildup = clamp((0.84 - fromProgress) / 0.24, 0, 1)
+      value += 0.26 * outlet * (0.2 + 0.8 * buildup) * (advance < -0.035 ? 0.85 : 1)
+      value -= 0.55 * Math.max(0, advance - 0.12) * (1 - escape * 0.5)
+    }
     if (type === 'through') value += 0.05
     if (type === 'cross') value += 0.03
     if (inBox(carrier.side, receiver)) value += 0.1
@@ -2533,7 +2684,11 @@ export class MatchEngine {
         }
       }
       this.state.recordAssist = { id: carrier.id, name: carrier.name, side: carrier.side, step: this.state.step }
-      this.state.recordKeyPass = { id: carrier.id, receiverId: receiver.id, side: carrier.side, step: this.state.step }
+      const cutback = team.positionComplex?.w && carrier.position === 'W' && groundReception && play.isBylineCutback(carrier, from, to)
+      this.state.recordKeyPass = {
+        id: carrier.id, receiverId: receiver.id, side: carrier.side, step: this.state.step,
+        ...(cutback ? { wingDelivery: true } : {}),
+      }
       carrier.stats.passesCompleted++
       this.statsOf(team).passesCompleted++
       this.state.ball = { x: receiver.x, y: receiver.y, ownerId: receiver.id, justReceived: true }
@@ -2844,6 +2999,9 @@ export class MatchEngine {
     opp: MatchTeamState,
     opts: { point: { x: number; y: number }; header: boolean; penalty: boolean; freeKick: boolean; target?: GoalDetail['target']; near?:boolean },
   ): MatchLogEntry {
+    const pass = this.state.recordKeyPass
+    const creator = pass && !opts.penalty && !opts.freeKick && pass.side === shooter.side && pass.id !== shooter.id
+      && pass.receiverId === shooter.id && this.state.step >= pass.step && this.state.step - pass.step <= 3 ? this.playerById(pass.id) : undefined
     const origin = { x: opts.point.x, y: opts.point.y }
     const detailRng = derivedRng(this.state.seed, 'shot-detail', this.state.step, this.state.log.length)
     const {
@@ -2862,6 +3020,7 @@ export class MatchEngine {
       {
         ...opts,
         point: origin,
+        wingDelivery: !!creator && !!pass?.wingDelivery && this.state.step - pass.step <= 1,
         imprint: {
           now: this.imprintTime(this.state.action?.releaseAt),
           near: opts.near,
@@ -2887,9 +3046,6 @@ export class MatchEngine {
     this.statsOf(team).xg += raw.goal
     if (roll < raw.goal + raw.save) play.count(shooter, shotAction)
     recordShot(shooter.stats, raw.goal, roll < raw.goal + raw.save)
-    const pass = this.state.recordKeyPass
-    const creator = pass && !opts.penalty && !opts.freeKick && pass.side === shooter.side && pass.id !== shooter.id
-      && pass.receiverId === shooter.id && this.state.step >= pass.step && this.state.step - pass.step <= 3 ? this.playerById(pass.id) : undefined
     delete this.state.recordKeyPass
     if (creator) recordChance(creator.stats, raw.goal)
     if (roll < raw.goal) {
@@ -3098,8 +3254,12 @@ export class MatchEngine {
       })
     }
     if (headerShot) {
-      if (creator && creator.id !== winner.player.id) this.state.recordKeyPass = { id: creator.id, receiverId: winner.player.id, side: creator.side, step: this.state.step }
-      else delete this.state.recordKeyPass
+      if (creator && creator.id !== winner.player.id) {
+        this.state.recordKeyPass = {
+          id: creator.id, receiverId: winner.player.id, side: creator.side, step: this.state.step,
+          ...(live && creator.position === 'W' && attacking.positionComplex?.w ? { wingDelivery: true } : {}),
+        }
+      } else delete this.state.recordKeyPass
       this.state.ball = { x: winner.player.x, y: winner.player.y, ownerId: winner.player.id, justReceived: true }
       this.log('contest', attackingSide, `${winner.player.name} 抢到落点，直接头球攻门！`, {
         playerId: winner.player.id,
@@ -3303,7 +3463,7 @@ export class MatchEngine {
         if (target) {
           const type = opp.tactics.press === 'high' ? 'long' : 'short'
           const choice: ActionChoice = { kind: 'pass', type, targetId: target.id, point: target, label: '球门球', estimatedP: 0.85, successValue: 0, failureValue: 0, estimatedTime: type === 'short' ? 4 : 6 }
-          this.moveAll(team, opp, gk, choice, time)
+          this.moveAll(team, opp, gk, { ...choice, goalKick: true }, time)
           entry = this.resolvePass(team, opp, gk, choice)
         }
       }
@@ -3802,7 +3962,17 @@ export class MatchEngine {
   private advanceClock(seconds: number): number {
     const before = this.state.clock
     this.state.clock = Math.min(this.atomicPlayEnd(), before + seconds)
+    this.advancePlanLoad(before)
     return this.state.extraTimeHalf ? this.state.clock - before : seconds
+  }
+
+  private advancePlanLoad(before: number): void {
+    // The atomic clock may overshoot half-time until checkPeriod runs.
+    const end = this.state.half === 1 ? this.durationSeconds / 2 : this.atomicPlayEnd()
+    const elapsed = Math.min(end, this.state.clock) - before
+    for (const team of this.state.teams) {
+      if (team.planStaminaMul !== undefined) accumulatePlanLoad(team, team.planStaminaMul, elapsed)
+    }
   }
 
   private advancePlayerMinutes(seconds: number): void {
@@ -3946,12 +4116,49 @@ export class MatchEngine {
       const myScore = team.side === 'home' ? this.state.score.home : this.state.score.away
       const oppScore = team.side === 'home' ? this.state.score.away : this.state.score.home
       const scoreDiff = myScore - oppScore
+      const offset = this.state.shootoutOffset
+      const offsetDiff = offset ? (team.side === 'home' ? offset.home - offset.away : offset.away - offset.home) : 0
+      // Locked Super AI plans only change instructions. Formation and substitution plans require PES.
+      const rules = team.matchPlanRules
+      if (!this.legacyRules && team.aiCoach && rules?.some(r => r.enabled) &&
+          !rules.some(r => r.enabled && (r.action.tacticSlotId || r.action.linkedSub))) {
+        const onPitch = team.players.filter(p => p.onPitch && !p.sentOff)
+        const opp = this.state.teams[1 - idx]
+        const result = evaluateCustomMatchPlanRules(rules, {
+          minute, scoreDiff, effectiveDiff: scoreDiff + offsetDiff, isKickoff,
+          ownOnPitch: onPitch.length,
+          oppOnPitch: opp.players.filter(p => p.onPitch && !p.sentOff).length,
+          avgStaminaPct: onPitch.length
+            ? onPitch.reduce((sum, p) => sum + p.stamina / Math.max(1, p.maxStamina) * 100, 0) / onPitch.length
+            : 100,
+        }, team.planRuleState)
+        team.planRuleState = result.nextState
+        if (!result.changed) {
+          team.planStaminaMul ??= derivePlanIntensity(team.mentality ?? 'balanced',
+            team.instructions ?? instructionsFromLegacyTactics(team.tactics)).staminaMul
+          continue
+        }
+        const rule = result.rule
+        const resolved = resolveCustomRuleAction(team, rule)
+        team.mentality = resolved.mentality
+        team.instructions = resolved.instructions
+        team.tactics = resolved.tactics
+        team.planStaminaMul = resolved.staminaMul
+        team.activePlanPhase = result.targetKey
+        team.activeRuleName = rule?.name
+        this.state.instructions.push({
+          step: this.state.step, kind: 'tactic', autoReason: 'plan', side: team.side,
+          mentality: team.mentality, tactics: { ...team.tactics }, formationId: team.formationId,
+          ...(rule ? { planRuleName: rule.name } : {}),
+        })
+        const label = MATCH_MENTALITY_LABELS[team.mentality]
+        const message = rule
+          ? `触发赛前预案「${rule.name}」，心态转为${label}。`
+          : `局势变化，恢复主战术（${label}）。`
+        this.log('tactic', team.side, message, { clock: Math.floor(this.state.clock * 10) / 10 })
+        continue
+      }
       if (team.matchPlan && team.matchPlan !== 'standard') {
-        const offsetDiff = this.state.shootoutOffset
-          ? (team.side === 'home'
-              ? this.state.shootoutOffset.home - this.state.shootoutOffset.away
-              : this.state.shootoutOffset.away - this.state.shootoutOffset.home)
-          : 0
         const base = team.baseInstructions ?? instructionsFromLegacyTactics(team.baseTactics ?? team.tactics)
         team.baseInstructions = base
         const phase = evaluateMatchPlan(

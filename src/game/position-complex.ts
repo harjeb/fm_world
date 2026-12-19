@@ -422,6 +422,11 @@ const ZERO_BONUS: PositionComplexMatchBonus = {
   gkOneVOneSave: 0,
 }
 
+// Shared by the movement hot paths without allocating a full bonus object per tick.
+export function wingStaminaScale(level: number): number {
+  return level >= 20 ? 0.93 : level >= 10 ? 0.96 : 1
+}
+
 export function positionComplexBonusFor(
   levels: Partial<Record<PositionFacilityId, number>> | undefined | null,
   position: Position,
@@ -451,9 +456,9 @@ export function positionComplexBonusFor(
     cmThroughLong: wing === 'cm' && m15 ? 0.024 : 0,
     cmTransitionPass: wing === 'cm' && m20 ? 0.024 : 0,
     wCrossAcc: wing === 'w' && m5 ? 0.024 : 0,
-    wStaminaScale: wing === 'w' ? (m20 ? 0.93 : m10 ? 0.96 : 1) : 1,
+    wStaminaScale: wing === 'w' ? wingStaminaScale(lv) : 1,
     wWideDribble: wing === 'w' && m15 ? 0.022 : 0,
-    wCrossAssist: wing === 'w' && m20 ? 0.020 : 0,
+    wCrossAssist: wing === 'w' && m20 ? 0.04 : 0,
     gkParryReduction: wing === 'gk' ? (m20 ? 0.08 : m5 ? 0.04 : 0) : 0,
     gkLongShotSave: wing === 'gk' && m10 ? 0.018 : 0,
     gkCrossClaim: wing === 'gk' && m15 ? 0.030 : 0,

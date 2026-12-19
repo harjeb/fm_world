@@ -14,7 +14,7 @@
  *
  * 唯一附加项是 PesGame 的 `metrics: true` 战术实验埋点（src/game/pes/metrics.ts，只观察、
  * 不改决策、不消耗随机数；已用同种子 metrics on/off 验证比分、team stats、player stats 逐位一致）。
- * 因此本文件不做任何平衡参数覆盖。
+ * FAST calibration is opt-in; defaults retain production settings.
  *
  * 逐场记录（`MatchRow`）只保存引擎实际暴露的字段：
  *   - 两套引擎都有：比分、MatchTeamStats（控球/传球/射门/射正/xG/抢断/拦截/犯规/角球/黄红牌/跑动）、
@@ -34,6 +34,11 @@ import type { MatchLogEntry, MatchRecord, MatchTeamStats, SkillId, SkillMatchSta
 import type { Fixture } from './fixtures.ts'
 
 export type EngineId = 'pes' | 'fast'
+// Boolean callers retain their current/experimental switch; named modes replay earlier experiments.
+export type FastMode = boolean | 'v1' | 'v2' | 'v3' | 'v4'
+const previousFlows = { v1: 1, v2: 2, v3: 3, v4: 4 } as const
+export const flowVersion = (mode: FastMode) =>
+  typeof mode === 'string' ? previousFlows[mode] : mode ? 5 : undefined
 
 /** 两套引擎都暴露的球队统计（MatchTeamStats 的展开）。 */
 export type SideStats = {
@@ -76,7 +81,7 @@ export type ExtendedSide = {
   pressRate: number | null
   pressAssignmentsPerMinute: number | null
   decideIntervalSeconds: number | null
-  /** 终场仍在场的外场首发平均剩余体力，0–1 比例（PesPlayer.stamina 口径；×100 即 0–100）。 */
+  /** 终场仍在场的外场首发平均剩余体力。 */
   staminaEndOutfield: number | null
 }
 
@@ -172,7 +177,7 @@ function runPes(fixture: Fixture, seed: number): PlayedMatch {
   return { engine: 'pes', seed, state, record, metrics: game.match.metrics!.teams }
 }
 
-function runFast(fixture: Fixture, seed: number): PlayedMatch {
+export function createFastEngine(fixture: Fixture, seed: number, candidate: FastMode = false): MatchEngine {
   const home = structuredClone(fixture.home)
   const away = structuredClone(fixture.away)
   const engine = new MatchEngine({
@@ -189,10 +194,15 @@ function runFast(fixture: Fixture, seed: number): PlayedMatch {
     keeperOnTargetXg: true,
     homeAtmosphereScale: 0.5,
     rebalanceV2: true,
+    fastFlowVersion: flowVersion(candidate),
     normalShotGoalBase: 0.28,
   })
   prepareMatchInjuries(engine.state, {}, 0)
-  const state = engine.simulate()
+  return engine
+}
+
+function runFast(fixture: Fixture, seed: number, candidate: FastMode = false): PlayedMatch {
+  const state = createFastEngine(fixture, seed, candidate).simulate()
   const record = toRecord(fixture, state, seed)
   return { engine: 'fast', seed, state, record, metrics: null }
 }
@@ -261,8 +271,7 @@ function extendedSide(sample: TeamSample | undefined): ExtendedSide | null {
     hlrPer10: sample.oppPossessionSeconds > 0 ? (sample.highTurnovers / sample.oppPossessionSeconds) * 600 : null,
     efPct: sample.turnoverWindows > 0 ? (sample.forwardTurnovers / sample.turnoverWindows) * 100 : null,
     pressRate: sample.shapeFrames > 0 ? (sample.pressFrames / sample.shapeFrames) * 100 : null,
-    // shapeFrames=0 表示本场没有走「新战术指令」的无球调度分支（没有 instructions），
-    // 此时 pressAssignments 恒为 0，是「没采样」而不是「压迫 0 次」，必须给 null。
+    // Missing shape samples are not equivalent to zero assignments.
     pressAssignmentsPerMinute: sample.shapeFrames > 0 && defends > 0 ? sample.pressAssignments / (defends / 60) : null,
     decideIntervalSeconds: sample.decideCount > 0 ? sample.decideIntervalSum / sample.decideCount : null,
     staminaEndOutfield: mean(Object.keys(sample.staminaEnd)
@@ -408,8 +417,9 @@ export function playOne(
   leg: 0 | 1,
   seed: number,
   engine: EngineId,
+  candidate: FastMode = false,
 ): MatchRow {
-  const played = engine === 'pes' ? runPes(fixture, seed) : runFast(fixture, seed)
+  const played = engine === 'pes' ? runPes(fixture, seed) : runFast(fixture, seed, candidate)
   return toMatchRow(scenario, pair, leg, played)
 }
 

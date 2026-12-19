@@ -134,6 +134,7 @@ export type MatchTeamState = {
   /** 自定义比赛计划运行时状态（冷却、一次性锁定、已执行的联动换人）。 */
   planRuleState?: import('../pes/tactical-plan.ts').MatchPlanRuleRuntimeState
   /** 自定义比赛计划按秒累计的实际体能强度和、采样秒数与加权倍率。 */
+  planStaminaMul?: number
   planLoadSum?: number
   planLoadTicks?: number
   planConditionFactor?: number
@@ -336,6 +337,8 @@ export type MatchState = {
   homeAtmosphereScale?: number
   /** 综合平衡性更新 v2 开关；旧快照缺省为 false。 */
   rebalanceV2?: boolean
+  /** Absent on pre-calibration saves, which must keep their original decisions. */
+  fastFlowVersion?: 1 | 2 | 3 | 4 | 5
   /** 抽象引擎普通射门基础转化率覆盖；旧快照缺省为原有 0.38。 */
   normalShotGoalBase?: number
   /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮，所有修正为中性。 */
@@ -364,7 +367,7 @@ export type MatchState = {
   /** 最近一次成功传球：进球助攻要在读档后仍然成立。 */
   recordAssist?: { id: string; name: string; side: MatchSide; step: number }
   /** 最近一次可归属射门机会的传球；只用于高级统计，不改变助攻规则。 */
-  recordKeyPass?: { id: string; side: MatchSide; step: number; receiverId?: string }
+  recordKeyPass?: { id: string; side: MatchSide; step: number; receiverId?: string; wingDelivery?: true }
   possession: MatchSide | null
   pendingSetPiece: SetPieceState | null
   finished: boolean

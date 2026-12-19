@@ -19,6 +19,7 @@
  * 本阶段**不接结算内核**：传球、射门、抢断的成败仍由 pes2d 自己的几何与概率决定（自由运行）。阶段 3 才把接触点交给 resolution.ts。
  */
 import * as imprint from '../match/imprint-play.ts'
+import { wingStaminaScale } from '../position-complex.ts'
 import { derivedRng, PCG32 } from '../rng.ts'
 import type { ContactModel, PassKind, PassVerdict, ShotRequest, ShotVerdict } from './contact.ts'
 import { deliverySpotByTarget, effectivePenaltyPlan, matchesPlannedPlayerId, type DeliveryTarget } from './set-piece-plan.ts'
@@ -4069,7 +4070,7 @@ export class PesMatch {
       let offside = this.v2 && isThrowIn ? false : (target ? spaceOffside : this.rules.offside && this.isOffside(t, mate))
       if (offside && this.contact!.beatsOffside(this, mate)) offside = false
       b.meta = { type: 'pass', from: p.pid, intended: mate.pid, offside, result: verdict.result, loft,
-        ...(restartPass && this.contact?.tracksStyleImprintReceptions ? { setPiece: true } : {}),
+        ...(restartPass && (this.contact?.tracksStyleImprintReceptions || t.positionComplex?.w) ? { setPiece: true } : {}),
         ...(!restartPass && verdict.delivery ? {delivery:verdict.delivery,runTrace:verdict.runTrace}:{}),
         ...(!restartPass && verdict.chaseKey ? {chaseKey:verdict.chaseKey}:{}),
         ...(!restartPass && loft && this.teams[1-p.ti].players.some(q => this.headerClearer(q, {x:tx,y:ty}))?{defensiveHigh:true}:{}),
@@ -4862,8 +4863,8 @@ export class PesMatch {
       const roleDrain = this.rules.rebalanceV2 && p.line >= 0.65 && this.ball.owner !== p.pid
         ? (spd < 6.0 ? 0.76 : 0.86)
         : 1
-      const wLv = p.role === 'W' ? (this.teams[p.ti].positionComplex?.w ?? 0) : 0
-      const complexStam = wLv >= 20 ? 0.93 : wLv >= 10 ? 0.96 : 1
+      const wide = p.role === 'LB' || p.role === 'RB' || p.role === 'LW' || p.role === 'RW' || p.role === 'W'
+      const complexStam = wide ? wingStaminaScale(this.teams[p.ti].positionComplex?.w ?? 0) : 1
       if (spd < 0.8) p.stamina = clamp01(p.stamina + 2e-4 * dt)
       else p.stamina = clamp01(p.stamina - moved * this.rules.fatiguePerMeter * v2Scale * roleDrain * complexStam * offBallEcon * skillDrain * stamMul * (900 / (P.HALF * 2)) * (0.6 + 0.4 * (spd / 5) ** 2) / ef)
     } else {

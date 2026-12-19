@@ -414,6 +414,14 @@ export function derivePlanIntensity(
   }
 }
 
+// The physical engine samples every second; the fast engine advances by variable action durations.
+export function accumulatePlanLoad(team: MatchTeamState, multiplier: number, seconds: number): void {
+  if (seconds <= 0) return
+  team.planLoadSum = (team.planLoadSum ?? 0) + multiplier * seconds
+  team.planLoadTicks = (team.planLoadTicks ?? 0) + seconds
+  team.planConditionFactor = Math.round(Math.min(1.18, Math.max(0.84, team.planLoadSum / team.planLoadTicks)) * 1000) / 1000
+}
+
 /** 获取球队赛后实际体能消耗倍率：启用自定义规则时按各阶段实际踢的时长加权，否则走内置计划表。 */
 export function effectiveMatchConditionFactor(
   team?: Pick<MatchTeamState, 'matchPlan' | 'planConditionFactor'>,

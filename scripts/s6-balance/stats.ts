@@ -125,6 +125,7 @@ export type MetricId =
   | 'yellowTotal'
   | 'distanceTotalKm'
   | 'homeGD'
+  | 'teamAWinPct'
   | 'homeWinPct'
   | 'awayWinPct'
   | 'drawPct'
@@ -585,26 +586,53 @@ export type DeltaRow = {
   note: string
 }
 
-/** 同 (scenario, pair, leg) 配对的引擎差值表，含 Holm 多重比较修正与 §九 容差判定。 */
-export function dualEngineDeltas(rows: MatchRow[], scenarios: string[]): DeltaRow[] {
+const teamAWin: MetricDef = {
+  id: 'teamAWinPct',
+  label: 'A 队换边胜率',
+  unit: 'pp',
+  value: (row) => (row.leg === 0 ? row.score.home > row.score.away : row.score.away > row.score.home) ? 100 : 0,
+  tolerance: 5,
+  toleranceNote: '同一种子互换主客场，A 队胜率差容差 ±5pp（提议）',
+}
+
+const LEGS = [0, 1] as const
+
+// Swapped fixtures use one common random seed. Both legs must be observable.
+function legPairMean(rows: MatchRow[], fn: (row: MatchRow) => number | null): number | null {
+  const values: number[] = []
+  for (const row of rows) {
+    const value = fn(row)
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null
+    values.push(value)
+  }
+  if (!values.length) return null
+  return values.reduce((a, b) => a + b, 0) / values.length
+}
+
+// Keep legacy per-leg reporting; candidate comparisons use complete seed pairs.
+export function dualEngineDeltas(rows: MatchRow[], scenarios: string[], unit: 'leg' | 'seed' = 'leg'): DeltaRow[] {
   const out: DeltaRow[] = []
+  const metrics = unit === 'seed' ? [...METRICS, teamAWin] : METRICS
   for (const scenario of scenarios) {
-    const byKey = new Map<string, { pes?: MatchRow; fast?: MatchRow }>()
+    const groups = new Map<string, { pes: MatchRow[]; fast: MatchRow[] }>()
     for (const row of rows) {
       if (row.scenario !== scenario) continue
-      const key = `${row.pair}|${row.leg}`
-      const slot = byKey.get(key) ?? {}
-      slot[row.engine] = row
-      byKey.set(key, slot)
+      const key = unit === 'seed' ? String(row.pair) : `${row.pair}|${row.leg}`
+      const group = groups.get(key) ?? { pes: [], fast: [] }
+      group[row.engine].push(row)
+      groups.set(key, group)
     }
-    const pairs = [...byKey.values()].filter((slot) => slot.pes && slot.fast)
-    const raw = METRICS.map((def) => {
+    const complete = (matches: MatchRow[]) => unit === 'leg' ? matches.length === 1
+      : matches.length === 2 && LEGS.every(leg => matches.some(row => row.leg === leg))
+    const pairs = [...groups.values()].filter(pair => complete(pair.pes) && complete(pair.fast))
+    if (unit === 'seed' && !pairs.length) continue
+    const raw = metrics.map((def) => {
       const values: number[] = []
       const pes: number[] = []
       const fast: number[] = []
-      for (const slot of pairs) {
-        const p = def.value(slot.pes!)
-        const f = def.value(slot.fast!)
+      for (const pair of pairs) {
+        const p = legPairMean(pair.pes, def.value)
+        const f = legPairMean(pair.fast, def.value)
         if (p === null || f === null) continue
         pes.push(p)
         fast.push(f)
@@ -612,16 +640,19 @@ export function dualEngineDeltas(rows: MatchRow[], scenarios: string[]): DeltaRo
       }
       return { def, values, pes, fast }
     })
-    const adjusted = holmBonferroni(raw.map((item) => pairedP(item.values)))
+    // The normal approximation is unreliable for small numbers of independent seeds.
+    const pValues = raw.map(({ values }) => unit === 'seed' && values.length < 30 ? null : pairedP(values))
+    const adjusted = holmBonferroni(pValues)
     raw.forEach((item, index) => {
       const { def, values, pes, fast } = item
       const ci = meanCI(values)
-      const p = pairedP(values)
+      if (unit === 'seed' && !ci.n) return
+      const p = pValues[index]
       const pAdjusted = adjusted[index]
       const pesMean = ci.n ? pes.reduce((a, b) => a + b, 0) / pes.length : 0
       const fastMean = ci.n ? fast.reduce((a, b) => a + b, 0) / fast.length : 0
       const relativeDeltaPct = def.relativeTolerance && pesMean !== 0 ? (Math.abs(ci.mean) / Math.abs(pesMean)) * 100 : null
-      const withinAbsolute = ci.n > 0 && ci.ci95[0] >= -def.tolerance && ci.ci95[1] <= def.tolerance
+      const withinAbsolute = ci.n >= (unit === 'seed' ? 2 : 1) && ci.ci95[0] >= -def.tolerance && ci.ci95[1] <= def.tolerance
       const withinRelative = def.relativeTolerance && relativeDeltaPct !== null ? relativeDeltaPct <= def.relativeTolerance : null
       out.push({
         scenario,

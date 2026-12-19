@@ -20,3 +20,4 @@ docs/tactics-*.json
 # S6 双引擎平衡性测试原始产物（脚本生成、体积大，不入版本控制）
 scripts/s6-balance/out/
 scripts/s6-balance/out-systems/
+scripts/s6-balance/out-calibration/

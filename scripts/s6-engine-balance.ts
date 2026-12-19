@@ -27,8 +27,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildFixture, loadBaseSquad, S6_SEASON, type FixtureSpec, type SquadId, type TeamSpec } from './s6-balance/fixtures.ts'
-import { playOne, type EngineId, type MatchRow } from './s6-balance/core.ts'
+import { buildFixture, EXTRA_WORLD_CLUBS, loadBaseSquad, S6_SEASON, type FixtureSpec, type SquadId, type TeamSpec } from './s6-balance/fixtures.ts'
+import { playOne, flowVersion, type FastMode, type EngineId, type MatchRow } from './s6-balance/core.ts'
 import {
   absoluteChecks,
   dataHash,
@@ -98,6 +98,10 @@ export const SCENARIOS: ScenarioDef[] = [
 ]
 
 export function scenarioById(id: string): ScenarioDef {
+  if (Object.hasOwn(EXTRA_WORLD_CLUBS, id)) {
+    const squad = id as keyof typeof EXTRA_WORLD_CLUBS
+    return { id, label: EXTRA_WORLD_CLUBS[squad], squad, awayScale: 1, pairsStage1: 50, pairsStage2: 100, note: '真实俱乐部阵容镜像' }
+  }
   const found = SCENARIOS.find((scenario) => scenario.id === id)
   if (!found) throw new Error(`未知场景：${id}`)
   return found
@@ -127,7 +131,7 @@ function teamB(scenario: ScenarioDef): TeamSpec {
 }
 
 /** leg 0 = A 队主场；leg 1 = A 队客场（主客场互换）。 */
-function specFor(scenario: ScenarioDef, leg: 0 | 1): FixtureSpec {
+export function specFor(scenario: ScenarioDef, leg: 0 | 1): FixtureSpec {
   const home = leg === 0 ? TEAM_A : teamB(scenario)
   const away = leg === 0 ? teamB(scenario) : TEAM_A
   return { home, away, squad: scenario.squad, season: S6_SEASON }
@@ -136,14 +140,14 @@ function specFor(scenario: ScenarioDef, leg: 0 | 1): FixtureSpec {
 /* ------------------------------ 单场执行 ------------------------------ */
 
 /** 跑一个 (scenario, pair)：两条腿 × 两套引擎 = 4 场。 */
-export function runUnit(scenarioId: string, pair: number, seedBase: number, onRow?: (row: MatchRow) => void): MatchRow[] {
+export function runUnit(scenarioId: string, pair: number, seedBase: number, onRow?: (row: MatchRow) => void, candidate: FastMode = false): MatchRow[] {
   const scenario = scenarioById(scenarioId)
   const seed = seedFor(seedBase, scenario.id, pair)
   const rows: MatchRow[] = []
   for (const leg of [0, 1] as const) {
     const fixture = buildFixture(specFor(scenario, leg))
     for (const engine of ['pes', 'fast'] as const) {
-      const row = playOne(fixture, scenario.id, pair, leg, seed, engine)
+      const row = playOne(fixture, scenario.id, pair, leg, seed, engine, candidate)
       rows.push(row)
       onRow?.(row)
     }
@@ -153,7 +157,7 @@ export function runUnit(scenarioId: string, pair: number, seedBase: number, onRo
 
 /* ------------------------------ 子进程模式 ------------------------------ */
 
-type Chunk = { seedBase: number; units: { scenario: string; pair: number }[] }
+type Chunk = { candidate: FastMode; seedBase: number; units: { scenario: string; pair: number }[] }
 
 function runChild(): void {
   const chunkFile = argValue('chunk')
@@ -169,7 +173,7 @@ function runChild(): void {
   loadBaseSquad('mirror65')
   if (chunk.units.some((unit) => scenarioById(unit.scenario).squad === 'world')) loadBaseSquad('world')
   for (const unit of chunk.units) {
-    const rows = runUnit(unit.scenario, unit.pair, chunk.seedBase)
+    const rows = runUnit(unit.scenario, unit.pair, chunk.seedBase, undefined, chunk.candidate)
     fs.appendFileSync(partFile, rows.map((row) => JSON.stringify(row)).join('\n') + '\n')
     done++
     if (done % 2 === 0 || done === chunk.units.length) {
@@ -206,7 +210,7 @@ function intOption(name: string, fallback: number): number {
 }
 
 function maxWorkers(): number {
-  const cpus = Math.max(1, os.cpus()?.length ?? 1)
+  const cpus = Math.max(1, os.availableParallelism())
   // 默认 4（12 核机器只占 1/3，留出余量给其他人的进程）；显式 --workers 最多 6，
   // 上限仍是 AGENTS.md 的「逻辑 CPU 一半」，避免默认值把整台机器占满。
   return Math.max(1, Math.min(4, Math.floor(cpus / 2)))
@@ -214,32 +218,205 @@ function maxWorkers(): number {
 
 /** 显式 --workers 的上限：AGENTS.md 的逻辑 CPU 一半，最宽到 6。 */
 function workerCap(): number {
-  const cpus = Math.max(1, os.cpus()?.length ?? 1)
+  const cpus = Math.max(1, os.availableParallelism())
   return Math.max(1, Math.min(6, Math.floor(cpus / 2)))
 }
 
 /* ------------------------------ 原始记录 ------------------------------ */
 
+// Only the parent owns the lock. Never try to take over a stale lock: surviving
+// workers could still be appending records after a coordinator crash.
+function acquireOutLock(outDir: string): void {
+  const lockPath = path.join(outDir, '.lock')
+  const owner = JSON.stringify({ pid: process.pid, host: os.hostname(), startedAt: new Date().toISOString() })
+  try {
+    fs.writeFileSync(lockPath, owner, { flag: 'wx' })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    throw new Error(`Output locked: ${lockPath}. Wait for the coordinator or choose a new --out.`)
+  }
+  process.once('exit', () => {
+    try {
+      if (fs.readFileSync(lockPath, 'utf8') === owner) fs.unlinkSync(lockPath)
+    } catch { /* Do not touch an inaccessible or replaced lock. */ }
+  })
+}
+
+const FINGERPRINT_VERSION = 2
+const MANIFEST_FILE = 'manifest.json'
+
+/**
+ * 参与「原始记录是否仍有效」判定的仿真输入：直接读文件内容哈希，因此未提交的改动也会改变指纹。
+ * 刻意不用 `git status` / commit 做指纹（未提交状态下会漂移，且覆盖不到 worktree 之外的改动）。
+ */
+const SIM_SOURCE_PATHS = [
+  'src/game',
+  'server/match-job.ts',
+  'scripts/s6-balance/fixtures.ts',
+  'scripts/s6-balance/core.ts',
+  'scripts/s6-engine-balance.ts',
+]
+
+type SourceHash = { path: string; sha256: string; bytes: number }
+
+type RawManifest = {
+  candidate: FastMode
+  fingerprintVersion: number
+  fingerprint: string
+  seed: number
+  scenarios: { id: string; squad: string; awayScale: number }[]
+  sources: SourceHash[]
+  createdAt: string
+  note: string
+}
+
+function collectFiles(absoluteDir: string, relativeDir: string, out: string[]): void {
+  for (const entry of fs.readdirSync(absoluteDir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue
+    const relative = `${relativeDir}/${entry.name}`
+    if (entry.isDirectory()) {
+      if (entry.name === 'node_modules') continue
+      collectFiles(path.join(absoluteDir, entry.name), relative, out)
+    } else if (entry.isFile()) {
+      out.push(relative)
+    }
+  }
+}
+
+function sourceHashes(): SourceHash[] {
+  const files: string[] = []
+  for (const relative of SIM_SOURCE_PATHS) {
+    const absolute = path.join(repoRoot, relative)
+    if (!fs.existsSync(absolute)) continue
+    if (fs.statSync(absolute).isDirectory()) collectFiles(absolute, relative, files)
+    else files.push(relative)
+  }
+  return files
+    .map((relative) => {
+      const buffer = fs.readFileSync(path.join(repoRoot, relative))
+      return { path: relative, sha256: crypto.createHash('sha256').update(buffer).digest('hex'), bytes: buffer.length }
+    })
+    .sort((a, b) => a.path.localeCompare(b.path))
+}
+
+function buildManifest(seedBase: number, candidate: FastMode): RawManifest {
+  const sources = sourceHashes()
+  const scenarios = SCENARIOS.map((scenario) => ({ id: scenario.id, squad: scenario.squad, awayScale: scenario.awayScale }))
+  const fingerprint = crypto
+    .createHash('sha256')
+    .update(JSON.stringify({
+      candidate,
+      version: FINGERPRINT_VERSION,
+      seed: seedBase,
+      scenarios,
+      sources: sources.map((source) => [source.path, source.sha256]),
+    }))
+    .digest('hex')
+  return {
+    candidate,
+    fingerprintVersion: FINGERPRINT_VERSION,
+    fingerprint,
+    seed: seedBase,
+    scenarios,
+    sources,
+    createdAt: new Date().toISOString(),
+    note: '原始记录指纹 = 仿真源文件内容哈希（含未提交改动）+ seed + 场景定义；指纹不一致的 raw 拒绝复用。',
+  }
+}
+
+function rawPartFiles(rawDir: string): string[] {
+  return fs.existsSync(rawDir) ? fs.readdirSync(rawDir).filter((file) => file.endsWith('.jsonl')).sort() : []
+}
+
+function ensureRawManifest(rawDir: string, manifest: RawManifest): void {
+  const file = path.join(rawDir, MANIFEST_FILE)
+  if (fs.existsSync(file)) {
+    const saved: RawManifest = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (saved.fingerprint === manifest.fingerprint) return
+    throw new Error('Simulation fingerprint mismatch. Use a fresh --out for this source/seed.')
+  }
+  if (rawPartFiles(rawDir).length) throw new Error('Unversioned raw data. Use a fresh --out.')
+  fs.writeFileSync(file, JSON.stringify(manifest, null, 2), { flag: 'wx' })
+}
+
 const rowKey = (row: MatchRow): string => `${row.scenario}|${row.pair}|${row.leg}|${row.engine}`
 
-function loadRawRows(rawDir: string): MatchRow[] {
-  if (!fs.existsSync(rawDir)) return []
-  const rows = new Map<string, MatchRow>()
-  for (const file of fs.readdirSync(rawDir)) {
-    if (!file.endsWith('.jsonl')) continue
+function isValidRow(value: unknown): value is MatchRow {
+  const row = value as Partial<MatchRow> | null
+  return !!row && typeof row === 'object'
+    && typeof row.scenario === 'string' && row.scenario.length > 0
+    && (row.engine === 'pes' || row.engine === 'fast')
+    && (row.leg === 0 || row.leg === 1)
+    && typeof row.pair === 'number' && Number.isInteger(row.pair) && row.pair >= 0
+    && typeof row.seed === 'number'
+    && typeof row.score?.home === 'number' && typeof row.score?.away === 'number'
+    && !!row.stats?.home && !!row.stats?.away
+}
+
+const canonical = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    return Object.fromEntries(Object.keys(record).sort().map((key) => [key, canonical(record[key])]))
+  }
+  return value
+}
+
+type RawLoad = { rows: MatchRow[]; duplicates: number; invalid: number }
+
+// Only identical duplicates are safe to collapse. Never pick a winner on conflict.
+function loadRawRows(rawDir: string, seedBase: number): RawLoad {
+  const out: RawLoad = { rows: [], duplicates: 0, invalid: 0 }
+  if (!fs.existsSync(rawDir)) return out
+  const byKey = new Map<string, { row: MatchRow; json: string }>()
+  for (const file of rawPartFiles(rawDir)) {
     const text = fs.readFileSync(path.join(rawDir, file), 'utf8')
     for (const line of text.split('\n')) {
       if (!line.trim()) continue
+      let parsed: unknown
       try {
-        const row = JSON.parse(line) as MatchRow
-        if (!row.scenario || !row.engine) continue
-        rows.set(rowKey(row), row)
+        parsed = JSON.parse(line)
       } catch {
-        // 崩溃时可能留下半行；忽略，靠 resume 重跑该对。
+        out.invalid++
+        continue
       }
+      if (!isValidRow(parsed)) {
+        out.invalid++
+        continue
+      }
+      if (parsed.seed !== seedFor(seedBase, parsed.scenario, parsed.pair)) {
+        throw new Error(`Seed mismatch for ${rowKey(parsed)} in ${file}`)
+      }
+      const key = rowKey(parsed)
+      const json = JSON.stringify(canonical(parsed))
+      const prior = byKey.get(key)
+      if (!prior) {
+        byKey.set(key, { row: parsed, json })
+        continue
+      }
+      out.duplicates++
+      if (prior.json === json) continue
+      throw new Error(`Conflicting duplicate for ${key} in ${file}; refusing to mix input data.`)
     }
   }
-  return [...rows.values()]
+  out.rows = [...byKey.values()].map((entry) => entry.row)
+  return out
+}
+
+type UnitGroup = { scenario: string; pair: number; rows: MatchRow[] }
+
+function completeUnits(rows: MatchRow[]): UnitGroup[] {
+  const byUnit = new Map<string, UnitGroup>()
+  for (const row of rows) {
+    const key = `${row.scenario}|${row.pair}`
+    const unit = byUnit.get(key) ?? { scenario: row.scenario, pair: row.pair, rows: [] as MatchRow[] }
+    unit.rows.push(row)
+    byUnit.set(key, unit)
+  }
+
+  return [...byUnit.values()]
+    .filter((unit) => unit.rows.length === 4)
+    .sort((a, b) => a.scenario.localeCompare(b.scenario) || a.pair - b.pair)
 }
 
 function gitInfo(): { commit: string; branch: string; dirty: boolean } {
@@ -261,10 +438,13 @@ async function main(): Promise<void> {
     return
   }
   const startedAt = Date.now()
+  const previous = (['v1', 'v2', 'v3', 'v4'] as const).filter(v => hasFlag(`candidate-${v}`))
+  if (previous.length + Number(hasFlag('candidate')) > 1) throw new Error('Select a single FAST candidate')
+  const candidate: FastMode = previous[0] ?? hasFlag('candidate')
   const seedBase = intOption('seed', 20261218)
   const stage = intOption('stage', 1)
   if (stage !== 1 && stage !== 2) throw new Error('--stage 只支持 1 或 2')
-  const only = (argValue('only') ?? '').split(',').map((value) => value.trim()).filter(Boolean)
+  const only = [...new Set((argValue('only') ?? '').split(',').map((value) => value.trim()).filter(Boolean))]
   const outArg = argValue('out')
   const outDir = path.resolve(repoRoot, outArg ?? DEFAULT_OUT)
   const defaultOut = path.resolve(DEFAULT_OUT)
@@ -275,6 +455,8 @@ async function main(): Promise<void> {
   const summaryFile = `summary${fileSuffix}.json`
   const rawDir = path.join(outDir, 'raw')
   const tmpDir = path.join(outDir, '.tmp')
+  fs.mkdirSync(outDir, { recursive: true })
+  acquireOutLock(outDir)
   fs.mkdirSync(rawDir, { recursive: true })
   fs.mkdirSync(tmpDir, { recursive: true })
 
@@ -288,19 +470,13 @@ async function main(): Promise<void> {
   const workers = Math.min(intOption('workers', maxWorkers()), workerCap())
   const ignoreRaw = hasFlag('ignore-raw')
   const summarizeOnly = hasFlag('summarize')
-  const priorRows = ignoreRaw ? [] : loadRawRows(rawDir)
-  const complete = new Set<string>()
-  if (!ignoreRaw) {
-    const byUnit = new Map<string, Set<string>>()
-    for (const row of priorRows) {
-      const key = `${row.scenario}|${row.pair}`
-      const set = byUnit.get(key) ?? new Set<string>()
-      set.add(`${row.leg}|${row.engine}`)
-      byUnit.set(key, set)
-    }
-    for (const [key, legs] of byUnit) if (legs.size === 4) complete.add(key)
-  }
-
+  // Only allow historical, unversioned runs to be re-rendered, never extended.
+  const legacyDigest = !candidate && summarizeOnly && !fs.existsSync(path.join(rawDir, MANIFEST_FILE)) && rawPartFiles(rawDir).length > 0
+  const manifest = legacyDigest ? null : buildManifest(seedBase, candidate)
+  if (manifest) ensureRawManifest(rawDir, manifest)
+  if (ignoreRaw && rawPartFiles(rawDir).length) throw new Error('--ignore-raw requires a fresh --out')
+  const priorRows = ignoreRaw ? [] : loadRawRows(rawDir, seedBase).rows
+  const complete = new Set(completeUnits(priorRows).map(unit => `${unit.scenario}|${unit.pair}`))
   const pending: { scenario: string; pair: number }[] = []
   for (const scenario of scenarios) {
     for (let pair = 0; pair < scenario.pairs; pair++) {
@@ -308,7 +484,7 @@ async function main(): Promise<void> {
     }
   }
   const totalUnits = scenarios.reduce((sum, scenario) => sum + scenario.pairs, 0)
-  console.log(`[S6 双引擎] stage ${stage} · seed ${seedBase} · 场景 ${scenarios.length} · 对 ${totalUnits}`)
+  console.log(`[S6 双引擎] FAST=${candidate ? 'v' + flowVersion(candidate) : 'current'} · stage ${stage} · seed ${seedBase} · 场景 ${scenarios.length} · 对 ${totalUnits}`)
   console.log(`[S6 双引擎] 每对 4 场（2 腿 × 2 引擎），预期 ${totalUnits * 4} 场 = 每引擎 ${totalUnits * 2} 场`)
   console.log(`[S6 双引擎] 已有完整对 ${totalUnits - pending.length}，待跑 ${pending.length} 对 · workers ${workers} · 输出 ${path.relative(repoRoot, outDir)}`)
   if (only.length) console.log(`[S6 双引擎] 仅运行：${scenarios.map((scenario) => scenario.id).join(', ')}`)
@@ -318,7 +494,7 @@ async function main(): Promise<void> {
   }
 
   if (pending.length && !summarizeOnly) {
-    const chunks: Chunk[] = Array.from({ length: workers }, () => ({ seedBase, units: [] }))
+    const chunks: Chunk[] = Array.from({ length: workers }, () => ({ candidate, seedBase, units: [] }))
     pending.forEach((unit, index) => chunks[index % workers].units.push(unit))
     const active = chunks.filter((chunk) => chunk.units.length)
     const chunkFiles = active.map((chunk, index) => {
@@ -331,15 +507,34 @@ async function main(): Promise<void> {
 
   if (summarizeOnly) console.log(`[S6 双引擎] --summarize：跳过仿真，直接用已有 ${pending.length ? `${pending.length} 对未完成` : '全部'}原始记录重算聚合`)
 
-  const rows = loadRawRows(rawDir)
+  if (manifest) ensureRawManifest(rawDir, buildManifest(seedBase, candidate))
+  const loaded = loadRawRows(rawDir, seedBase)
+  const requested = new Map(scenarios.map((scenario) => [scenario.id, scenario]))
+
+  const inScope = (row: MatchRow): boolean => {
+    const scenario = requested.get(row.scenario)
+    return !!scenario && row.pair < scenario.pairs
+  }
+  const scopedRows = loaded.rows.filter(inScope)
+
+  const units = completeUnits(scopedRows)
+  const rows = units.flatMap((unit) => unit.rows)
+  const skippedScenarios: string[] = []
   const summaries: ScenarioEngineSummary[] = []
   for (const scenario of scenarios) {
+    const scenarioRows = rows.filter((row) => row.scenario === scenario.id)
+
+    if (!scenarioRows.length) {
+      skippedScenarios.push(scenario.id)
+      continue
+    }
     for (const engine of ['pes', 'fast'] as const) {
-      const subset = rows.filter((row) => row.scenario === scenario.id && row.engine === engine)
+      const subset = scenarioRows.filter((row) => row.engine === engine)
+      if (!subset.length) continue
       summaries.push(summarizeScenarioEngine(subset, scenario.id, engine))
     }
   }
-  const deltas = dualEngineDeltas(rows.filter((row) => scenarios.some((scenario) => scenario.id === row.scenario)), scenarios.map((scenario) => scenario.id))
+  const deltas = dualEngineDeltas(rows, scenarios.map(scenario => scenario.id), candidate ? 'seed' : 'leg')
   const checks = absoluteChecks(
     summaries,
     (scenario) => scenario === 'mirror65' || scenario === 'world',
@@ -372,7 +567,7 @@ async function main(): Promise<void> {
     stage,
     seed: seedBase,
     workers,
-    cpuCount: os.cpus()?.length ?? 1,
+    cpuCount: os.availableParallelism(),
     node: process.version,
     platform: `${os.platform()} ${os.release()}`,
     wallTimeSeconds: Math.round(wall * 10) / 10,
@@ -386,6 +581,8 @@ async function main(): Promise<void> {
       commit: facts.commit,
       branch: facts.branch,
       dirtyWorkingTree: facts.dirtyWorkingTree,
+      candidate,
+      rawFingerprint: manifest?.fingerprint ?? null,
       fixtureWorldSeed: 2024,
       season: S6_SEASON,
       seed: facts.seed,
@@ -402,13 +599,20 @@ async function main(): Promise<void> {
       engineParams: {
         pes: 'new PesGame({seed,home,away,knockout:false,durationSeconds:900,offside:true,environment,noInjuries:false,metrics:true}) + PesEngine.simulate()',
         fast: 'new MatchEngine({seed,home,away,knockout:false,durationSeconds:900,offside:true,recordPlayback:false,rulesVersion:2,keeperOnTargetXg:true,homeAtmosphereScale:0.5,rebalanceV2:true,normalShotGoalBase:0.28})',
+        fastFlowVersion: flowVersion(candidate) ?? null,
         source: 'server/match-job.ts computeMatchJobWithTrace（live→PES / AI→rulesVersion 2）',
       },
-      knownGap: '结果描述分支 feat/s6-next-season HEAD ea2999a；父仓库当时有 24 个未提交修改（match/engine.ts、resolution.ts、highlight-3d.ts 等），worktree 看不到，未纳入本次结果。',
+      knownGap: legacyDigest ? 'Historical raw records have no source fingerprint.' : null,
     },
     dataHash: hash,
     counts: {
-      totalRows: rows.length,
+      totalRows: loaded.rows.length,
+      aggregatedRows: rows.length,
+      expectedRows: totalUnits * 4,
+      completeUnits: units.length,
+      invalidLines: loaded.invalid,
+      duplicateRows: loaded.duplicates,
+      skippedScenarios,
       expectedUnits: totalUnits,
       missing,
       byScenario: Object.fromEntries(scenarios.map((scenario) => [scenario.id, {
@@ -478,13 +682,14 @@ export function renderDigest(summary: {
   lines.push(`- 真实跑批结束于 ${String(summary.meta.generatedAt)}；本文件由同批原始记录重渲染于 ${String(summary.meta.renderedAt)}（不重跑仿真）`)
   lines.push(`- 墙钟：${String(summary.meta.wallTimeSeconds)}s；逐场记录 ${summary.counts.totalRows} 条；dataHash \`${summary.dataHash}\``)
   lines.push(`- 缺失：${summary.counts.missing.length ? summary.counts.missing.join('；') : '无'}`)
-  lines.push(`- 已知缺口：${String(summary.meta.knownGap)}`)
+  if (summary.meta.knownGap) lines.push(`- 已知缺口：${String(summary.meta.knownGap)}`)
   const notes = summary.meta.notes as string[] | undefined
   if (notes?.length) for (const note of notes) lines.push(`- 重渲染说明：${note}`)
   lines.push('')
   lines.push('引擎参数（对齐 `server/match-job.ts`）：')
   lines.push('')
   const params = summary.meta.engineParams as Record<string, string>
+  if (params.fastFlowVersion) lines.push(`- FAST candidate: v${params.fastFlowVersion} (paired by seed)`)
   lines.push(`- PES：\`${params.pes}\``)
   lines.push(`- fast：\`${params.fast}\``)
   lines.push('')

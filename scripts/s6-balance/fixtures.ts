@@ -57,7 +57,8 @@ export const FIXTURE_STARTED_AT = 0
 /** 目标赛季：只有 >= 6 才启用 S6 位置综合体 / 温度。 */
 export const S6_SEASON = 6
 
-export type SquadId = 'mirror65' | 'world'
+export const EXTRA_WORLD_CLUBS = { 'world-04': 'd2n_04', 'world-08': 'd2n_08', 'world-12': 'd2n_12' } as const
+export type SquadId = 'mirror65' | 'world' | keyof typeof EXTRA_WORLD_CLUBS
 
 export type Squad = {
   roster: Player[]
@@ -94,10 +95,16 @@ export function isGoalkeeperPlayer(player: Player): boolean {
   return player.positions.GK > 0
 }
 
-let cachedWorld: ReturnType<typeof createWorldGame> | null = null
-function worldGame(): ReturnType<typeof createWorldGame> {
-  cachedWorld ??= createWorldGame(FIXTURE_WORLD_SEED, undefined, undefined, FIXTURE_STARTED_AT)
-  return cachedWorld
+const worldSquads = new Map<string, Squad>()
+function worldGame(id: SquadId): Squad {
+  const club = id === 'mirror65' || id === 'world' ? undefined : EXTRA_WORLD_CLUBS[id]
+  const key = club ?? 'default'
+  const cached = worldSquads.get(key)
+  if (cached) return cached
+  const { roster, lineup } = createWorldGame(FIXTURE_WORLD_SEED, club, undefined, FIXTURE_STARTED_AT)
+  const squad = { roster, lineup }
+  worldSquads.set(key, squad)
+  return squad
 }
 
 /**
@@ -108,9 +115,9 @@ function worldGame(): ReturnType<typeof createWorldGame> {
  *   docs/match-engine-attribute-skill-rebalance-plan.md §4.2 的「同 CA、65 比赛评分镜像队」。
  */
 export function loadBaseSquad(id: SquadId): Squad {
-  const game = worldGame()
+  const game = worldGame(id)
   const roster = structuredClone(game.roster)
-  if (id === 'world') {
+  if (id !== 'mirror65') {
     return { roster, lineup: structuredClone(game.lineup) }
   }
   for (const player of roster) {
