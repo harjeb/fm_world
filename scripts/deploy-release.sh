@@ -201,7 +201,10 @@ fi
 
 # 真正停服前再次复核是否有人刚刚上线或进入比赛窗口
 require_no_online_players
-safe_window || { echo "出现新的比赛任务，取消重启"; exit 3; }
+if ! safe_window && [[ $allow_match_window -ne 1 ]]; then
+  echo "出现新的比赛任务，取消重启"
+  exit 3
+fi
 
 # 若启用 --countdown，先向本机在线服务广播全服倒计时横幅，等待倒计时结束后再停服；
 # 若当前线上旧版尚不支持该接口（返回非 200），直接中止而不停服，避免静默跳过倒计时。
