@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.5.2'
+export const APP_VERSION = 'v1.5.3'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,32 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.5.3',
+    date: '2026-12-20',
+    headline: '超级 AI 聊天真实谈交易与跨对话记忆，专项训练综合体新增施工队解锁',
+    summary: '超级 AI 现已结合本队真实阵容与预算在全服聊天中洽谈转会并直接执行报价、竞拍与挂售，同时具备持久记忆且每批连续执教 3 个赛季；绿茵专项训练综合体支持解锁更多施工队并行施工。',
+    items: [
+      {
+        badge: '超级 AI',
+        tone: 'gold',
+        title: '超级 AI 聊天接入真实球队状态，可直接洽谈并执行转会操作',
+        desc: '在全服聊天 @ 超级 AI 讨论球员时，对方会依据真实阵容、缺口与预算回应，合规时可直接发送/调整/撤回正式报价、参与市场竞拍或将本队可售球员放入折价清单，并拥有跨对话持久记忆；同批超级 AI 现连续执教 3 个赛季后再轮换。',
+      },
+      {
+        badge: '俱乐部设施',
+        tone: 'good',
+        title: '绿茵专项训练综合体支持解锁更多施工队',
+        desc: '综合体新增可永久解锁的第 2、3 支施工队，解锁后可同时升级多座不同专项馆，大幅加快设施建设进度。',
+      },
+      {
+        badge: '转会与体验',
+        tone: 'good',
+        title: '新增转会欠款一键还清与综合体倒计时修复',
+        desc: '存在分期转会欠款时，可在首页与转会账本中一键还清以恢复引援；同步修复综合体剩余施工时间偶发显示偏差的问题。',
+      },
+    ],
+  },
   {
     version: 'v1.5.2',
     date: '2026-12-19',

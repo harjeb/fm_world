@@ -183,7 +183,7 @@ import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_LIMIT, CHAT_MENTIO
 import { createChatAssistant, type ChatLlmConfig } from './chat-assistant.ts'
 import { createSuperAiCompleter, type SuperAiCompleter, type SuperAiLlmConfig } from './super-ai-llm.ts'
 import { createSuperAiDirector } from './super-ai.ts'
-import { SUPER_AI_DEFAULT_COUNT, SUPER_AI_NAME, superAiChatAccountId } from '../src/game/super-ai.ts'
+import { SUPER_AI_CHAT_PREFIX, SUPER_AI_DEFAULT_COUNT, SUPER_AI_NAME, superAiChatAccountId } from '../src/game/super-ai.ts'
 import { buildAssistantMatchEvidence } from './chat-assistant-match.ts'
 import { highestPublicCA } from './chat-assistant-public.ts'
 import { assistantEntityCards, type AssistantPublicClub } from './chat-assistant-entities.ts'
@@ -350,6 +350,8 @@ export type AppServer = {
   /** 驱动一次超级AI 赛前决策与定时发言检查（运维 / 测试）。 */
   runSuperAiTick: () => Promise<void>
   runSuperAiBanter: (complete: SuperAiCompleter) => Promise<number>
+  /** 查询某支超级AI 存入 SQLite 的持久化记忆（运维 / 测试）。 */
+  listSuperAiMemories: (clubId: string, options?: { counterpartAccountId?: string; limit?: number; minSeason?: number }) => import('./account-store.ts').SuperAiMemoryRecord[]
 }
 
 const WORLD_FILE = 'world.json'
@@ -1935,6 +1937,47 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       })
     },
     persistWorld: () => persistWorld(),
+    memoryStore: {
+      add: (entry) => accountStore.addSuperAiMemory(entry),
+      list: (clubId, opts) => accountStore.listSuperAiMemories(clubId, opts),
+    },
+    getSpeaker: (accountId) => {
+      if (!accountId || isVacantSeat(accountId)) return undefined
+      const account = db.accounts.find((item) => item.id === accountId)
+      if (!account?.game) return undefined
+      const clubId = ownedClubId(account)
+      const club = clubId ? sharedWorld.world.clubs.find((c) => c.id === clubId) : undefined
+      return {
+        accountId: account.id,
+        clubId,
+        clubName: accountClubName(account) || club?.name || account.username,
+        tier: club?.tier ?? account.game.season?.tier,
+        game: account.game,
+        commitMutation: () => {
+          account.revision++
+          durableRevision.set(account, account.revision)
+          account.updatedAt = now()
+          persistAccount(account)
+          broadcast(account)
+        },
+      }
+    },
+    getMarketClub: (clubId, at) => sharedMarketClubs([clubId], at, true, true)[0],
+    allMarketClubs: (at) => sharedMarketClubs(undefined, at, false, false),
+    worldWindowOpen: () => worldWindowOpen(),
+    onMarketBid: (chargedFee) => {
+      if (chargedFee) {
+        persistWorld({ world: false, teams: false, matchBook: false })
+        persistMarket()
+      } else {
+        persistMarket({ incremental: true, parts: ['auctions'] })
+      }
+      broadcastMarket()
+    },
+    onSaleListChanged: () => {
+      sharedTeamsPublicVersion++
+      persistWorld()
+    },
   })
   let cachedSharedPlayerIndex: { key: string; byId: Map<string, Player> } | null = null
   function resolveSharedPlayer(playerId: string): Player | undefined {
@@ -4023,7 +4066,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       persistAccount(account)
     }
     appendPublicChat(message)
-    const coach = superAiDirector.clubIds().find(id => mentions.some(m => m.accountId === superAiChatAccountId(id)))
+    const activeSuperIds = new Set(superAiDirector.clubIds())
+    const coach = mentions
+      .map((m) => (m.accountId.startsWith(SUPER_AI_CHAT_PREFIX) ? m.accountId.slice(SUPER_AI_CHAT_PREFIX.length) : ''))
+      .find((id) => Boolean(id) && activeSuperIds.has(id))
     const assistant = assistantTokens.length
       ? answerChatQuestion(account, message.text, assistantTokens, share)
       : coach ? superAiDirector.reply(coach, message, chatMessages) : undefined
@@ -4160,6 +4206,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (!sharedWorld.world.clubs.some(club => club.id === teamId) || !canonical?.players.some((player) => player.id === playerId) || db.accounts.some(other => other.game.roster.some(player => player.id === playerId))) {
       return { status: 400, payload: { ok: false, error: '球员不在该球队' } }
     }
+    const boughtName = canonical.players.find((player) => player.id === playerId)?.name ?? playerId
     const previousTeams = account.game.aiTeams
     const staged = structuredClone(account.game)
     staged.aiTeams = [structuredClone(canonical)]
@@ -4189,6 +4236,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (mirroredSeller?.saleReplacementCredits) seller.saleReplacementCredits = mirroredSeller.saleReplacementCredits
         if (mirroredSeller?.starterSales) seller.starterSales = mirroredSeller.starterSales
       }
+      superAiDirector.recordTransferEvent({
+        clubId: teamId,
+        counterpartAccountId: account.id,
+        counterpartClubId: ownedClubId(account) ?? '',
+        counterpartName: accountClubName(account) || account.username,
+        summary: `${accountClubName(account) || account.username}以 ${Math.round(offer).toLocaleString()} 从我队签走了${boughtName}`,
+        data: { type: 'sold_to_human', playerId, playerName: boughtName, amount: offer },
+        importance: 3,
+      })
       publishAccountDeal(account)
       persistWorld()
       publishClub(account)
@@ -4237,6 +4293,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (!accept) {
       // 拒绝报价不会改动世界/AI名册/阵容，且 respondToOffer 在 accept=false 时不会中途失败，无需整库 structuredClone 与 publishClub。
       const result = respondToOffer(account.game, offerId, false, at, undefined, serverSeason(), markNotForSale, settledWorldRound(), account.id)
+      if (result.ok && offer) {
+        superAiDirector.recordTransferEvent({
+          clubId: offer.clubId,
+          counterpartAccountId: account.id,
+          counterpartClubId: ownedClubId(account) ?? '',
+          counterpartName: accountClubName(account) || account.username,
+          summary: `${accountClubName(account) || account.username}拒绝了我队对${offer.playerName}的 ${offer.amount.toLocaleString()} 报价${markNotForSale ? '，并将其设为非卖品' : ''}`,
+          data: { type: 'offer_rejected', offerId: offer.id, playerId: offer.playerId, playerName: offer.playerName, amount: offer.amount, markNotForSale },
+          importance: 3,
+          at,
+        })
+      }
       if (result.ok || result.withdrawn || result.stateChanged) {
         account.revision++
         account.lastUserRevision = account.revision
@@ -4259,6 +4327,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       : undefined
     const result = respondToOffer(staged, offerId, true, at, stagedBuyer, serverSeason(), markNotForSale, settledWorldRound(), account.id)
     if (result.ok) {
+      if (offer) {
+        superAiDirector.recordTransferEvent({
+          clubId: offer.clubId,
+          counterpartAccountId: account.id,
+          counterpartClubId: ownedClubId(account) ?? '',
+          counterpartName: accountClubName(account) || account.username,
+          summary: `${accountClubName(account) || account.username}接受了我队对${offer.playerName}的 ${offer.amount.toLocaleString()} 报价，交易达成`,
+          data: { type: 'offer_accepted', offerId: offer.id, playerId: offer.playerId, playerName: offer.playerName, amount: offer.amount },
+          importance: 3,
+          at,
+        })
+      }
       if (offer && stagedBuyer) {
         sharedWorld.teams![stagedBuyer.id] = stagedBuyer.team
         sharedWorld.aiClubs![stagedBuyer.id] = stagedBuyer.state
@@ -4471,6 +4551,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     })
     if (res.session.stage === 'agreed') {
       commitStagedTeamToWorld(account, ctx.game, teamId, ctx.previousTeams, source)
+      superAiDirector.recordTransferEvent({
+        clubId: teamId,
+        counterpartAccountId: account.id,
+        counterpartClubId: ownedClubId(account) ?? '',
+        counterpartName: accountClubName(account) || account.username,
+        summary: `${accountClubName(account) || account.username}通过转会谈判签走了我队${player.name}`,
+        data: { type: 'negotiation_sold_to_human', playerId: player.id, playerName: player.name },
+        importance: 3,
+        at,
+      })
     } else {
       account.game.negotiationSessions = ctx.game.negotiationSessions
       account.game.transferLedger = ctx.game.transferLedger
@@ -7797,7 +7887,24 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         season: serverSeason(),
         round: settledWorldRound(),
       })
-      if (res.ok) syncAccountMutation(account, res.status === 'accepted', reqClientSource)
+      if (res.ok) {
+        syncAccountMutation(account, res.status === 'accepted', reqClientSource)
+        if (offer) {
+          superAiDirector.recordTransferEvent({
+            clubId: offer.clubId,
+            counterpartAccountId: account.id,
+            counterpartClubId: ownedClubId(account) ?? '',
+            counterpartName: accountClubName(account) || account.username,
+            summary: res.status === 'accepted'
+              ? `接受了${accountClubName(account) || account.username}对${offer.playerName}的还价并达成交易`
+              : res.status === 'withdrawn'
+                ? `与${accountClubName(account) || account.username}就${offer.playerName}还价谈崩并撤回报价`
+                : `与${accountClubName(account) || account.username}就${offer.playerName}还价继续拉锯`,
+            data: { type: 'offer_counter', offerId: offer.id, playerId: offer.playerId, status: res.status },
+            importance: res.status === 'accepted' ? 3 : 2,
+          })
+        }
+      }
       await sendSlimActionReply(
         res.ok ? 200 : 400,
         res,
@@ -10680,6 +10787,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     runMarketTick: aiAuctionTick,
     runSuperAiTick: () => superAiDirector.tick(),
     runSuperAiBanter: superAiDirector.banter,
+    listSuperAiMemories: (clubId, opts) => accountStore.listSuperAiMemories(clubId, opts),
   }
 }
 
