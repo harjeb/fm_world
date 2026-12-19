@@ -502,6 +502,11 @@ export class PesMatch {
     return !!this.rules.simV2
   }
 
+  // Keep the geometry-only reference simulation on its original keeper decisions.
+  private get keeperDistribution(): boolean {
+    return this.v2 || this.contact !== null
+  }
+
   /** 前场推进与反回传决策修复开关（旧快照与原生对照保持 false）。 */
   private get forwardProgression(): boolean {
     return this.v2 && this.rules.forwardProgression === true
@@ -1711,7 +1716,9 @@ export class PesMatch {
     const distPref = this.pref(p, 'gkDistribution')
     const quick = this.pref(p, 'gkQuickRelease')
     // 若门将身前仍有贴脸逼抢的对手（如刚门前没收来不及退开），封堵该方向近传；无安全路线时直接大脚越顶
-    const blockers = opps.filter((o) => dist(o.pos, p.pos) < 5.5 * K && (o.pos.x - p.pos.x) * t.dir > -1.0 * K)
+    const blockers = this.keeperDistribution
+      ? opps.filter((o) => dist(o.pos, p.pos) < 5.5 * K && (o.pos.x - p.pos.x) * t.dir > -1.0 * K)
+      : []
     let best: PesPlayer | null = null
     let bs = 0.28
     if (t.tactics.instructions) p.bias = this.tacticBias(p, 'passing')
@@ -3369,7 +3376,7 @@ export class PesMatch {
       const ip = owner ? { x: owner.pos.x + owner.vel.x * 0.55, y: owner.pos.y + owner.vel.y * 0.55 }
         : this.predictBall(0.5)
       // 足球规则：对方门将在本方禁区抱球/发球时，逼抢球员必须退开至安全距离（≥ 8.5m），不得贴脸 0.4m 堵门将出球
-      if (owner && owner.role === 'GK') {
+      if (this.keeperDistribution && owner?.role === 'GK') {
         const g = this.goalOf(t)
         const away = norm(g.x - owner.pos.x, g.y - owner.pos.y)
         const lateral = t.presser2 === p.pid ? (p.pos.y >= owner.pos.y ? 5.5 * K : -5.5 * K) : 0
@@ -3691,17 +3698,17 @@ export class PesMatch {
     const inPossShift = this.tacticalMechanics ? (4.5 + 5.0 * effLine) : (3 + 8 * effLine)
     lx += K * (inPoss ? inPossShift : -(2 + 6 * (1 - tac.press)))
 
-    // 新指令的防线纵深：低防线整条后撤并收紧中后场纵深、高防线在球处中前场时整体前压，球进本方半场后随球回收保护身后。
-    if (v2 && !inPoss) {
-      const depth = K * (rawLine - 0.5) * 2 * this.tacticsParams.lineDepth * (t.lineBias ?? 1)
-      if (this.tacticalMechanics && depth < 0) {
+    // The classic line slider needs a target shift too: lineX only caps forward movement.
+    if (!inPoss && (v2 || this.rules.sliderLineDepth)) {
+      const depth = K * (rawLine - 0.5) * 2 * this.tacticsParams.lineDepth * (v2 ? (t.lineBias ?? 1) : 1)
+      if (v2 && !this.tacticalMechanics) {
+        lx += depth * (p.line <= 0.35 ? 1 : p.line <= 0.55 ? 0.6 : 0.15)
+      } else if (depth < 0) {
         // 低位防守优先压缩中场与后卫线之间的肋部/弧顶空当，避免后卫单独退进禁区把越位线拖深。
         lx += depth * (p.line <= 0.35 ? 0.72 : p.line <= 0.55 ? 1.05 : 0.55)
-      } else if (this.tacticalMechanics && depth > 0) {
+      } else {
         const highScale = clamp01((bxt + 18 * K) / (26 * K))
         lx += depth * highScale * (p.line <= 0.35 ? 0.78 : p.line <= 0.55 ? 0.65 : 0.20)
-      } else {
-        lx += depth * (p.line <= 0.35 ? 1 : p.line <= 0.55 ? 0.6 : 0.15)
       }
     }
 
@@ -4307,10 +4314,11 @@ export class PesMatch {
     b.owner = -1
     b.x = p.pos.x + u.x * 0.55
     b.y = p.pos.y + u.y * 0.55
-    b.z = p.role === 'GK' ? 1.05 : 0.5
+    const keeperPunt = this.keeperDistribution && p.role === 'GK'
+    b.z = keeperPunt ? 1.05 : 0.5
     b.vx = u.x * 21
     b.vy = u.y * 21
-    b.vz = p.role === 'GK' ? 9.8 : 9.0
+    b.vz = keeperPunt ? 9.8 : 9.0
     b.spin = 0
     const high = !b.restartStart && this.teams[1 - p.ti].players.some((q) => this.headerClearer(q, { x: tx, y: ty }))
     b.meta = { type: 'clear', from: p.pid, ...(high ? { defensiveHigh: true } : {}), ...(b.restartStart ? { setPiece: true } : {}) }
@@ -4538,6 +4546,13 @@ export class PesMatch {
     )
       return
     if (b.owner >= 0 || b.frozen || b.z > 1.9) return
+
+    // A keeper's punt passes through trapping height on its way up. Only protect
+    // the launch, not the descent or a later bounce after the kicker's recovery.
+    if (this.rules.keeperPuntProtection && b.meta?.type === 'clear' && b.vz > 0) {
+      const kicker = this.players[b.meta.from]
+      if (kicker?.role === 'GK' && kicker.noClaim > 0) return
+    }
 
     const sp = len(b.vx, b.vy)
     // 结算已经判了结果的球：该拿球的人拿得到，别人在这段时间里拿不到

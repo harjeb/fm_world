@@ -456,6 +456,10 @@ export interface PesRules {
   fullbackDefTuck?: boolean
   /** 修正开球纵坐标镜像与自由球等距争抢的主队偏置；旧快照缺省保持原行为。 */
   symmetricKickoffTieBreak?: boolean
+  /** Protect the initial ascent of a keeper's punt from ground control. */
+  keeperPuntProtection?: boolean
+  /** Apply defensive depth to classic sliders as well as explicit team instructions. */
+  sliderLineDepth?: boolean
   /**
    * PES 平衡性校准版本（opt-in，`GAME_RULES` / `NATIVE_RULES` 都不设置）：
    * 运动能力高分段软上限 + 过人摆脱连续化 + 结算内核近距禁区空间曲线与射正项重新居中。
@@ -494,6 +498,8 @@ export const GAME_RULES: PesRules = {
   boxFinishingV2: true,
   fullbackDefTuck: true,
   symmetricKickoffTieBreak: true,
+  keeperPuntProtection: true,
+  sliderLineDepth: true,
 }
 
 /** 刚开出的定位球 / 重开球：发球人按对应规则强制出球（不能违例直接带球）。 */
