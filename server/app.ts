@@ -561,6 +561,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     aiClubs: loadedWorld?.aiClubs,
     aiRound: loadedWorld?.aiRound,
     matchBook: loadedWorld?.matchBook,
+    superAi: loadedWorld?.superAi,
   }
   if (sharedWorld.world) {
     ensureWorldCalendar(sharedWorld.world)
