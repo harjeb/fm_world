@@ -237,7 +237,7 @@ PY
   }
   trap clear_countdown_on_abort EXIT INT TERM
   sleep "$countdown"
-  if ! safe_window; then
+  if ! safe_window && [[ $allow_match_window -ne 1 ]]; then
     echo "倒计时期间进入比赛窗口，取消重启并清除倒计时横幅"
     exit 3
   fi
