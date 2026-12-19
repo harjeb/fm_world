@@ -36,7 +36,7 @@ for (const scenario of scenarios) {
         const { home, away } = stats
         const goals = score.home + score.away
         console.log(JSON.stringify({
-          scenario: scenario.id, pair, leg, seed, candidate, version: engine.state.fastFlowVersion ?? 0, ms, goals,
+          scenario: scenario.id, pair, leg, seed, candidate, ms, goals,
           home: score.home, away: score.away,
           shots: home.shots + away.shots,
           onTarget: home.shotsOnTarget + away.shotsOnTarget,

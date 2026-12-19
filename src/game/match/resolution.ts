@@ -3,7 +3,7 @@ import { ROLES } from '../data/roles.ts'
 import type { DebuffChannel } from '../data/shop-debuff-skills.ts'
 import { injuryRecoveryDaysWithSkills, injuryRiskScale, type InjuryContactKind } from './injury-skills.ts'
 import { hasShopDebuff, strongestDebuff, type DebuffContact } from './shop-debuffs.ts'
-import { pesBalanceTuning, type SpreadTuning } from '../pes/balance-tuning.ts'
+import { PES_BALANCE, type SpreadTuning } from '../pes/balance-tuning.ts'
 import type { ChemistryBondEffectId, GoalDetail, ShotChanceDetail, SkillId } from '../types.ts'
 import { injuryProneness, injuryRecoveryDays, injuryRisk } from '../injury.ts'
 import type { PCG32 } from '../rng.ts'
@@ -141,11 +141,6 @@ export interface KernelHooks {
   readonly fastPressDuels?: boolean
   /** PES 普通射门基础进球率的实验覆盖；缺省保留旧规则。 */
   readonly normalShotGoalBase?: number
-  /**
-   * PES 平衡性校准版本（opt-in）。只有 `PesSettlement` 会按 `PesRules.pesBalanceVersion` 设置，
-   * 快算引擎 `MatchEngine` 恒为 undefined，因此默认行为逐位不变。
-   */
-  readonly pesBalanceVersion?: 1
   /** 综合平衡性更新 v2：启用 vision/offBall 接入、射门机会校准与技能重平衡。 */
   readonly rebalanceV2?: boolean
   /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮，所有修正为中性。 */
@@ -169,9 +164,9 @@ export class SettlementKernel {
     private readonly hooks: KernelHooks,
   ) {}
 
-  /** opt-in 平衡版本的数值表；未启用返回 undefined（所有分支逐位保持原实现）。 */
+  /** PES 统一平衡数值表；仅 PES (`simV2`) 启用，快算引擎不消费。 */
   private get balance() {
-    return this.hooks.pesBalanceVersion === 1 ? pesBalanceTuning(1) : undefined
+    return this.hooks.simV2 ? PES_BALANCE : undefined
   }
 
   private debuffPenalty(channel: DebuffChannel, contact: DebuffContact | undefined, victim: MatchPlayerState, mark: boolean, source?: MatchPlayerState | null, alternate?: MatchPlayerState | null): number {

@@ -154,7 +154,7 @@ export class MatchEngine {
   private playbackBeforeReset?: MatchPlaybackPose
   private intentScheduleCache?: Map<string, { period: number; offset: number }>
 
-  constructor(options: { seed: number; home: MatchTeamInput; away: MatchTeamInput; knockout: boolean; shootoutOffset?: { home: number; away: number }; durationSeconds?: number; offside?: boolean; noInjuries?: boolean; recordPlayback?: boolean; rulesVersion?: number; keeperOnTargetXg?: boolean; homeAtmosphereScale?: number; rebalanceV2?: boolean; fastFlowVersion?: MatchState['fastFlowVersion']; normalShotGoalBase?: number; extraTimeVersion?: 1; environment?: import('../match/environment.ts').MatchEnvironment; pesBalanceVersion?: 1 }) {
+  constructor(options: { seed: number; home: MatchTeamInput; away: MatchTeamInput; knockout: boolean; shootoutOffset?: { home: number; away: number }; durationSeconds?: number; offside?: boolean; noInjuries?: boolean; recordPlayback?: boolean; rulesVersion?: number; keeperOnTargetXg?: boolean; homeAtmosphereScale?: number; rebalanceV2?: boolean; normalShotGoalBase?: number; extraTimeVersion?: 1; environment?: import('../match/environment.ts').MatchEnvironment }) {
     const home = buildMatchTeam(options.home, 'home')
     const away = buildMatchTeam(options.away, 'away')
     this.decisionRng = derivedRng(options.seed, 'match-decision')
@@ -173,7 +173,6 @@ export class MatchEngine {
       ...(options.keeperOnTargetXg ? { keeperOnTargetXg: true } : {}),
       ...(options.homeAtmosphereScale !== undefined ? { homeAtmosphereScale: options.homeAtmosphereScale } : {}),
       ...(options.rebalanceV2 ? { rebalanceV2: true } : {}),
-      ...(this.rules === 'v2' && options.rebalanceV2 && options.fastFlowVersion ? { fastFlowVersion: options.fastFlowVersion } : {}),
       ...(options.normalShotGoalBase !== undefined ? { normalShotGoalBase: options.normalShotGoalBase } : {}),
       step: 0,
       clock: 0,
@@ -1444,7 +1443,7 @@ export class MatchEngine {
           return !!self.state.rebalanceV2
         },
         get fastPressDuels() {
-          return self.usesReactiveDefense
+          return self.usesCalibratedFlow
         },
         get normalShotGoalBase() {
           return self.state.normalShotGoalBase
@@ -1826,11 +1825,11 @@ export class MatchEngine {
       }
       // 远距离的低质量起脚不再和禁区里的机会等价：距离越远，越倾向再传一脚。
       // Discount speculative decisions, not the conversion odds of an actual shot.
-      const calibrated = this.state.fastFlowVersion === 1 || this.usesQuickBuildUp
+      const calibrated = this.usesCalibratedFlow
       const shotQualityWeight = calibrated ? 0.12 : 0.22
       const rangeRisk = clamp((carrierGoalDistance - 10) / 12, 0, 1)
-      let setupRisk = calibrated ? 0.05 * rangeRisk : 0
-      if (this.usesQuickBuildUp) {
+      let setupRisk = 0
+      if (calibrated) {
         const look = this.shotOpening(model.chance.type)
         setupRisk = 0.14 * model.chance.pressure * (1 - look) + 0.1 * rangeRisk * (1 - 0.5 * look)
       }
@@ -1933,17 +1932,9 @@ export class MatchEngine {
     return risk
   }
 
-  // Both later FAST candidates build on the same passing and shot setup policy.
-  private get usesQuickBuildUp(): boolean {
-    return this.state.fastFlowVersion === 2 || this.usesReactiveDefense
-  }
-
-  private get usesReactiveDefense(): boolean {
-    return this.state.fastFlowVersion === 3 || this.usesShootingWindows
-  }
-
-  private get usesShootingWindows(): boolean {
-    return this.state.fastFlowVersion === 4 || this.state.fastFlowVersion === 5
+  /** 快算引擎 v2 + rebalanceV2 统一采用 R5 校准节奏、回追与单刀出脚窗口。 */
+  private get usesCalibratedFlow(): boolean {
+    return this.rules === 'v2' && !!this.state.rebalanceV2
   }
 
   private shotOpening(type: ActionChoice['chanceType']): number {
@@ -1990,7 +1981,7 @@ export class MatchEngine {
     const pace = this.legacyRules ? 1 : 0.74
     let setup = 0
     let scale = 1
-    if (this.usesQuickBuildUp) {
+    if (this.usesCalibratedFlow) {
       // Compress both pass preparation and ball flight. Preserve the relative
       // benefit of one-touch play and the extra time for a longer delivery.
       if (choice.kind === 'pass') {
@@ -2002,13 +1993,13 @@ export class MatchEngine {
         const pressure = clamp(1 - gap / 9, 0, 1)
         const opening = this.shotOpening(choice.chanceType)
         setup = 1.15 + 0.4 * pressure - 0.5 * opening
-        if (this.usesReactiveDefense && near) {
+        if (near) {
           // A clean first touch can beat the closing defender. Only shorten the
           // wind-up; the actual shot still uses the same settlement model.
           const advantage = clamp((firstTouch - this.eff(near, 'anticipation')) / 18, 0, 1)
           const earlyRelease = (1 - pressure * 0.5) * (0.5 * opening + 0.9 * advantage)
           setup = Math.max(-0.3, setup - earlyRelease)
-          if (this.usesShootingWindows && opening === 1) {
+          if (opening === 1) {
             // An existing one-on-one or open goal allows an early strike even
             // without a skill mismatch. Use the quicker route, not both bonuses.
             const space = clamp((gap - 3) / 4, 0, 1)
@@ -2016,11 +2007,9 @@ export class MatchEngine {
           }
         }
       }
-    } else if (this.state.fastFlowVersion === 1) {
-      setup = choice.kind === 'shoot' ? 1.05 : choice.kind === 'pass' && choice.type !== 'short' ? 0.35 : 0
     }
     let prep = setup + Math.max(0.1, ((basePrep + receiveAdjust) * tempo * pace - reduction) * scale)
-    if (this.state.fastFlowVersion === 5 && justReceived && choice.kind === 'shoot' && choice.chanceType === 'clear_chance') {
+    if (this.usesCalibratedFlow && justReceived && choice.kind === 'shoot' && choice.chanceType === 'clear_chance') {
       prep = Math.max(0.2, prep + this.firstTimeAdjustment(carrier, opp, firstTouch, tempo))
     }
     const flight = execution * pace * scale
@@ -2031,9 +2020,9 @@ export class MatchEngine {
     // 终场前最后一步时钟会被截断：跑动时间跟着截断，别让人一步滑出十几米。
     const time = Math.max(0, Math.min(requestedTime, this.atomicPlayEnd() - this.state.clock))
     // Keep the old three-second idle cost without taxing every extra short touch.
-    const idleCost = this.usesQuickBuildUp ? 0.006 * time : 0.018
+    const idleCost = this.usesCalibratedFlow ? 0.006 * time : 0.018
     const attacking = carrier.side
-    const touch = this.usesQuickBuildUp && choice.kind === 'pass' ? this.eff(carrier, 'firstTouch') : undefined
+    const touch = this.usesCalibratedFlow && choice.kind === 'pass' ? this.eff(carrier, 'firstTouch') : undefined
     const presser = this.pickPresser(opp, carrier)
     const marking = this.buildMarking(opp, team)
     const targets = new Map<string, { x: number; y: number }>()
@@ -2043,7 +2032,7 @@ export class MatchEngine {
       const otherTeam = player.side === team.side ? opp : team
       const target = this.desiredTarget(player, attacking === player.side, ownTeam, otherTeam, carrier, choice, presser, marking)
       // Before a goal kick the press must aim outside the kicking team's box.
-      if (this.usesReactiveDefense && choice.goalKick && player.side !== attacking && inBox(player.side, target)) {
+      if (this.usesCalibratedFlow && choice.goalKick && player.side !== attacking && inBox(player.side, target)) {
         target.x = this.xFromDepth(attacking, 17)
       }
       targets.set(player.id, target)
@@ -2081,7 +2070,7 @@ export class MatchEngine {
       let lag = 0
       if (touch !== undefined && player.side !== attacking && player.position !== 'GK') {
         lag = 1.1 * clamp((touch - this.eff(player, 'anticipation')) / 25, 0, 1)
-        if (this.usesReactiveDefense && lag > 0) {
+        if (this.usesCalibratedFlow && lag > 0) {
           // A deceptive release affects the press and nearby markers, not the entire line.
           const exposure = player.id === presser ? 1 : 1 - smoothstep((distance(player, choice.point) - 14) / 16)
           const retreat = clamp((player.x - target.x) * dirOf(player.side) / 8, 0, 1)
@@ -2410,7 +2399,7 @@ export class MatchEngine {
     if (player.id === presser) {
       const pressDepth = player.role === 'st_pressing' ? 2.2 : 1.4
       // Follow part of the run instead of closing down the dribbler's old position.
-      const track = this.usesReactiveDefense && choice.kind === 'dribble'
+      const track = this.usesCalibratedFlow && choice.kind === 'dribble'
         ? this.readRun(player, carrier) : 0
       const targetX = carrier.x - dir * pressDepth + (track ? track * (choice.point.x - carrier.x) : 0)
       const targetY = track ? carrier.y + track * (choice.point.y - carrier.y) : carrier.y
@@ -2432,7 +2421,7 @@ export class MatchEngine {
     if (defWidth === 'narrow') defendingTarget = { x: defendingTarget.x, y: GOAL_Y + (defendingTarget.y - GOAL_Y) * 0.88 }
     else if (defWidth === 'wide') defendingTarget = { x: defendingTarget.x, y: GOAL_Y + (defendingTarget.y - GOAL_Y) * 1.08 }
     const target = this.roleOffBallAdjustment(player, defendingTarget, false, ball, progress, anchorY)
-    if (this.usesReactiveDefense && player.position === 'CB' && progress < 0.55) {
+    if (this.usesCalibratedFlow && player.position === 'CB' && progress < 0.55) {
       // Keep the free centre-backs goal-side without discarding their marking width.
       const danger = clamp((0.55 - progress) / 0.28, 0, 1)
       let coverX = carrier.x - dir * 3
@@ -2448,7 +2437,7 @@ export class MatchEngine {
 
   private readRun(player: MatchPlayerState, carrier: MatchPlayerState): number {
     const edge = this.eff(carrier, 'firstTouch') - this.eff(player, 'anticipation')
-    if (this.usesShootingWindows) {
+    if (this.usesCalibratedFlow) {
       // The first step can wrong-foot a marker, but even an outclassed
       // defender can follow part of a run once the direction is visible.
       const deficit = Math.max(0, edge)
@@ -2580,14 +2569,7 @@ export class MatchEngine {
     if (advance < -0.02 && fromProgress > 0.45) value -= 0.025 + fromProgress * 0.06
     // 回传门将只有在被逼抢、确实没线路时才合理。
     if (receiver.position === 'GK' && escape < 0.6) value -= 0.05
-    if (this.state.fastFlowVersion === 1 && receiver.position !== 'GK') {
-      // Reward nearby outlets during buildup, tapering off at the penalty area.
-      // Under pressure a direct escape can still be worth the risk.
-      const easyOutlet = clamp((27 - distance(carrier, receiver)) / 13, 0, 1)
-      const buildup = clamp((0.84 - fromProgress) / 0.24, 0, 1)
-      value += 0.135 * easyOutlet * buildup
-      value -= 0.4 * Math.max(0, advance - 0.12) * (1 - escape * 0.5)
-    } else if (this.usesQuickBuildUp && receiver.position !== 'GK') {
+    if (this.usesCalibratedFlow && receiver.position !== 'GK') {
       // Retain some recycling value near the box rather than forcing a shot.
       const outlet = clamp((29 - distance(carrier, receiver)) / 13, 0, 1)
       const buildup = clamp((0.84 - fromProgress) / 0.24, 0, 1)

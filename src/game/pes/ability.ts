@@ -14,6 +14,7 @@ import { legendMultiplier } from '../legend-bonus.ts'
 import { progressOf, wideZone } from '../match/pitch.ts'
 import type { MatchEventContext, MatchPlayerState } from '../match/types.ts'
 import type { AttrKey } from '../types.ts'
+import { PES_BALANCE } from './balance-tuning.ts'
 import type { Abilities } from './spec.ts'
 
 const ABILITY_ATTR_KEYS: readonly AttrKey[] = [
@@ -44,7 +45,7 @@ const ABILITY_ATTR_KEYS: readonly AttrKey[] = [
 export class MotionRatings extends MatchRatings {
   private readonly livePlayers = new WeakMap<MatchPlayerState, MatchPlayerState>()
 
-  /** `calib` 只在 opt-in 平衡版本下带软上限；缺省即原来的 `DEFAULT_ABILITY_CALIBRATION`，逐位一致。 */
+  /** 默认采用带高分段软上限的统一标定 `DEFAULT_ABILITY_CALIBRATION`。 */
   constructor(
     state: ConstructorParameters<typeof MatchRatings>[0],
     durationSeconds: ConstructorParameters<typeof MatchRatings>[1],
@@ -114,8 +115,8 @@ export interface AbilityCalibration {
   /** 全局灵敏度，缺省为 1 */
   global: number
   /**
-   * 高分段软上限起点（`pesBalanceVersion: 1`）：评分 ≤ 它的换算逐位不变，高于它的部分按
-   * `start + (1 − start) · (1 − e^(−x / (1 − start)))` 渐近收敛到 1.0。缺省不启用。
+   * 高分段软上限起点：评分 ≤ 它的换算保持线性，高于它的部分按
+   * `start + (1 − start) · (1 − e^(−x / (1 − start)))` 渐近收敛到 1.0。
    */
   softCapFrom?: number
   /** 软上限之上的斜率倍率（相对于原 slope，缺省 1）。 */
@@ -128,6 +129,8 @@ export const DEFAULT_ABILITY_CALIBRATION: AbilityCalibration = {
   motionSlope: 0.009,
   weights: {},
   global: 1,
+  softCapFrom: PES_BALANCE.ability.from,
+  softCapSlopeMul: PES_BALANCE.ability.slopeMul,
 }
 
 const MOTION_KEYS: ReadonlySet<string> = new Set(['speed', 'acceleration', 'agility'])

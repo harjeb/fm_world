@@ -1,11 +1,8 @@
 /**
- * `PesRules.pesBalanceVersion` 的数值表（opt-in，正式默认 PES 不启用）。
+ * PES 物理比赛引擎的统一平衡数值表。
  *
  * 这个文件只放纯数字，不 import 任何东西，方便 `resolution.ts`（结算内核）和物理层共用同一份口径，
  * 也避免 src/game/match ↔ src/game/pes 之间出现运行时循环依赖。
- *
- * 启用方式：`new PesGame({ pesBalanceVersion: 1 })`（`PesEngine` / 测试 / 审计脚本显式传入）。
- * `GAME_RULES` / `NATIVE_RULES` 都不设置，所以正式默认比赛逐位保持原样。
  */
 
 /** 近距禁区射门空间曲线：把「有空间」的 0/1 断崖换成连续质量分。 */
@@ -81,15 +78,15 @@ export interface PesBalanceTuning {
 }
 
 /**
- * `pesBalanceVersion: 1` 的冻结数值（训练基种子 670300 三路候选筛选后的唯一优胜组合 = Cand-C2）。
+ * PES 正式平衡数值（运动能力高分段软上限 + 过人摆脱连续化 + 结算内核近距禁区空间曲线与射正项重新居中）。
  *
  * 三条机制组全部落在 `this.contact` 生效的路径上（物理层运动能力 / 过人摆脱 / 结算内核机会与射正）：
- *   1. 运动能力高分段软上限（`ability.ts`）：评分 ≤45 逐位不变；45 以上按渐近曲线收敛（65: 0.890 → 0.794）；
+ *   1. 运动能力高分段软上限（`ability.ts`）：评分 ≤45 保持线性；45 以上按渐近曲线收敛（65: 0.890 → 0.794）；
  *   2. 过人摆脱连续化（`sim.ts`）：硬阈值 0.08 换成连续斜坡，并把追防减速窗口收敛（不再「双向拉开身位」）；
  *   3. 结算内核（`resolution.ts`）：近距禁区射门空间连续化（打破 `nearest > 6.5 && blockers === 0` 的 0/1 断崖）
  *      + 射正项以 42 为原点重新居中 + 传球 / 对抗属性差软压缩（|a − d| > 12 才生效，同水平镜像零漂移）。
  */
-export const PES_BALANCE_V1: PesBalanceTuning = {
+export const PES_BALANCE: PesBalanceTuning = {
   ability: { from: 45, slopeMul: 0.55 },
   beat: {
     rampStart: 0.02,
@@ -113,9 +110,4 @@ export const PES_BALANCE_V1: PesBalanceTuning = {
   shotAccuracy: { center: 42, slope: 0.0015, clamp: 0.06 },
   passSpread: { knee: 12, factor: 0.75 },
   duelSpread: { knee: 12, factor: 0.8 },
-}
-
-/** 版本号 → 数值表。未启用（undefined）返回 undefined，调用方走原逻辑。 */
-export function pesBalanceTuning(version: 1 | undefined): PesBalanceTuning | undefined {
-  return version === 1 ? PES_BALANCE_V1 : undefined
 }

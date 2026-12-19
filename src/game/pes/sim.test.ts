@@ -73,8 +73,8 @@ describe('属性 → 运动层能力', () => {
     const damped = abilityOf({ ...typical, reflexes: 80 }, { ...DEFAULT_ABILITY_CALIBRATION, global: 0.5 })
     expect(damped.handling).toBeLessThan(base.handling)
     expect(damped.handling).toBeGreaterThan(abilityOf(typical).handling)
-    const weighted = abilityOf({ ...typical, passing: 50 }, { ...DEFAULT_ABILITY_CALIBRATION, weights: { passing: 2 } })
-    expect(weighted.passing - 0.65).toBeCloseTo(2 * (abilityOf({ ...typical, passing: 50 }).passing - 0.65), 12)
+    const weighted = abilityOf({ ...typical, passing: 44 }, { ...DEFAULT_ABILITY_CALIBRATION, weights: { passing: 2 } })
+    expect(weighted.passing - 0.65).toBeCloseTo(2 * (abilityOf({ ...typical, passing: 44 }).passing - 0.65), 12)
   })
 })
 

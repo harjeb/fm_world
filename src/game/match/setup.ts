@@ -546,7 +546,6 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
       if (aiComplex) aiInput.positionComplex = aiComplex
     }
   }
-  const s6Calibrated = seasonIndex >= 6
   if (rulesVersion === undefined) {
     const pes = new PesEngine({
       seed: context.seed,
@@ -556,7 +555,6 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
       knockout: context.knockout ?? (!context.isLeague && !context.allowDraw),
       shootoutOffset: context.shootoutOffset,
       ...(context.mode === 'cup' && context.knockout ? { extraTimeVersion: 1 as const } : {}),
-      ...(s6Calibrated ? { pesBalanceVersion: 1 as const } : {}),
       durationSeconds: context.durationSeconds,
       offside: context.offside ?? false,
       noInjuries: context.noInjuries ?? challenge,
@@ -575,7 +573,6 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
     offside: context.offside ?? false,
     noInjuries: context.noInjuries ?? challenge,
     ...ABSTRACT_MATCH_BALANCE,
-    ...(s6Calibrated ? { fastFlowVersion: 5 as const } : {}),
     ...(rulesVersion === undefined ? {} : { rulesVersion }),
   })
   if (!challenge && !context.noInjuries) prepareMatchInjuries(engine.state, game.injuries, now)

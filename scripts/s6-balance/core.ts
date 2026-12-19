@@ -34,11 +34,9 @@ import type { MatchLogEntry, MatchRecord, MatchTeamStats, SkillId, SkillMatchSta
 import type { Fixture } from './fixtures.ts'
 
 export type EngineId = 'pes' | 'fast'
-// Boolean callers retain their current/experimental switch; named modes replay earlier experiments.
+/** 历史兼容参数类型（已统一至单一校准版本，不再区分 v1–v4 候选分支）。 */
 export type FastMode = boolean | 'v1' | 'v2' | 'v3' | 'v4'
-const previousFlows = { v1: 1, v2: 2, v3: 3, v4: 4 } as const
-export const flowVersion = (mode: FastMode) =>
-  typeof mode === 'string' ? previousFlows[mode] : mode ? 5 : undefined
+export const flowVersion = (_mode: FastMode) => undefined
 
 /** 两套引擎都暴露的球队统计（MatchTeamStats 的展开）。 */
 export type SideStats = {
@@ -154,11 +152,7 @@ const FAST_UNCOLLECTED = [
   'extended.possessionSeconds', 'extended.oppPossessionSeconds',
 ]
 
-/**
- * `pesBalanceVersion` 缺省为 undefined（正式默认行为，逐位不变）；
- * 只有独立复测 / 验收脚本显式传 1 时才走 opt-in 平衡版本。
- */
-function runPes(fixture: Fixture, seed: number, pesBalanceVersion?: 1): PlayedMatch {
+function runPes(fixture: Fixture, seed: number): PlayedMatch {
   const home = structuredClone(fixture.home)
   const away = structuredClone(fixture.away)
   const game = new PesGame({
@@ -172,7 +166,6 @@ function runPes(fixture: Fixture, seed: number, pesBalanceVersion?: 1): PlayedMa
     environment: structuredClone(fixture.environment),
     // 只观察，不改行为（见 src/game/pes/metrics.ts 文件头）。
     metrics: true,
-    ...(pesBalanceVersion !== undefined ? { pesBalanceVersion } : {}),
   })
   const engine = new PesEngine(game)
   // 与正式赛一致：开球前套用锁定伤停（夹具无历史伤停，空表是正式分支的正常输入）。
@@ -182,7 +175,7 @@ function runPes(fixture: Fixture, seed: number, pesBalanceVersion?: 1): PlayedMa
   return { engine: 'pes', seed, state, record, metrics: game.match.metrics!.teams }
 }
 
-export function createFastEngine(fixture: Fixture, seed: number, candidate: FastMode = false): MatchEngine {
+export function createFastEngine(fixture: Fixture, seed: number, _candidate: FastMode = false): MatchEngine {
   const home = structuredClone(fixture.home)
   const away = structuredClone(fixture.away)
   const engine = new MatchEngine({
@@ -199,7 +192,6 @@ export function createFastEngine(fixture: Fixture, seed: number, candidate: Fast
     keeperOnTargetXg: true,
     homeAtmosphereScale: 0.5,
     rebalanceV2: true,
-    fastFlowVersion: flowVersion(candidate),
     normalShotGoalBase: 0.28,
   })
   prepareMatchInjuries(engine.state, {}, 0)

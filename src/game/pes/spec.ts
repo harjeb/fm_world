@@ -460,12 +460,6 @@ export interface PesRules {
   keeperPuntProtection?: boolean
   /** Apply defensive depth to classic sliders as well as explicit team instructions. */
   sliderLineDepth?: boolean
-  /**
-   * PES 平衡性校准版本（opt-in，`GAME_RULES` / `NATIVE_RULES` 都不设置）：
-   * 运动能力高分段软上限 + 过人摆脱连续化 + 结算内核近距禁区空间曲线与射正项重新居中。
-   * 缺省（旧快照 / 正式默认）完全保持原行为。
-   */
-  pesBalanceVersion?: 1
 }
 
 export const NATIVE_RULES: PesRules = { fatigue: 'native', fatiguePerMeter: 2.0e-4, cross: false, offside: true, penalties: false }

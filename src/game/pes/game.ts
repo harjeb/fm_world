@@ -29,7 +29,6 @@ import {
   shoutStatusOf,
 } from '../match/shouts.ts'
 import { DEFAULT_ABILITY_CALIBRATION, MotionRatings, type AbilityCalibration } from './ability.ts'
-import { pesBalanceTuning } from './balance-tuning.ts'
 import { formationRows } from './formation.ts'
 import { PesSettlement, type PesSettlementJSON } from './settle.ts'
 import { evaluateMatchPlan } from './match-plan.ts'
@@ -47,17 +46,6 @@ import type { TacticalInstructionsV2, TacticsParams } from './tactics.ts'
 import { effectivePenaltyPlan, orderShootoutWithPlan } from './set-piece-plan.ts'
 import { PesMatch, type PesTeamInit } from './sim.ts'
 import { GAME_RULES, makeGamePitch, type PesEvent, type PesMatchSnapshot, type PesRules, type PesTactics, type PitchSpec } from './spec.ts'
-
-/** opt-in 平衡版本 → 运动层标定；未启用时返回原标定对象，`abilityOf` 逐位不变。 */
-function abilityCalibration(version: PesRules['pesBalanceVersion']): AbilityCalibration {
-  const tuning = pesBalanceTuning(version)
-  if (!tuning) return DEFAULT_ABILITY_CALIBRATION
-  return {
-    ...DEFAULT_ABILITY_CALIBRATION,
-    softCapFrom: tuning.ability.from,
-    softCapSlopeMul: tuning.ability.slopeMul,
-  }
-}
 
 function motionAbilities(player: MatchPlayerState, ratings: MotionRatings) {
   return ratings.abilities(player, {
@@ -222,8 +210,6 @@ export interface PesGameOptions {
   metrics?: boolean
   /** 覆盖首版九项的实验参数 */
   tacticsParams?: Partial<TacticsParams>
-  /** PES 平衡性校准版本（opt-in）；缺省 = 正式默认行为。 */
-  pesBalanceVersion?: PesRules['pesBalanceVersion']
 }
 
 function playerFamiliarityForTeam(
@@ -302,13 +288,11 @@ function pesTeam(input: MatchTeamInput, team: MatchTeamState, ratings: MotionRat
 export class PesGame {
   readonly match: PesMatch
   readonly settlement: PesSettlement
-  /** 运动层标定：opt-in 平衡版本带软上限，缺省为原标定。 */
-  readonly abilityCalibration: AbilityCalibration
+  /** 运动层标定：统一使用带高分段软上限的默认标定。 */
+  readonly abilityCalibration: AbilityCalibration = DEFAULT_ABILITY_CALIBRATION
 
   constructor(source: PesGameOptions | { snapshot: PesMatchSnapshot }) {
     if ('snapshot' in source) {
-      // 读档：平衡版本随 `rules`（存档自带）恢复，续跑与不中断逐位一致。
-      this.abilityCalibration = abilityCalibration(source.snapshot.rules.pesBalanceVersion)
       this.settlement = new MotionSettlement(source.snapshot.contact as PesSettlementJSON, this.abilityCalibration)
       this.match = PesMatch.restore(source.snapshot, { contact: this.settlement })
       return
@@ -318,9 +302,7 @@ export class PesGame {
       ...GAME_RULES,
       offside: source.offside ?? false,
       ...source.rules,
-      ...(source.pesBalanceVersion !== undefined ? { pesBalanceVersion: source.pesBalanceVersion } : {}),
     }
-    this.abilityCalibration = abilityCalibration(rules.pesBalanceVersion)
     this.settlement = new MotionSettlement({
       seed: source.seed,
       home: source.home,
