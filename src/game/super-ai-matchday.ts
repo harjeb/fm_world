@@ -8,6 +8,7 @@
  * 5. 自动挂载临场比分换挡规则（MatchPlanRule）与赛中结构化自动换人计划（AutoSubPlan）。
  */
 import { caOf, PLAYABLE_PROFICIENCY } from './ca.ts'
+import { BENCH_SIZE } from './squad.ts'
 import { settleCondition } from './condition.ts'
 import { FORMATIONS } from './data/formations.ts'
 import { isRoleValidForPitchPosition, rolesForSlot } from './data/roles.ts'
@@ -371,7 +372,7 @@ export function hardenSuperAiLineup(input: {
     fixes.push(curUnavailable ? `替换伤停:${slot.id}` : badOutOfPos ? `修正跨位:${slot.id}` : `体能轮换:${slot.id}`)
   }
 
-  // 构建全位置平衡替补席（最多 12 人：GK×1 + CB×2 + W×2 + CM×2 + ST×2 + 其余高战力健康球员）
+  // 构建全位置平衡替补席（最多 BENCH_SIZE=7 人：GK×1 + CB×1 + W×1 + CM×1 + ST×1 + 其余高战力健康球员）
   const benchPool = players
     .filter((p) => !used.has(p.id) && (!eligibleIds || eligibleIds.has(p.id)))
     .sort((a, b) => {
@@ -387,7 +388,7 @@ export function hardenSuperAiLineup(input: {
   const takeForPos = (pos: Position, count: number) => {
     let taken = 0
     for (const p of benchPool) {
-      if (taken >= count || pickedBench.has(p.id) || !isAvailable(p)) continue
+      if (bench.length >= BENCH_SIZE || taken >= count || pickedBench.has(p.id) || !isAvailable(p)) continue
       const fit = pos === 'GK' ? p.positions.GK > 0 : p.positions[pos] >= 70
       if (!fit) continue
       bench.push(p.id)
@@ -396,12 +397,12 @@ export function hardenSuperAiLineup(input: {
     }
   }
   takeForPos('GK', 1)
-  takeForPos('CB', 2)
-  takeForPos('W', 2)
-  takeForPos('CM', 2)
-  takeForPos('ST', 2)
+  takeForPos('CB', 1)
+  takeForPos('W', 1)
+  takeForPos('CM', 1)
+  takeForPos('ST', 1)
   for (const p of benchPool) {
-    if (bench.length >= 12) break
+    if (bench.length >= BENCH_SIZE) break
     if (pickedBench.has(p.id) || !isAvailable(p)) continue
     bench.push(p.id)
     pickedBench.add(p.id)

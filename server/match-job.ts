@@ -11,6 +11,7 @@ import {
 } from '../src/game/match/environment.ts'
 import { createMatchRecord, fixtureScorers, playersAtPerformance, teamInputFromAI } from '../src/game/match/setup.ts'
 import { sanitizeAutoSubPlan } from '../src/game/match/management.ts'
+import { BENCH_SIZE } from '../src/game/squad.ts'
 import { prepareMatchInjuries } from '../src/game/injury.ts'
 import { facilityLevel, isFacilityAvailable } from '../src/game/economy.ts'
 import { LEAGUE_REALTIME_MS, LOGIC_MATCH_SECONDS, matchPlaybackRealSeconds } from '../src/game/match/time.ts'
@@ -149,7 +150,10 @@ export function computeMatchJobWithTrace(
   const input = (locked: LockedTeam) => {
     // 欠薪的球队按锁定时的状态只发挥一半（见 economy.ts）。
     const factor = locked.performance ?? 1
-    const squad = factor < 1 ? { ...locked.team, players: playersAtPerformance(locked.team.players, factor) } : locked.team
+    const baseTeam = locked.team.lineup.bench.length > BENCH_SIZE
+      ? { ...locked.team, lineup: { ...locked.team.lineup, bench: locked.team.lineup.bench.slice(0, BENCH_SIZE) } }
+      : locked.team
+    const squad = factor < 1 ? { ...baseTeam, players: playersAtPerformance(baseTeam.players, factor) } : baseTeam
     const injured = new Set(Object.entries(locked.injuries).filter(([, until]) => until > job.kickoffAt).map(([id]) => id))
     const team = teamInputFromAI(squad, new Set(locked.suspended), {
       rotate: !locked.lineupLocked && !!(locked.ai || locked.aiTakeover),
@@ -169,7 +173,7 @@ export function computeMatchJobWithTrace(
     if (locked.chemistryBonds) team.chemistryBonds = structuredClone(locked.chemistryBonds)
     if (locked.chemistryLocks) team.chemistryLocks = structuredClone(locked.chemistryLocks)
     if (locked.chemistryBondVersion) team.chemistryBondVersion = locked.chemistryBondVersion
-    if (locked.autoSubs) team.autoSubs = job.classicFixtureId
+    if (locked.autoSubs) team.autoSubs = (job.classicFixtureId || locked.team.lineup.bench.length > BENCH_SIZE)
       ? sanitizeAutoSubPlan(squad.players, { ...squad.lineup,
           starters: team.starters.map(({ player, role, slotId }) => ({ playerId: player.id, role, slotId })), bench: team.bench.map(p => p.id) }, locked.autoSubs)
       : structuredClone(locked.autoSubs)

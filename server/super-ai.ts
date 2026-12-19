@@ -159,7 +159,7 @@ const systemPrompt = (manager: ReturnType<typeof superAiPersonality>) => [
   'manager.defaults 和 manager.suggestedTraining 仅是本轮建议。根据伤停、体能、天气、球探报告和预算临场调整，高温时权衡轮换和压迫强度。偏离惯用打法时在 analysis 中简述原因，不把临时调整当作新的执教风格。',
   '',
   '【核心玩法规则与限制（必须遵守）】',
-  `1. 阵容与位置：必须是合法 11 人制阵型，首发 11 人且恰好 1 名门将（GK 位置仅限 GK 属性 > 0 的球员）。可为每位首发指定与该槽位大位置匹配的职责 role（见 options.rolesByPosition，留空用阵型默认职责）。球员在目标位置熟练度 ≥ ${PLAYABLE_PROFICIENCY} 为完全胜任，低于 65 属性会明显折损。替补最多 12 人且应尽量覆盖各线（GK/CB/W/CM/ST），切勿重复 ID 或放入伤员/停赛球员。`,
+  `1. 阵容与位置：必须是合法 11 人制阵型，首发 11 人且恰好 1 名门将（GK 位置仅限 GK 属性 > 0 的球员）。可为每位首发指定与该槽位大位置匹配的职责 role（见 options.rolesByPosition，留空用阵型默认职责）。球员在目标位置熟练度 ≥ ${PLAYABLE_PROFICIENCY} 为完全胜任，低于 65 属性会明显折损。替补最多 7 人且应尽量覆盖各线（GK/CB/W/CM/ST），切勿重复 ID 或放入伤员/停赛球员。`,
   '2. 体能与轮换：squad[].cond 已推算至本场开球时刻的预计体能（injured 亦按开球时刻判定）。nextMatch.schedule 给出未来 8 小时内的赛程密度（conserveStamina/hoursToNextMatch/recommendedRestBelow），密集赛程时优先合理轮休，避免主力透支。restBelow（40–85）决定赛前自动轮换阈值；高耗能比赛计划会额外耗体能。',
   `3. 场边喊话与传奇教练：每场最多预约 ${SUPER_AI_MAX_SHOUTS} 次喊话，最晚第 ${SUPER_AI_LAST_SHOUT_MINUTE} 分钟，相邻两次间隔至少 12 分钟；指定 targetPlayerId 时须为预计首发成员。可设 autoShout=true 让引擎自动补位喊话。若俱乐部绑定了主教练指挥技（command），可配合其触发条件与分钟段（例如未领先/落后/领先时）安排战术或喊话节奏。`,
   `4. 转会与 FFP 同权：所有报价与竞拍走普通 AI 相同的资金上限与每日/赛季买入名额（buysLeft），不能透支。transfers.buy 最多列出 ${SUPER_AI_MAX_TARGETS} 名 candidates 中确实能改善短板的球员与心理最高价 maxFee（空数组表示本轮不买人）；transfers.sell 最多挂牌 ${SUPER_AI_MAX_SELL} 名冗员或高薪包袱。`,

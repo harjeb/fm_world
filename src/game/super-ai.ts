@@ -7,6 +7,7 @@
  * - 把赛前喊话计划转换成比赛引擎的预约喊话；
  * - 转会/竞拍/报价时按模型给的目标顺序挑人，资金上限与普通 AI 完全同规则。
  */
+import { BENCH_SIZE } from './squad.ts'
 import type { AutoSubPlan, FacilityId, Lineup, Player, ScheduledMatchShout, ShoutKind, TierId } from './types.ts'
 import type { managerDefaults } from './super-ai-personality.ts'
 
@@ -204,7 +205,7 @@ export function parseSuperAiDecision(
     }
     if (!Array.isArray(lineup.bench)) lineup.bench = []
     lineup.starters = (lineup.starters as unknown[]).slice(0, 11)
-    lineup.bench = (lineup.bench as unknown[]).filter((id) => typeof id === 'string' && ctx.rosterIds.has(id)).slice(0, 12)
+    lineup.bench = (lineup.bench as unknown[]).filter((id) => typeof id === 'string' && ctx.rosterIds.has(id)).slice(0, BENCH_SIZE)
     // 只允许阵型、首发、替补、风格、比赛计划与自动喊话；其它高级字段一律丢弃，交给服务器沿用当前值。
     for (const key of Object.keys(lineup)) {
       if (!['formationId', 'starters', 'bench', 'tacticalStyle', 'matchPlan', 'autoShout'].includes(key)) delete lineup[key]
