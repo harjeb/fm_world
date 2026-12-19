@@ -10,8 +10,9 @@ const builtAt = (() => {
 const buildToken = `${builtAt}#${crypto.randomBytes(4).toString('hex')}`
 
 export default defineConfig({
-  // GitHub Pages 的项目页部署在 /<repo>/ 下，使用相对资源路径。
+  // GitHub Pages / Bilibili Toy 均部署在子路径下，使用相对资源路径。
   base: './',
+  assetsInclude: ['**/*.data'],
   plugins: [
     {
       name: 'fm-build-meta',

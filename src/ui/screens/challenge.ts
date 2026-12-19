@@ -301,7 +301,7 @@ function renderPeak(): string {
   const chapterName = chapterFirst > PEAK_FIXED_STAGE_COUNT ? `无尽之路 · 第 ${peakEndlessChapter(chapterFirst)} 章` : `第 ${chapter} 章`
   return `<div class="kpi-row">${tile(endless ? '无尽最高通关' : '已通关', endless ? String(cleared) : `${cleared} / ${PEAK_STAGE_COUNT}`)}${tile('当前关', String(current))}${tile('最高挑战', String(challenged))}${tile('今日剩余', `${quota.remaining} / ${PEAK_DAILY_LIMIT}`)}</div>
     <p class="hint pad" data-peak-reset-at="${quota.resetAt}">每天（北京时间 00:00 重置）最多挑战 ${PEAK_DAILY_LIMIT} 次；开赛即消耗，胜负及重打均计入。下次重置：<span class="countdown" data-countdown-end="${quota.resetAt}">${esc(countdownText(quota.resetAt - now))}</span>。</p>
-    ${panel(`进度 · ${esc(chapterName)}`, `<div class="peak-chapter-bar"><button type="button" class="btn small ghost" data-action="chat-share-peak" title="把最高通关与最高挑战分享到全服聊天">${icon('chat', 12)}分享最高挑战</button>${prev}<span class="peak-chapter-title">第 ${chapterFirst}–${chapterLast} 关</span>${next}${jump}</div>
+    ${panel(`进度 · ${esc(chapterName)}`, `<div class="peak-chapter-bar">${prev}<span class="peak-chapter-title">第 ${chapterFirst}–${chapterLast} 关</span>${next}${jump}</div>
       <div class="peak-track" role="group" aria-label="巅峰之路关卡">${cells}</div>
       <div class="peak-legend">
         <span><i class="done" aria-hidden="true"></i>已通关</span>

@@ -30,8 +30,7 @@ const ratio = (numerator: number | null, denominator: number | null, scale: numb
 const per90 = (value: number | null, minutes: number): string => ratio(value, minutes, 90, 2)
 const percent = (value: number | null, total: number | null): string => ratio(value, total, 100, 0, '%')
 const coverage = (matches: number, appearances: number): string => `（${matches}/${appearances} 场）`
-const shareButton = (player: Player, period: PerformancePeriod, competition: PerformanceCompetition): string => game.roster.some(item => item.id === player.id)
-  ? `<button type="button" class="btn small pp-share" data-action="chat-share-performance" data-player="${esc(player.id)}" data-period="${period}" data-competition="${competition}">发送数据到聊天</button>` : ''
+const shareButton = (_player: Player, _period: PerformancePeriod, _competition: PerformanceCompetition): string => ''
 const item = (label: string, value: string): string => `<div class="pp-item"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`
 const block = (title: string, accent: string, primary: string, label: string, details: string, ringLabel: string, numerator: number | null, denominator: number | null): string => {
   const ratioValue = numerator !== null && denominator !== null && denominator > 0 && numerator >= 0 && numerator <= denominator ? numerator / denominator : null

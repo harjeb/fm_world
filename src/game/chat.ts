@@ -69,7 +69,7 @@ import { worldTierLabel } from './world.ts'
 import { YOUTH_FOCUSES, YOUTH_TIERS, youthCA, youthPlayer, type YouthTier } from './youth.ts'
 import { youthStars } from './youth-rating.ts'
 
-import { CHAT_ASSISTANT_ID, CHAT_MENTION_LIMIT, isChatClubMentionName, isChatUsername, type ChatMention } from './chat-mentions.ts'
+import { CHAT_MENTION_LIMIT, isChatClubMentionName, isChatUsername, type ChatMention } from './chat-mentions.ts'
 import { peakStageDef } from './peak.ts'
 import { matchEnvironmentSummary, peakStageEnvironment } from './match/environment.ts'
 
@@ -1551,8 +1551,7 @@ export function isValidChatMessage(value: unknown): value is ChatMessage {
   if (!value || typeof value !== 'object') return false
   const item = value as Record<string, unknown>
   if (item.share !== undefined && !isValidChatAttachment(item.share)) return false
-  if (item.entityCards !== undefined && (item.accountId !== CHAT_ASSISTANT_ID || !Array.isArray(item.entityCards) ||
-    item.entityCards.length > CHAT_PUBLIC_ENTITY_LIMIT || !item.entityCards.every(isValidPublicEntityCard))) return false
+  if (item.entityCards !== undefined) return false
   if (item.mentions !== undefined && (!Array.isArray(item.mentions) || item.mentions.length > CHAT_MENTION_LIMIT ||
     !item.mentions.every(m => m && typeof m.accountId === 'string' && m.accountId.length > 0 &&
       (m.username === undefined || (typeof m.username === 'string' && isChatUsername(m.username))) &&

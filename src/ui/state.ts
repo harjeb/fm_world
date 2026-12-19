@@ -1,5 +1,4 @@
 import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, PositionLine, SkillId, SkillTier, TierId, TransferNegotiationSession } from '../game/types.ts'
-import type { ChatShareRequest } from '../game/chat.ts'
 import { loadGame, setTeamPickPending } from '../game/state.ts'
 import { ensureLegendBooks } from '../game/legend-books.ts'
 import { createWorldGame, type ClubPreview } from '../game/world.ts'
@@ -68,8 +67,6 @@ export type LineupHeatMode = 'auto' | 'team' | 'off'
 
 export type UIState = {
   screen: Screen
-  /** 每次打开页面都先问：登录进共享世界，还是离线玩本地存档。 */
-  bootGate: boolean
   clubTab: ClubTab
   facilityCollapsed: Record<'basic' | 'complex', boolean>
   achievementFilter: AchievementFilter
@@ -259,24 +256,11 @@ export type UIState = {
   /** 新赛季图文介绍弹窗当前展示的赛季号（null 表示关闭）与页码索引。 */
   seasonIntroSeason: number | null
   seasonIntroSlide: number
-  /** 爱发电赞赏说明弹窗是否打开。 */
-  supportOpen: boolean
-  /** 全服聊天侧边抽屉是否打开。 */
-  chatOpen: boolean
-  chatError: string
-  chatNotice: string
-  chatMentionQuery: string | null
-  /** 待发送到全服聊天的分享附件草稿（角色卡/战报/进球/设施/技能书/战术/首发/荣誉/青训）。 */
-  chatPendingShare: (ChatShareRequest & { label: string }) | null
-  /** 正在弹窗预览的全服聊天分享消息 ID。 */
-  chatPreviewMsgId: string | null
   /** 每日最佳阵容海报图片生成与分享弹窗。 */
   bestXiPoster: { tier: TierId; title: string; dateLabel: string; seasonIndex: number; fileName: string; dataUrl: string; copyText: string } | null
-  /** 正在查看完整回答的小助手消息 ID。 */
-  chatAssistantDetailMsgId: string | null
   /** 手机端底部“全部页面”导航抽屉是否打开。 */
   mobileNavOpen: boolean
-  /** 总览全服赛程投票卡片本地草稿状态（防止后台 SSE 刷新打断正在选择或输入的内容）。 */
+  /** 总览全服赛程投票卡片本地草稿状态（保留类型兼容）。 */
   pollDraftPollId: string | null
   pollSelectedOption: SchedulePollOptionId | null
   pollCommentDraft: string
@@ -284,22 +268,10 @@ export type UIState = {
   pollError: string
   pollCollapsed: boolean | null
   completing: boolean
-  accountOpen: boolean
-  accountBusy: boolean
-  /** 登录/注册弹窗内联错误提示（避免移动端被键盘或遮罩遮挡底部 toast）。 */
-  accountAuthError: string
-  /** 联机账号弹窗内修改账号/密码的表单状态；保存成功后递增 nonce 以清空密码输入框。 */
-  accountEditNonce: number
-  accountEditError: string
-  accountEditBusy: boolean
-  /** 注册表单预选的球队；注册成功后不允许更换。 */
-  registrationClubId: string
   /** 自动策略弹窗（针对当前选中的培养球员）。 */
   autoStrategyOpen: boolean
   /** 自动策略弹窗是否展开到二级细调菜单（false 为一级简洁预设页）。 */
   autoStrategyDetail: boolean
-  authMode: 'login' | 'register'
-  turnstileToken: string
   newGameOpen: boolean
   /** 第一次进离线模式的选队：必须选完才能继续，不能取消。 */
   newGameRequired: boolean
@@ -331,7 +303,6 @@ export function setGame(next: GameState): void {
 
 export const ui: UIState = {
   screen: 'home',
-  bootGate: true,
   clubTab: 'facilities',
   facilityCollapsed: { basic: false, complex: false },
   achievementFilter: 'all',
@@ -477,15 +448,7 @@ export const ui: UIState = {
   changelogOpen: false,
   seasonIntroSeason: null,
   seasonIntroSlide: 0,
-  supportOpen: false,
-  chatOpen: false,
-  chatError: '',
-  chatNotice: '',
-  chatMentionQuery: null,
-  chatPendingShare: null,
-  chatPreviewMsgId: null,
   bestXiPoster: null,
-  chatAssistantDetailMsgId: null,
   mobileNavOpen: false,
   pollDraftPollId: null,
   pollSelectedOption: null,
@@ -494,17 +457,8 @@ export const ui: UIState = {
   pollError: '',
   pollCollapsed: null,
   completing: false,
-  accountOpen: false,
-  accountBusy: false,
-  accountAuthError: '',
-  accountEditNonce: 0,
-  accountEditError: '',
-  accountEditBusy: false,
-  registrationClubId: '',
   autoStrategyOpen: false,
   autoStrategyDetail: false,
-  authMode: 'login',
-  turnstileToken: '',
   newGameOpen: false,
   newGameRequired: false,
   newGameClubId: null,

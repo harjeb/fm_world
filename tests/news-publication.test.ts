@@ -12,24 +12,11 @@ import { AUCTION_DURATION_MS, minimumBid } from '../src/game/auction.ts'
 
 afterEach(() => vi.restoreAllMocks())
 
-it.each([false, true])('shares regional editions across coaches and restarts (assistant: %s)', async enabled => {
+it('shares regional editions across coaches and restarts', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-edition-'))
   let clock = Date.UTC(2026, 10, 1), app: AppServer | undefined
-  const chatLlm = enabled ? { baseUrl: 'https://example.invalid/v1', model: 'sports-desk' } : undefined
-  let calls = 0
-  const originalFetch = globalThis.fetch
-  if (chatLlm) vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-    if (String(url) !== chatLlm.baseUrl + '/chat/completions') return originalFetch(url, init)
-    const request = JSON.parse(String(init?.body))
-    const { items } = JSON.parse(request.messages[1].content)
-    calls++
-    const { home, away, score } = items[0]
-    const body = `${home}主场${score}战平${away}。新赛季首轮，两队各取一分，进球与失球数也完全相同。\n\n从积分榜看，这场平局让两队站在同一起点。对主队而言，首个主场未能拿到三分；客队则带着一个积分结束了本赛季第一次客场之旅。`
-    const content = JSON.stringify({ articles: [{ id: 0, title: home + '首战收获一分', body }] })
-    return Response.json({ choices: [{ message: { content } }] })
-  })
   async function start() {
-    app = createAppServer({ dataDir: dir, chatLlm, tickMs: 0, now: () => clock, matchQueue: { intervalMs: 0, compute: fastMatchResult } })
+    app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock, matchQueue: { intervalMs: 0, compute: fastMatchResult } })
     await new Promise<void>(resolve => app!.server.listen(0, '127.0.0.1', resolve))
     return `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
   }
@@ -67,8 +54,6 @@ it.each([false, true])('shares regional editions across coaches and restarts (as
     clock += 1
     await drainServerQueue(app!, dir, clock)
     const editions = (await load(a.token))!
-    expect(calls).toBe(enabled ? Object.keys(editions).length : 0)
-    expect(!!editions[region].matches[0].byAssistant).toBe(enabled)
     expect(editions).toEqual(await load(b.token))
     expect(editions[region].round).toBe(1)
     expect(editions[region].matches.length + editions[region].transfers.length).toBe(4)
@@ -82,7 +67,6 @@ it.each([false, true])('shares regional editions across coaches and restarts (as
     expect(await load(b.token)).toEqual(editions)
     await app!.shutdown(); base = await start()
     expect(await load(a.token)).toEqual(editions)
-    expect(calls).toBe(enabled ? Object.keys(editions).length : 0)
   } finally {
     await app?.shutdown(); fs.rmSync(dir, { recursive: true, force: true })
   }

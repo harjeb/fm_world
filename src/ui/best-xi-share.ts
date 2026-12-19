@@ -6,7 +6,6 @@ import {
 } from '../game/daily-best-xi.ts'
 import type { DailyBestXIEntry, TierDailyBestXI } from '../game/types.ts'
 import { worldTierLabel } from '../game/world.ts'
-import { isOnlineMode } from '../online.ts'
 import { boardSpot, inkOn } from './components.ts'
 import type { ResolvedBestXIClub } from './daily-best-xi.ts'
 import { esc, shortName } from './format.ts'
@@ -380,13 +379,12 @@ export function renderBestXIPosterOverlay(): string {
   const poster = ui.bestXiPoster
   if (!poster) return ''
   const canWebShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
-  const online = isOnlineMode()
   return `<div class="overlay chat-share-overlay" data-action="best-xi-poster-close">
     <div class="modal bxi-poster-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(poster.title)}">
       <button class="modal-close" data-action="best-xi-poster-close" aria-label="关闭">${icon('close', 16)}</button>
       <div class="bxi-poster-head">
         <h2>${esc(poster.title)}</h2>
-        <p class="hint">已生成高清分享长图；手机或微信端可长按下方图片保存或转发好友。</p>
+        <p class="hint">已生成高清分享长图；手机端可长按下方图片保存。</p>
       </div>
       <div class="bxi-poster-stage">
         <img class="bxi-poster-img" src="${esc(poster.dataUrl)}" alt="${esc(poster.title)}">
@@ -395,7 +393,6 @@ export function renderBestXIPosterOverlay(): string {
         <a class="btn primary" href="${esc(poster.dataUrl)}" download="${esc(poster.fileName)}">${icon('download', 14)}下载分享图</a>
         ${canWebShare ? `<button type="button" class="btn" data-action="best-xi-poster-share">${icon('share', 14)}系统分享</button>` : ''}
         <button type="button" class="btn" data-action="best-xi-poster-copy">${icon('copy', 14)}复制文字榜单</button>
-        ${online ? `<button type="button" class="btn" data-action="chat-share-best-xi" data-tier="${esc(poster.tier)}">${icon('chat', 14)}晒到全服聊天</button>` : ''}
       </div>
     </div>
   </div>`

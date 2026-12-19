@@ -2,7 +2,7 @@
 
 ## football2d
 
-`src/ui/football2d-field.ts` adapts the layered grass and center-line Canvas rendering from [cyntler/football2d](https://github.com/cyntler/football2d), revision `e61ad7f` (`src/draw/field/parts/drawFieldGrass.ts`, `drawFieldCenterLines.ts`). It is adapted to Vite and our seven-a-side field proportions. FM world's result engine, event choreography, interpolation and playback queue are independently implemented; football2d's placeholder random ball simulation is not used.
+`src/ui/football2d-field.ts` adapts the layered grass and center-line Canvas rendering from `cyntler/football2d`, revision `e61ad7f` (`src/draw/field/parts/drawFieldGrass.ts`, `drawFieldCenterLines.ts`). It is adapted to Vite and our seven-a-side field proportions. FM world's result engine, event choreography, interpolation and playback queue are independently implemented; football2d's placeholder random ball simulation is not used.
 
 MIT License
 
@@ -28,11 +28,11 @@ SOFTWARE.
 
 ## Three.js
 
-[Three.js](https://threejs.org/) renders the optional S3 penalty training ground. MIT License, Copyright © 2010-2026 three.js authors. The MIT permission notice and disclaimer above apply to this library as well.
+Three.js renders the optional 3D penalty training ground and 3D highlight theater. MIT License, Copyright © 2010-2026 three.js authors. The MIT permission notice and disclaimer above apply to this library as well.
 
 ## fflate
 
-[fflate](https://github.com/101arrowz/fflate) compresses large browser saves.
+fflate compresses large browser saves.
 
 MIT License
 

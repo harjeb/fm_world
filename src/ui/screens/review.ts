@@ -187,10 +187,10 @@ function renderGoals(record: MatchRecord): string {
       <td class="dim">${goal.side === 'home' ? '主队' : '客队'}</td>
       <td class="dim">${esc(shotPositionText(goal))} (${goal.origin.x.toFixed(1)}, ${goal.origin.y.toFixed(1)}) · ${goal.distance.toFixed(1)} 米</td>
       <td class="dim">${body[goal.bodyPart]}${goal.technique === 'header' ? '' : ` · ${technique[goal.technique]}`} · ${situation[goal.situation]}${goal.chance ? ` · ${esc(goal.chance)}` : ' · 旧版未记录机会'} · 落点 ${target[goal.target]}</td>
-      <td class="num"><div class="goal-3d-actions">${pixelButton(record, idx)}<button type="button" class="btn small ghost" data-action="open-highlight-3d" data-record="${esc(record.id)}" data-goal-index="${idx}" title="在 3D 球场特写重演此粒进球">🎬 3D 重演</button><button type="button" class="btn small ghost" data-action="chat-share-goal" data-record="${esc(record.id)}" data-goal-index="${idx}" title="将这粒进球的 3D 动画分享到全服聊天">💬 分享</button></div></td>
+      <td class="num"><div class="goal-3d-actions">${pixelButton(record, idx)}<button type="button" class="btn small ghost" data-action="open-highlight-3d" data-record="${esc(record.id)}" data-goal-index="${idx}" title="在 3D 球场特写重演此粒进球">🎬 3D 重演</button></div></td>
     </tr>`).join('')
   return panel('进球详情', rows
-    ? `<div class="table-scroll"><table class="dt"><thead><tr><th class="num">时间</th><th>半场</th><th>球员</th><th>球队</th><th>位置 · 距离</th><th>方式</th><th class="num">${pixelEnabled() ? '重演与分享' : '3D 特写'}</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    ? `<div class="table-scroll"><table class="dt"><thead><tr><th class="num">时间</th><th>半场</th><th>球员</th><th>球队</th><th>位置 · 距离</th><th>方式</th><th class="num">${pixelEnabled() ? '重演' : '3D 特写'}</th></tr></thead><tbody>${rows}</tbody></table></div>`
     : '<p class="muted pad">暂无记录。</p>', { flush: true, aside: '<span class="muted small">落点为进攻视角 · 可逐球 3D 重演</span>' })
 }
 
@@ -358,7 +358,7 @@ function renderRecord(record: MatchRecord): string {
     ${pageHead({
       kicker: `<button class="link" data-action="back-review">${icon('left', 12)} 返回记录</button><span class="kicker-sep">${esc(reviewCompetitionLabel(record))} · 种子 ${record.seed}</span>`,
       title: `${styledClubName(record.homeId, record.homeName, record.homeId === PLAYER_TEAM_ID)} vs ${styledClubName(record.awayId, record.awayName, record.awayId === PLAYER_TEAM_ID)}`,
-      actions: `${pixelButton(record)}<button class="btn small hl3d-entry-btn" data-action="open-highlight-3d" data-record="${esc(record.id)}" title="打开半场禁区 3D 进球与神扑特写剧场">🎬 3D 高光剧场</button><button class="btn small ghost" data-action="chat-share-match" data-record="${esc(record.id)}" title="把这场战报分享到全服聊天">${icon('chat', 13)}晒战报到聊天</button>`,
+      actions: `${pixelButton(record)}<button class="btn small hl3d-entry-btn" data-action="open-highlight-3d" data-record="${esc(record.id)}" title="打开半场禁区 3D 进球与神扑特写剧场">🎬 3D 高光剧场</button>`,
     })}
     ${record.environment ? `<p class="banner info">环境：${esc(officialEnvironmentSummary(record.environment))} · ${esc(officialWindFromText(record.environment))} · ${esc(officialWindTowardText(record.environment))}<br><small>${esc(officialEnvironmentHint(record.environment))}</small></p>` : ''}
     ${record.aggregateScore ? `<p class="banner info">两回合总比分：${styledClubName(record.homeId, record.homeName, record.homeId === PLAYER_TEAM_ID)} ${record.aggregateScore.home}:${record.aggregateScore.away} ${styledClubName(record.awayId, record.awayName, record.awayId === PLAYER_TEAM_ID)}${record.shootout ? ` · 点球 ${record.shootout.home}:${record.shootout.away}` : ''}（不计客场进球）</p>` : ''}

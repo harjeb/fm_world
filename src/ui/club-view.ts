@@ -15,7 +15,7 @@ import { isHighLegendTier, legendTierOf } from '../game/data/legend-teams.ts'
 import { legendTeamById } from '../game/legend.ts'
 import { pveContentReady } from '../game/pve-content.ts'
 import { pveRoster } from './pve-details.ts'
-import { attrBarHtml, attrHeat, attributeRadar, caHeat, clubTitleBadge, crest, humanMark, icon, isSuperAiClub, panel, superAiMark, superAiTag, playerPositionBadge, positionMap, skillGroups, styledClubName, tag, traitLabel } from './components.ts'
+import { attrBarHtml, attrHeat, attributeRadar, caHeat, clubTitleBadge, crest, humanMark, icon, panel, playerPositionBadge, positionMap, skillGroups, styledClubName, tag, traitLabel } from './components.ts'
 import { attrLabel, esc, playerCA, positionLabel } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
 import { renderClubRankTrendPanel } from './rank-chart.ts'
@@ -27,10 +27,6 @@ import { ageProfileOf } from '../game/age-profile.ts'
 import { unlockedAIAchievementTitles } from '../game/achievements.ts'
 import { legendCoachClubId } from '../game/legend-coaches.ts'
 import { legendCoachPanel } from './legend-coach.ts'
-import { superAiPersonality } from '../game/super-ai-personality.ts'
-import { fmRich } from './fm-text.ts'
-import { MATCH_PLANS } from '../game/pes/match-plan.ts'
-import { STYLES_REV3 } from '../game/pes/tactics.ts'
 import { applyAbstractStyleImprint } from '../game/style-imprint-abstract.ts'
 import { styleImprintSummary, styleImprintTableTag } from './style-imprint-view.ts'
 
@@ -224,7 +220,6 @@ function publicHallOfFamePanel(
 export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | null, previewId = `public-kit-${club.id}`): string {
   const coach = legendCoachPanel(club.id === PLAYER_TEAM_ID ? legendCoachClubId(game) : club.id)
   const own = club.id === PLAYER_TEAM_ID || (onlineState.status === 'online' && publicWorld?.ownClubId === club.id)
-  const manager = !own && isSuperAiClub(club.id) ? superAiPersonality(club.id) : undefined
   const look = { name: club.name, color: club.color, ...publicClubCosmetics(own ? game.cosmetics : club) }
   const badge = clubTitleBadge(look)
   const appearance = jerseyPreview(look.color, look, previewId, '俱乐部球衣')
@@ -246,13 +241,7 @@ export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | nul
   const hofSection = hof && (hof.entries.length > 0 || hof.retiredNumbers.length > 0)
     ? publicHallOfFamePanel(hof, look, previewId)
     : ''
-  return `${coach}${panel(`${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own, look)}${humanMark(club.id, !!club.managed, !!club.aiTakeover)}${manager ? ` ${superAiTag('超级AI 执教', club.id)}` : club.aiTakeover ? ` ${tag('AI 接管中', 'gold')}` : ''}${legendMeta ? ` ${tag(`传奇杯 CA ${legendMeta.targetCa}`, 'gold')}` : ''} · 球员名单`, `${badge || appearance ? identity : ''}<p class="hint">${subtitle}</p>
-    ${manager ? `<section class="super-ai-dossier">
-      <header>${superAiMark('lg', club.id)}<strong>${esc(manager.label)}</strong>${tag(esc(STYLES_REV3[manager.style].name), 'info')}${tag(esc(MATCH_PLANS[manager.plan].name))}</header>
-      <p><b>战术偏好</b><span>${fmRich(manager.tactics)}</span></p>
-      <p><b>引援思路</b><span>${fmRich(manager.recruitment)}</span></p>
-      <p><b>发言风格</b><span>${fmRich(manager.voice)}</span></p>
-    </section>` : ''}
+  return `${coach}${panel(`${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own, look)}${humanMark(club.id, !!club.managed, !!club.aiTakeover)}${club.aiTakeover ? ` ${tag('AI 接管中', 'gold')}` : ''}${legendMeta ? ` ${tag(`传奇杯 CA ${legendMeta.targetCa}`, 'gold')}` : ''} · 球员名单`, `${badge || appearance ? identity : ''}<p class="hint">${subtitle}</p>
     ${club.facilities ? `<p class="hint">设施：${facilityTags(club.facilities)}</p>` : ''}
     ${club.aiAchievements?.length ? `<details class="hint"><summary>已解锁 ${club.aiAchievements.length} 项成就</summary><p>${club.aiAchievements.map((title) => tag(esc(title), 'gold')).join(' ')}</p></details>` : ''}
     <div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">年龄</th><th class="num">CA</th><th>风格烙印</th><th>装备卡</th><th>特性</th></tr></thead><tbody>${rows}</tbody></table></div>`, { flush: true })}

@@ -13940,7 +13940,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/1990_FIFA_World_Cup_squads",
+      "source": "1990_FIFA_World_Cup_squads",
       "playerInfo": {
         "Thomas N'Kono": {
           "number": 16,
@@ -14227,7 +14227,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/1994_FIFA_World_Cup_squads",
+      "source": "1994_FIFA_World_Cup_squads",
       "playerInfo": {
         "Peter Rufai": {
           "number": 1,
@@ -14514,7 +14514,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/2002_FIFA_World_Cup_squads",
+      "source": "2002_FIFA_World_Cup_squads",
       "playerInfo": {
         "Tony Sylva": {
           "number": 1,
@@ -14801,7 +14801,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/1998_FIFA_World_Cup_squads",
+      "source": "1998_FIFA_World_Cup_squads",
       "playerInfo": {
         "Peter Schmeichel": {
           "number": 1,
@@ -15088,7 +15088,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/1994_FIFA_World_Cup_squads",
+      "source": "1994_FIFA_World_Cup_squads",
       "playerInfo": {
         "Borislav Mihaylov": {
           "number": 1,
@@ -15375,7 +15375,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/2002_FIFA_World_Cup_squads",
+      "source": "2002_FIFA_World_Cup_squads",
       "playerInfo": {
         "Rüştü Reçber": {
           "number": 1,
@@ -15662,7 +15662,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/1998_FIFA_World_Cup_squads",
+      "source": "1998_FIFA_World_Cup_squads",
       "playerInfo": {
         "Dražen Ladić": {
           "number": 1,
@@ -15949,7 +15949,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/1990_FIFA_World_Cup_squads",
+      "source": "1990_FIFA_World_Cup_squads",
       "playerInfo": {
         "Sergio Goycochea": {
           "number": 12,
@@ -16236,7 +16236,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/1998_FIFA_World_Cup_squads",
+      "source": "1998_FIFA_World_Cup_squads",
       "playerInfo": {
         "Edwin van der Sar": {
           "number": 1,
@@ -16523,7 +16523,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/2006_FIFA_World_Cup_squads",
+      "source": "2006_FIFA_World_Cup_squads",
       "playerInfo": {
         "Gianluigi Buffon": {
           "number": 1,
@@ -16810,7 +16810,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/1982_FIFA_World_Cup_squads",
+      "source": "1982_FIFA_World_Cup_squads",
       "playerInfo": {
         "Dino Zoff": {
           "number": 1,
@@ -17097,7 +17097,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/1986_FIFA_World_Cup_squads",
+      "source": "1986_FIFA_World_Cup_squads",
       "playerInfo": {
         "Nery Pumpido": {
           "number": 18,
@@ -17384,7 +17384,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/1994_FIFA_World_Cup_squads",
+      "source": "1994_FIFA_World_Cup_squads",
       "playerInfo": {
         "Cláudio Taffarel": {
           "number": 1,
@@ -17671,7 +17671,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/2014_FIFA_World_Cup_squads",
+      "source": "2014_FIFA_World_Cup_squads",
       "playerInfo": {
         "Manuel Neuer": {
           "number": 1,
@@ -17958,7 +17958,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "L"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/1998_FIFA_World_Cup_squads",
+      "source": "1998_FIFA_World_Cup_squads",
       "playerInfo": {
         "Fabien Barthez": {
           "number": 16,
@@ -18245,7 +18245,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/2002_FIFA_World_Cup_squads",
+      "source": "2002_FIFA_World_Cup_squads",
       "playerInfo": {
         "Marcos": {
           "number": 1,
@@ -18532,7 +18532,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/2010_FIFA_World_Cup_squads",
+      "source": "2010_FIFA_World_Cup_squads",
       "playerInfo": {
         "Iker Casillas": {
           "number": 1,
@@ -18819,7 +18819,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/1974_FIFA_World_Cup_squads",
+      "source": "1974_FIFA_World_Cup_squads",
       "playerInfo": {
         "Sepp Maier": {
           "number": 1,
@@ -19106,7 +19106,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/1974_FIFA_World_Cup_squads",
+      "source": "1974_FIFA_World_Cup_squads",
       "playerInfo": {
         "Jan Jongbloed": {
           "number": 8,
@@ -19393,7 +19393,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "R"
         ]
       ],
-      "source": "https://en.wikipedia.org/wiki/1970_FIFA_World_Cup_squads",
+      "source": "1970_FIFA_World_Cup_squads",
       "playerInfo": {
         "Félix": {
           "number": 1,

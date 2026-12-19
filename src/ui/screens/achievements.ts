@@ -112,7 +112,6 @@ function renderCard(item: AchievementItemView): string {
     <div class="ach-card-foot">
       <span class="muted small">奖励</span>
       <span class="ach-reward">${rewardPills(item)}</span>
-      ${item.unlocked ? `<button type="button" class="btn small ghost ach-share" data-action="chat-share-achievement" data-achievement="${esc(item.id)}">${icon('chat', 12)}晒成就</button>` : ''}
     </div>
   </article>`
 }
@@ -165,8 +164,8 @@ export function renderAchievements(): string {
     ${pageHead({
       kicker: '经营 · 1.0 成就体系',
       title: '俱乐部成就',
-      sub: `达成目标可领取彩虹技能书、青训券、永久球迷与俱乐部外观等奖励。隐藏挑战达成后自动揭晓，纯荣誉纪录也可分享。`,
-      actions: `${claimAllBtn}<button type="button" class="btn ghost" data-action="chat-share-honors" title="把俱乐部荣誉与成就进度晒到全服聊天">${icon('chat', 13)}晒荣誉</button><button class="btn ghost" data-nav="shop">前往商店 ${icon('right', 13)}</button>`,
+      sub: `达成目标可领取彩虹技能书、青训券、永久球迷与俱乐部外观等奖励。隐藏挑战达成后自动揭晓。`,
+      actions: `${claimAllBtn}<button class="btn ghost" data-nav="shop">前往商店 ${icon('right', 13)}</button>`,
       banner: assetUrl('assets/banners/banner-achievements.webp'),
       bannerPosition: '78% 48%',
       accent: '#f2b84b',

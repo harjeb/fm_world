@@ -227,11 +227,6 @@
   color: var(--text-2);
   line-height: 1.55;
 }
-.scout-dossier.is-super-ai .scout-advice li {
-  border-left-color: var(--sai-cyan, var(--info));
-}
-.scout-grid .super-ai-brief { margin: 0; }
-.scout-grid .super-ai-brief p { margin: 7px 0 0; }
 .scout-foot {
   margin-top: auto;
   padding-top: 4px;

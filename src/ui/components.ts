@@ -34,10 +34,7 @@ import { environmentTooltip, esc, pitchPositionClass, playerCA, positionClass, p
 import { tipAttrs } from './tooltip.ts'
 import { directPromotionRanks, promotionCupRankLimit, promotionCupZoneLabel, type LeagueZoneOptions } from './league-zones.ts'
 import { icon } from './icons.ts'
-import { SUPER_AI_MARK, SUPER_AI_NAME } from '../game/super-ai.ts'
-import { superAiPersonality } from '../game/super-ai-personality.ts'
 import './fm-text.css'
-import './super-ai.css'
 import { game, ui } from './state.ts'
 
 /* ---------- 俱乐部外观 ---------- */
@@ -159,54 +156,20 @@ export function crest(look: Pick<ClubLook, 'name' | 'color'> & PublicClubCosmeti
   return `<span class="crest" data-crest-variant="${variant.id}" data-crest-ink="${inkTone}" style="--crest-size:${renderSize}px;--crest-cy:${variant.cy}%;--crest-fs:${variant.letterScale};--crest-ink:${ink}" aria-hidden="true"><img class="crest-metal" src="${esc(metalUrl)}" alt="" decoding="async"><span class="crest-fill" style="background:${fillBg};-webkit-mask-image:url('${esc(maskUrl)}');mask-image:url('${esc(maskUrl)}')">${kit}</span><span class="crest-letter">${letter}</span></span>`
 }
 
-/** 这支球队由真实玩家执教：自己的球队，或联机时有教练接管的球队（超级AI 是电脑球队，不算真人）。 */
+/** 这支球队由真实玩家执教：单机模式下仅指玩家自己的球队。 */
 export function isHumanClub(id: string): boolean {
-  if (id === PLAYER_TEAM_ID) return true
-  if (!isOnlineMode() || !onlineState.clubCoaches || !Object.hasOwn(onlineState.clubCoaches, id)) return false
-  return onlineState.clubCoaches[id] !== 'superAi'
+  return id === PLAYER_TEAM_ID
 }
 
-/** 联机时这支电脑球队由大模型执教（超级AI）。自己的球队永远不是。 */
-export function isSuperAiClub(id: string | undefined): boolean {
-  if (!id || id === PLAYER_TEAM_ID) return false
-  return isOnlineMode() && onlineState.clubCoaches?.[id] === 'superAi'
+export function isAITakeoverClub(_id: string): boolean {
+  return false
 }
 
-const SUPER_AI_TIP = { tone: 'rainbow', badge: SUPER_AI_MARK } as const
-
-function superAiTip(clubId?: string): string {
-  if (!clubId) return tipAttrs(`${SUPER_AI_NAME} 执教`, '根据球队阵容和比赛环境制定战术。', SUPER_AI_TIP)
-  const manager = superAiPersonality(clubId)
-  const title = `超级AI · ${manager.legend ? manager.legend + ' · ' : ''}${manager.label}`
-  return tipAttrs(title, `战术：${manager.tactics}\n引援：${manager.recruitment}\n发言：${manager.voice}`, SUPER_AI_TIP)
-}
-
-/** 超级AI 文字小标签（聊天发言人旁、球队详情标题）。 */
-export function superAiTag(label = SUPER_AI_NAME, clubId?: string): string {
-  return `<span class="super-ai-tag" ${superAiTip(clubId)}><span aria-hidden="true">${SUPER_AI_MARK}</span>${esc(label)}</span>`
-}
-
-/**
- * 超级AI 徽记：🤖 外圈是旋转的霓虹锥形渐变光环，内部带扫光。
- * size: 'sm' 用在队名后（表格/赛程/榜单），'lg' 用在比赛记分牌。
- */
-export function superAiMark(size: 'sm' | 'lg' = 'sm', clubId?: string): string {
-  return `<span class="super-ai-mark${size === 'lg' ? ' super-ai-mark--lg' : ''}" ${superAiTip(clubId)} role="img"><span class="super-ai-mark-face" aria-hidden="true">${SUPER_AI_MARK}</span></span>`
-}
-
-/** 联机时这支玩家球队是否因超过 3 天未上线正由 AI 临时接管（自己的球队当前在线查看，不显示接管）。 */
-export function isAITakeoverClub(id: string): boolean {
-  if (id === PLAYER_TEAM_ID) return false
-  return isOnlineMode() && onlineState.clubCoaches?.[id] === 'takeover'
-}
-
-/** 真实玩家执教的球队名右边的人物图标：正常在线绿色，超过 3 天未上线（AI 接管）黄色；超级AI 球队显示发光 🤖；普通电脑球队返回空。 */
+/** 真实玩家执教的球队名右边的人物图标。 */
 export function humanMark(id: string, managed = false, aiTakeover = false): string {
-  // 超级AI 球队：即使调用方传了旧数据里的 managed 标记，也显示 🤖 而不是真人图标。
-  if (isSuperAiClub(id)) return superAiMark('sm', id)
   if (!managed && !isHumanClub(id)) return ''
   const takeover = id !== PLAYER_TEAM_ID && (aiTakeover || isAITakeoverClub(id))
-  const label = takeover ? '超过 3 天未上线 · AI 接管中' : '真实玩家执教'
+  const label = takeover ? 'AI 接管中' : '玩家执教'
   return `<span class="human-mark${takeover ? ' ai-takeover' : ''}" title="${label}" aria-label="${label}">${icon('user', 12)}</span>`
 }
 

@@ -3,7 +3,7 @@ import { kitBaseOverlay, paintKitLayers, type ClubKit } from '../club-kit.ts'
 import * as T from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import modelUrl from './art/matchday.glb?url'
+import modelUrl from './art/matchday.data?url'
 import type { Player } from '../../game/types.ts'
 import { assetUrl, distinctKit, inkOn, type ClubLook } from '../components.ts'
 import { clamp, GLOVE_Z, SPOT, type keeperAt } from '../../game/penalty/practice.ts'
@@ -418,8 +418,10 @@ const down = new T.Vector3(0, -1, 0)
 const worldFwd = new T.Vector3(0, 0, 1)
 
 export async function loadMatchday(club: Team) {
-  const badge = await clubBadge(club),
-    { scene: source } = await new GLTFLoader().loadAsync(modelUrl)
+  const badge = await clubBadge(club)
+  const modelResponse = await fetch(modelUrl)
+  if (!modelResponse.ok) throw new Error(`Failed to load 3D model: ${modelResponse.status}`)
+  const { scene: source } = await new GLTFLoader().parseAsync(await modelResponse.arrayBuffer(), '')
   const materials = new Set<T.Material>(),
     geometries = new Set<T.BufferGeometry>(),
     textures = new Set<T.Texture>()

@@ -44,7 +44,7 @@ const FEATURE_ROUTES: Record<string, FeatureRoute> = {
   库存: { screen: 'inventory', icon: 'cards' },
   青训: { screen: 'youth', icon: 'cap' },
   赛季: { screen: 'season', icon: 'season' },
-  杯赛: { screen: 'cups', icon: 'badge', lockedHint: () => (game.world?.seasonCupMode === 1 ? null : '联机赛季杯赛开放') },
+  杯赛: { screen: 'cups', icon: 'badge', lockedHint: () => (game.world?.seasonCupMode === 1 ? null : '赛季杯赛开放后可进入') },
   世界: { screen: 'world', icon: 'world' },
   活动: { screen: 'events', icon: 'star', lockedHint: () => (isSeasonEventsOpen(game) ? null : '第 3 赛季起开放') },
   挑战: { screen: 'challenge', icon: 'challenge' },
@@ -395,10 +395,6 @@ export function renderPlayerGuide(): string {
             <span class="guide-index-text">${esc(chapter.meta.shortTitle)}</span>
           </a>
         </li>`).join('')}</ol>
-        <div class="guide-index-tip">
-          ${icon('chat', 14)}
-          <span>联机拿不准？可在全服聊天 <strong>@小助手</strong> 贴战报提问</span>
-        </div>
       </nav>
       <div class="guide-content">
         ${chapters.map(chapter => `<section class="guide-section${chapter.meta.kind ? ` is-${chapter.meta.kind}` : ''}" id="${chapter.id}" tabindex="-1">

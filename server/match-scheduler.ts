@@ -23,9 +23,6 @@ import type { RoleId } from '../src/game/types.ts'
 import { awardStyleImprintXp, ensureAIStyleImprints, STYLE_IMPRINT_SEASON } from '../src/game/style-imprint.ts'
 import { FFP_START_SEASON, evaluateClubFfp, ffpDeductionsForTable, isFfpActive, resolveRegisteredIds } from '../src/game/ffp.ts'
 import { repairLineup } from '../src/game/squad.ts'
-import { superAiShoutSchedule } from '../src/game/super-ai.ts'
-import { buildSuperAiAutoSubs, buildSuperAiMatchPlanRules, hardenSuperAiLineup } from '../src/game/super-ai-matchday.ts'
-import { normalizeScheduledShouts } from '../src/game/match/shouts.ts'
 import { MatchQueue } from './match-queue.ts'
 import { emptyMatchBook, matchJobId, matchPublicationAt, seasonCupJobId, type LockedTeam, type MatchBook, type MatchJob, type MatchJobResult } from './match-job.ts'
 
@@ -173,38 +170,11 @@ export class MatchScheduler {
           : undefined
         if (locked.ai || locked.aiTakeover) {
           const injured = new Set(Object.entries(locked.injuries).filter(([, until]) => until > kickoffAt).map(([id]) => id))
-          if (locked.superAi) {
-            // 超级AI：保留大模型选定的阵型/职责/战术，只执行确定性护栏（伤停/严重跨位/体能轮换/平衡替补）并挂载临场换挡与自动换人。
-            const hardened = hardenSuperAiLineup({
-              players: locked.team.players,
-              lineup: locked.team.lineup,
-              kickoffAt,
-              gameDayMs: job.gameDayMs,
-              restBelow: locked.superAi.restBelow,
-              injuredIds: injured,
-              suspendedIds: new Set(locked.suspended),
-              conditionAt: this.shared.matchBook?.conditionAt,
-              eligibleIds: ffpEligible,
-            })
-            const conserve = Boolean(locked.superAi.conserveStamina)
-            locked.team.lineup = {
-              ...hardened.lineup,
-              matchPlanRules: hardened.lineup.matchPlanRules?.length
-                ? hardened.lineup.matchPlanRules
-                : buildSuperAiMatchPlanRules(conserve),
-            }
-            locked.autoSubs = buildSuperAiAutoSubs({
-              players: locked.team.players,
-              lineup: locked.team.lineup,
-              conserveStamina: conserve,
-            })
-          } else {
-            const { restBelow, chase } = locked.ai && !locked.aiTakeover
-              ? this.aiLeagueCeilingPlan(division, locked.team.id, kickoffAt)
-              : { restBelow: undefined, chase: undefined }
-            locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, !locked.aiTakeover, restBelow)
-            if (chase) locked.aiCeilingChase = chase
-          }
+          const { restBelow, chase } = locked.ai && !locked.aiTakeover
+            ? this.aiLeagueCeilingPlan(division, locked.team.id, kickoffAt)
+            : { restBelow: undefined, chase: undefined }
+          locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, !locked.aiTakeover, restBelow)
+          if (chase) locked.aiCeilingChase = chase
           if (locked.ai && !locked.aiTakeover) locked.lineupLocked = true
         } else {
           this.rotateCoached(locked, kickoffAt, ffpEligible)
@@ -235,13 +205,6 @@ export class MatchScheduler {
         }
         delete locked.ffpMeta
       }
-      const superShouts = (['home', 'away'] as const).flatMap((side) => {
-        const locked = job[side]
-        if (!locked.superAi?.shouts.length) return []
-        const onPitch = new Set(locked.team.lineup.starters.map((s) => s.playerId))
-        return superAiShoutSchedule(locked.superAi.shouts, side, LOGIC_MATCH_SECONDS, onPitch)
-      })
-      if (superShouts.length) job.liveShouts = normalizeScheduledShouts([...(job.liveShouts ?? []), ...superShouts])
       if (this.queue.enqueue(job, true)) enqueued++
     }
     if (enqueued > 0) this.queue.flushIndex()

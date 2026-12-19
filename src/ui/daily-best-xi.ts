@@ -160,7 +160,6 @@ export function dailyBestXIPanel(options: {
       ${best.minAppearances && best.minMinutes ? tag(`门槛 ≥${best.minAppearances}场 / ${best.minMinutes}'`) : ''}
     </div>
     <div class="bxi-actions">
-      <button type="button" class="btn small ghost" data-action="chat-share-best-xi" data-tier="${esc(best.tier)}" title="将这期每日最佳阵容晒到全服聊天">${icon('chat', 12)}晒到聊天</button>
       <button type="button" class="btn small ghost" data-action="best-xi-poster" data-tier="${esc(best.tier)}" title="生成每日最佳阵容海报图片（支持保存或转发）">${icon('image', 12)}生成分享图</button>
       <button type="button" class="btn small ghost" data-action="best-xi-copy-text" data-tier="${esc(best.tier)}" title="复制每日最佳阵容文字榜单到剪贴板">${icon('copy', 12)}复制榜单</button>
     </div>

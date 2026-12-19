@@ -4,7 +4,7 @@ import { hashString } from './rng.ts'
 import { latestPlayedRound, latestRoundRankChanges } from './standings-history.ts'
 import type { Fixture, MarketReport, SeasonState } from './types.ts'
 
-export type Story = { angle: string; title: string; detail: string; recordId?: string; byAssistant?: boolean }
+export type Story = { angle: string; title: string; detail: string; recordId?: string }
 type Facts = Record<string, string | number>
 type Played = Fixture & { score: NonNullable<Fixture['score']> }
 

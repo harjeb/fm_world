@@ -259,7 +259,6 @@ function cardTile(card: PlayerCard, owner: Player | undefined): string {
       <div class="pcard-actions">
         ${ffpHint}
         ${owner && !equipped ? `<button class="btn small primary" data-action="card-equip" data-player="${esc(owner.id)}" data-card="${esc(card.id)}" ${game.activeMatch ? 'disabled title="比赛进行中不能换卡"' : ffpCardLock ? `disabled title="${esc(ffpCardLock)}"` : ''}>装备</button>` : ''}
-        <button class="btn small ghost" data-action="chat-share-card" data-card="${esc(card.id)}" title="晒这张角色卡到全服聊天">${icon('chat', 12)}晒</button>
         <button class="btn small ghost pcard-lock-btn${locked ? ' is-locked' : ''}" data-action="card-recycle-lock" data-card="${esc(card.id)}" data-locked="${locked ? 'false' : 'true'}" aria-pressed="${locked ? 'true' : 'false'}" aria-label="${locked ? '解锁' : '锁定'}${esc(cardLabel)}回收" title="${esc(lockTitle)}">${icon(locked ? 'lock' : 'unlock', 14)}</button>
         ${deleteControls(card, equipped)}
       </div>
@@ -371,7 +370,6 @@ function renderBookItem(book: LegendBook): string {
         ${bookTitle(label, book.tier)}
         <span class="tag">${BOOK_CAT_LABEL[cat]}</span>
         <span class="muted small inv-book-req">${esc(reqText)}</span>
-        <button type="button" class="btn small ghost inv-book-share" data-action="chat-share-book" data-book-id="${esc(book.id)}" data-book-tier="${book.tier}" title="晒这本技能书到全服聊天">${icon('chat', 12)}晒</button>
       </div>
       <p class="inv-book-desc">${esc(effect || def?.desc || '')}</p>
     </div>
@@ -421,7 +419,6 @@ function renderBooksTab(): string {
         <button class="${ui.inventoryBookCat === 'passive' ? 'active' : ''}" data-inventory-book-cat="passive">培养专属</button>
       </div>
       <span class="muted toolbar-count">${filtered.length} / ${books.length} 本</span>
-      <button type="button" class="btn small ghost" data-action="chat-share-books" title="把技能书库总览晒到全服聊天">${icon('chat', 12)}晒书库</button>
     </div>
     ${filtered.length
       ? `<div class="inv-book-grid" role="list" aria-label="技能书库存">${filtered.map(renderBookItem).join('')}</div>`

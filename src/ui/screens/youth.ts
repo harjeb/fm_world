@@ -57,7 +57,6 @@ function memberCard(member: YouthMember, now: number, locked: boolean, candidate
         ${member.compensationId ? tag(s4Compensation ? 'S4 宕机补偿' : '宕机补偿', 'gold') : ''}
         ${member.guidance?.advancedAt !== undefined ? tag('高级指导 · ×3', 'info') : ''}
         ${member.guidance?.elite ? tag('特级指导 · 到期满成长', 'gold') : ''}
-        ${!candidate ? `<button type="button" class="btn small ghost" data-action="chat-share-youth" data-player="${esc(player.id)}" title="把这位青训小妖晒到全服聊天">${icon('chat', 12)}晒小妖</button>` : ''}
       </div>
     </header>
     ${youthRatingSummary(current, member.ceiling)}

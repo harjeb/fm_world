@@ -1,5 +1,3 @@
-export const CHAT_ASSISTANT_NAME = '小助手'
-export const CHAT_ASSISTANT_ID = 'system:chat-assistant'
 export const CHAT_MENTION_LIMIT = 5
 export const CHAT_MENTION_SUGGESTIONS = 8
 
@@ -8,7 +6,6 @@ export type ChatMention = { accountId: string; clubName?: string; username?: str
 export type ChatMentionMatch = { name: string; start: number; end: number }
 
 export const chatUsernameKey = (name: string): string => name.toLowerCase()
-export const isChatAssistantName = (name: string): boolean => chatUsernameKey(name) === chatUsernameKey(CHAT_ASSISTANT_NAME)
 export const isChatUsername = (name: string): boolean => /^[\p{L}\p{N}_-]{2,24}$/u.test(name)
 const MAX_MENTION_NAME_LENGTH = 48
 export const isChatMentionQuery = (query: string): boolean => query.length <= MAX_MENTION_NAME_LENGTH && !/[\u0000-\u001f\u007f<>]/u.test(query)
@@ -26,7 +23,7 @@ export function matchChatMentionNames(text: string, names: readonly string[]): C
     if (start < (matches.at(-1)?.end ?? 0)) continue
     const from = start + 1
     const candidate = candidates.find(({ name, key }) => text.slice(from, from + name.length).toLowerCase() === key
-      && (isChatAssistantName(name) || !/^[\p{L}\p{N}\p{M}_@＠-]/u.test(text.slice(from + name.length))))
+      && !/^[\p{L}\p{N}\p{M}_@＠-]/u.test(text.slice(from + name.length)))
     if (candidate) matches.push({ name: candidate.name, start, end: from + candidate.name.length })
   }
   return matches
@@ -42,7 +39,7 @@ export function chatMentionTokens(text: string): { username: string; start: numb
 }
 
 /** 正在编辑的 @球队名；已选中名称后继续输正文时不重新打开候选。 */
-export function chatMentionDraft(text: string, cursor: number, knownNames: readonly string[] = [CHAT_ASSISTANT_NAME]): { start: number; end: number; query: string } | null {
+export function chatMentionDraft(text: string, cursor: number, knownNames: readonly string[] = []): { start: number; end: number; query: string } | null {
   const match = [...text.slice(0, cursor).matchAll(mentionStarts())].at(-1)
   if (!match) return null
   const start = match.index + match[1].length

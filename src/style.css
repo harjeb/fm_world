@@ -307,8 +307,6 @@ select.compact, input.compact { height: 24px; font-size: 12px; }
 .field-inline { display: inline-flex; align-items: center; gap: 8px; color: var(--text-3); font-size: 12px; }
 .check-field { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; cursor: pointer; }
 .field-title { display: block; color: var(--text-3); font-size: 12px; margin-bottom: 6px; }
-.turnstile-slot { min-height: 65px; margin: 10px 0 4px; }
-.turnstile-slot:empty::after { content: "人机验证加载中…"; color: var(--text-3); font-size: 12px; }
 
 .seg { display: inline-flex; max-width: 100%; border: 1px solid var(--line-2); border-radius: var(--radius); overflow: hidden; }
 .seg button { height: 28px; padding: 0 10px; background: transparent; border: 0; border-left: 1px solid var(--line-2); color: var(--text-2); font-size: 12px; white-space: nowrap; }
@@ -3343,37 +3341,6 @@ button.nm-recent:hover { background: var(--raised); }
   .si-title { font-size: 21px; }
 }
 
-.btn.ghost.top-support {
-  padding: 0 7px;
-  border-color: rgba(245, 184, 65, 0.28);
-  background: rgba(245, 184, 65, 0.08);
-}
-.btn.ghost.top-support:hover:not(:disabled) {
-  border-color: rgba(245, 184, 65, 0.65);
-  background: rgba(245, 184, 65, 0.18);
-}
-.support-modal { max-width: 520px; margin-top: 10vh; }
-.support-head { display: flex; align-items: center; gap: 10px; padding-right: 30px; margin-bottom: 12px; }
-.support-head h1 { margin-bottom: 0; }
-.support-badge {
-  width: 38px; height: 38px; display: grid; place-items: center; flex: none;
-  border-radius: 8px;
-  background: rgba(245, 184, 65, 0.14);
-  border: 1px solid rgba(245, 184, 65, 0.45);
-}
-.support-modal .banner { margin-bottom: 12px; }
-.support-modal .modal-actions { justify-content: flex-start; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
-.support-cta { text-decoration: none; }
-.support-thanks {
-  margin: 14px 0 0;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--text-2);
-}
-.support-thanks b { color: var(--text); }
-
 @media (max-width: 900px) {
   .coach-grid { grid-template-columns: minmax(0, 1fr); }
   .auto-sub-cond-row { grid-template-columns: minmax(0, 1fr) auto; }
@@ -4101,10 +4068,6 @@ button.nm-recent:hover { background: var(--raised); }
 :root[data-theme="light"] .btn.ghost.top-season-intro {
   border-color: rgba(180, 83, 9, 0.34);
   background: linear-gradient(135deg, rgba(217, 119, 6, 0.12), rgba(21, 128, 61, 0.06));
-}
-:root[data-theme="light"] .btn.ghost.top-support {
-  border-color: rgba(180, 83, 9, 0.28);
-  background: rgba(217, 119, 6, 0.08);
 }
 :root[data-theme="light"] .toast { background: var(--panel); box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14); }
 :root[data-theme="light"] .overlay { background: rgba(15, 23, 42, 0.42); }
@@ -4858,10 +4821,6 @@ button.nm-recent:hover { background: var(--raised); }
 .chat-share-overlay {
   z-index: 64;
 }
-.chat-assistant-more { font-size: inherit; }
-.chat-assistant-detail { width: min(680px, 100%); }
-.chat-assistant-detail h2 { margin: 0 32px 14px 0; }
-.chat-assistant-detail-text { line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; }
 .share-preview-modal {
   width: min(640px, 100%);
   display: grid;
@@ -7387,7 +7346,6 @@ select.compact.tiny{height:24px;min-height:24px;padding:0 22px 0 8px;background-
   .top-controls .top-version { order: 3; }
   .top-controls .top-chat { order: 4; margin-left: auto; }
   .top-controls .top-account { order: 5; }
-  .top-controls .btn.top-support { order: 6; padding: 0 6px; }
   .top-controls [data-action="new-game"] { order: 7; }
 
   /* 董事会信任度与政策卡片：手机端纵向分行，政策胶囊双列铺满，避免文字重叠 */

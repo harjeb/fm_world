@@ -249,7 +249,7 @@ function newsPanel(): string {
   const newsTerms = { dict: false, clubs: [game.clubName, ...(world?.clubs.map(c => c.name) ?? [])], people: game.roster.map(p => p.name) }
   const article = (s: Story, index: number, date = '') => `<details data-key="${esc(shared && fixed ? [active, fixed.season, fixed.round, date ? 'deal' : 'match', index].join(':') : s.title + s.detail)}">
     <summary>${esc(s.title)}</summary>
-    <small class="muted">${s.byAssistant ? '绿茵周报 · 小助手撰稿 · ' : ''}${esc(s.angle)}${date ? ' · ' + esc(date) : ''}</small>${s.detail.split('\n\n').map(paragraph => `<p>${fmRich(paragraph, newsTerms)}</p>`).join('')}
+    <small class="muted">${esc(s.angle)}${date ? ' · ' + esc(date) : ''}</small>${s.detail.split('\n\n').map(paragraph => `<p>${fmRich(paragraph, newsTerms)}</p>`).join('')}
     ${s.recordId && game.matchHistory.some(r => r.id === s.recordId) ? `<button class="link" data-action="open-review" data-record="${esc(s.recordId)}">查看战报</button>` : ''}
   </details>`
   return panel('足坛新闻' + (shared && fixed ? ` · 第 ${fixed.round} 轮` : ''), `<div class="news-columns"><section><h3>赛区战报</h3>${matches.map((s, i) => article(s, i)).join('') || '<p class="muted">本赛区整轮结束后刊出战报。</p>'}</section><section><h3>转会动态</h3>${transfers.map((s, i) => article(s, i, kickoffTimeLabel(s.at))).join('') || '<p class="muted">本期暂无转会新闻。</p>'}</section></div>`, { className: 'football-news', aside: selector })

@@ -91,8 +91,6 @@ import {
 } from '../game/batch-training.ts'
 import type { TrainingActivityId } from '../game/training-calendar.ts'
 import { applyTacticStructureToRoster, autoAssignLineup, autoFillLineup, clearStarter, findTacticPreset, movePlayer, presetNameError, saveTacticPreset, type LineupTarget } from '../game/squad.ts'
-import { CHAT_ASSISTANT_NAME, chatMentionDraft, isChatClubMentionName } from '../game/chat-mentions.ts'
-import { buildChatSharedAchievement, type ChatShareRequest, type ChatSharedTactics } from '../game/chat.ts'
 import { lineupRating } from '../game/club-rating.ts'
 import { clearTrainingCheckpoint, readPendingTrainingSettlement, writeTrainingCheckpoint, type PendingTrainingSettlement } from '../game/training-checkpoint.ts'
 import { DETAILED_POSITION_LABELS, isDetailedPosition } from '../game/detailed-positions.ts'
@@ -158,8 +156,7 @@ import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, star
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../game/transfer-selling.ts'
 import { exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, recallLoanOutPlayer } from '../game/transfer-contracts-loans.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { OnlineUncertainError, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, cancelPlayerListingOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, listPlayerOnMarketOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, upgradeFacilityOnline, upgradePositionWingOnline } from '../online.ts'
-import { agentHandoffText } from './agent-handoff.ts'
+import { OnlineUncertainError, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, cancelPlayerListingOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, listPlayerOnMarketOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, leagueActionOnline, loanActionOnline, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, proxyBidOnline, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshGameOnline, refreshPublicWorld, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, triggerReleaseClauseOnline, upgradeFacilityOnline, upgradePositionWingOnline } from '../online.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { TRANSFER_SOLIDARITY_TAX_RATE, UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
 import { assetUrl, cardName, clubLook, findAnyPlayer } from './components.ts'
@@ -216,7 +213,6 @@ import { renderShop } from './screens/shop.ts'
 import { SHOP_BREAKTHROUGH_BOOK_ATTRS, SHOP_TICKET_OFFERS, buyShopBook, buyShopItem, shopBreakthroughBookOffer, type ShopTicketId } from '../game/shop.ts'
 import { isYouthGuidanceId, YOUTH_GUIDANCE_OFFERS } from '../game/youth-guidance.ts'
 import { SKILLS } from '../game/data/skills.ts'
-import { renderChatAssistantModal, renderChatDrawer, renderChatShareModal } from './screens/chat.ts'
 import { renderTransfer } from './screens/transfer.ts'
 import { renderHome, readPollCollapsedPreference, syncPollDraftState, writePollCollapsedPreference } from './screens/home.ts'
 import { POLL_COMMENT_MAX_LENGTH, POLL_COMMENT_MIN_LENGTH_OTHER, formatPollCountdown, isSchedulePollOptionId, normalizePollComment, validatePollVoteInput } from '../game/poll.ts'
@@ -227,14 +223,14 @@ import { parseLineupTarget, renderLineup, selectedSlotTarget } from './screens/l
 import { applyAutoSubAction, applyAutoSubFieldChange, type AutoSubScope } from './auto-sub-editor.ts'
 import { preserveLocalActiveMatch, renderMatch, syncMatchLiveDom } from './screens/match.ts'
 import { ensureSpectateList, leaveSpectate, openSpectate, renderSpectate, resumeSpectate, setSpectateHooks, spectateBackToCups, submitSpectateDanmaku, syncSpectateDanmaku, syncSpectateLiveDom, toggleSpectateDanmaku } from './spectate.ts'
-import { renderAccountOverlay, renderChangelogOverlay, renderDetailOverlay, renderNegotiationOverlay, renderNewGameOverlay, renderSupportOverlay } from './screens/overlays.ts'
+import { renderChangelogOverlay, renderDetailOverlay, renderNegotiationOverlay, renderNewGameOverlay } from './screens/overlays.ts'
 import { renderSeasonIntroOverlay } from './screens/season-intro.ts'
 import { comparisonCandidates } from './screens/player-comparison.ts'
 import { ownerlessTeamsNow, renderClubOverlay } from './club-view.ts'
 import { renderCommentary, renderReview, reviewRecords, pixelEnabled } from './screens/review.ts'
 import { cacheLocalReplay2D, cycleReplay2DSpeed, drawReplay2D, ensureReplay2D, jumpReplay2DToClock, nextReplay2DHighlight, previewReplay2DSeek, replay2d, resetReplay2D, restartReplay2D, seekReplay2D, setReplay2DHooks, toggleReplay2D, toggleReplay2DDrawer, toggleReplay2DHighlights } from './replay-2d.ts'
 import { renderSeason } from './screens/season.ts'
-import { renderMarketTicker, renderMobileNavSheet, renderRestartBanner, renderSidebar, renderTopbar, renderUpdateBanner, syncChatUnreadBadge } from './screens/shell.ts'
+import { renderMobileNavSheet, renderSidebar, renderTopbar } from './screens/shell.ts'
 import { buildTrainingRequest, renderAutoStrategyOverlay, renderBatchBookOverlay, renderBatchGlobalBookOverlay, renderBatchProgressBar, renderBatchStartConfirm, renderTraining, renderTrainingBookPresetEditor } from './screens/training.ts'
 import { removeTrainingBookPreset, storeTrainingBookPreset, trainingBookPresets } from '../game/training-book-presets.ts'
 import { renderWorld } from './screens/world.ts'
@@ -308,7 +304,7 @@ function seasonIntroScope(): string {
 
 /** 进入新赛季（刷新或跨季推进）时自动弹出一次图文新功能介绍；不向低赛季剧透，也不与启动/比赛界面冲突。 */
 function maybeOpenSeasonIntro(): boolean {
-  if (ui.bootGate || ui.accountOpen || ui.newGameOpen || ui.screen === 'match' || ui.screen === 'spectate') return false
+  if (ui.newGameOpen || ui.screen === 'match' || ui.screen === 'spectate') return false
   const intro = seasonIntroForGame(game)
   if (!intro) return false
   const scope = seasonIntroScope()
@@ -339,7 +335,7 @@ function markRetirementNoticeSeen(seasonIndex: number, scope: string): void {
 
 /** 新赛季开季第一天（含跨季或开季刷新进入）提示本赛季末退役球员，不可交易、外租或续约。 */
 function maybeNotifySeasonRetirements(force = false): void {
-  if (ui.bootGate || ui.accountOpen || ui.newGameOpen || ui.screen === 'match' || ui.screen === 'spectate') return
+  if (ui.newGameOpen || ui.screen === 'match' || ui.screen === 'spectate') return
   const retiring = game.roster.filter((player) => isRetiringThisSeason(game, player))
   if (!retiring.length) return
   const seasonIndex = game.world?.seasonIndex ?? game.season.index
@@ -364,7 +360,7 @@ function maybeNotifySeasonRetirements(force = false): void {
 
 /** 首次进入当前版本时自动弹出一次更新说明；启动引导、选队、比赛或新赛季图文介绍打开期间暂缓弹出。 */
 function maybeOpenChangelog(): boolean {
-  if (ui.bootGate || ui.accountOpen || ui.newGameOpen || ui.seasonIntroSeason !== null || ui.screen === 'match' || ui.screen === 'spectate') return false
+  if (ui.newGameOpen || ui.seasonIntroSeason !== null || ui.screen === 'match' || ui.screen === 'spectate') return false
   if (!hasSeenLatestChangelog()) {
     ui.changelogOpen = true
     markChangelogSeen()
@@ -467,7 +463,6 @@ function go(screen: Screen): void {
   ui.matchAutoSubsDraft = null
   ui.changelogOpen = false
   ui.seasonIntroSeason = null
-  ui.supportOpen = false
   ui.mobileNavOpen = false
   ui.detailPlayerId = null
   ui.lineupSlot = null
@@ -568,7 +563,6 @@ function renderNotice(): string {
   return ui.notice ? `<div class="toast" data-action="dismiss-notice" role="status">${icon('info', 15)}<span class="toast-text">${esc(ui.notice)}</span><span class="toast-close">${icon('close', 13)}</span></div>` : ''
 }
 
-let restoringGame = false
 let pixelRequest = 0
 let pixelSession: { id: string; close: () => void } | undefined
 
@@ -577,13 +571,6 @@ function render(): void {
     pixelSession.close()
     pixelSession = undefined
     pixelRequest++
-  }
-  if (ui.bootGate) {
-    pitchReveal.stop()
-    morph(app, `${ui.accountOpen ? renderAccountOverlay() : renderBootGate()}${renderNotice()}`)
-    syncNoticeTimer()
-    mountTurnstile()
-    return
   }
   // 服务器确认写入前锁住交互，避免其它操作用旧状态提交存档。
   app.toggleAttribute('inert', trainingStartPending || cardActionPending)
@@ -605,23 +592,16 @@ function render(): void {
       ${renderSidebar()}
       <div class="workspace">
         ${renderTopbar()}
-        ${renderUpdateBanner()}
-        ${renderRestartBanner()}
-        ${renderMarketTicker()}
         ${ui.screen !== 'training' ? renderBatchProgressBar({ compactShell: true }) : ''}
         <main class="content ${ui.screen === 'lineup' ? 'wide' : ''}">${renderScreen()}</main>
         <footer class="footer">真实球星和俱乐部名称仅用于原型玩法测试；正式发行需取得相应授权。固定 PCG32 随机；同种子同输入可复现。<span class="muted"> · 构建 ${BUILD_ID}</span></footer>
       </div>
     </div>
     ${renderMobileNavSheet()}
-    ${renderChatDrawer()}
-    ${renderChatShareModal()}
     ${renderBestXIPosterOverlay()}
-    ${renderChatAssistantModal()}
     ${renderDetailOverlay()}
     ${renderNegotiationOverlay()}
     ${renderClubOverlay()}
-    ${renderAccountOverlay()}
     ${renderAutoStrategyOverlay()}
     ${renderBatchBookOverlay()}
     ${renderBatchGlobalBookOverlay()}
@@ -630,7 +610,6 @@ function render(): void {
     ${renderNewGameOverlay()}
     ${renderSeasonIntroOverlay()}
     ${renderChangelogOverlay()}
-    ${renderSupportOverlay()}
     ${renderDialogModal()}
     ${renderNotice()}
   `)
@@ -679,51 +658,10 @@ function render(): void {
     stopReplay()
     if (replay2d.id) resetReplay2D()
   }
-  mountTurnstile()
 }
 
 /** vite.config.ts 在构建时注入的时间戳；开发模式下是启动时间。 */
 const BUILD_ID = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : 'dev'
-
-type TurnstileApi = {
-  render: (container: HTMLElement, options: Record<string, unknown>) => string
-  reset: (widgetId?: string) => void
-}
-
-let turnstileLoader: Promise<TurnstileApi | null> | null = null
-
-function loadTurnstile(): Promise<TurnstileApi | null> {
-  const loaded = (window as unknown as { turnstile?: TurnstileApi }).turnstile
-  if (loaded) return Promise.resolve(loaded)
-  if (turnstileLoader) return turnstileLoader
-  turnstileLoader = new Promise((resolve) => {
-    const script = document.createElement('script')
-    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
-    script.async = true
-    script.onload = () => resolve((window as unknown as { turnstile?: TurnstileApi }).turnstile ?? null)
-    script.onerror = () => resolve(null)
-    document.head.appendChild(script)
-  })
-  return turnstileLoader
-}
-
-/** 插槽带 data-morph-skip，重绘不会打断验证；提交失败时 submitAccount 清空它以换取新 token。 */
-function mountTurnstile(): void {
-  if (!ui.accountOpen || ui.authMode !== 'register') return
-  if (!publicConfig.turnstileSiteKey) return
-  const slot = document.getElementById('turnstile-slot')
-  if (!slot || slot.childElementCount > 0) return
-  void loadTurnstile().then((api) => {
-    if (!api || slot.childElementCount > 0) return
-    api.render(slot, {
-      sitekey: publicConfig.turnstileSiteKey,
-      theme: currentTheme(),
-      callback: (token: string) => { ui.turnstileToken = token },
-      'expired-callback': () => { ui.turnstileToken = '' },
-      'error-callback': () => { ui.turnstileToken = '' },
-    })
-  })
-}
 
 let autoExpandReviewId: string | null = null
 const failedMatchRecords = new Set<string>()
@@ -816,14 +754,14 @@ function preserveBatchProgress(next: GameState): void {
 function applyOnlineGame(next: GameState, notice?: string): void {
   applyLoadedCupSeason(next)
   applyLoadedMatchRecords(next)
-  const firstLoad = ui.bootGate
-  const offersBefore = firstLoad ? new Set<string>() : pendingOfferIds()
+  const firstLoad = false
+  const offersBefore = pendingOfferIds()
   const previous = game?.activeMatch
   const wasMatch = ui.screen === 'match'
   const noticeBefore = ui.notice
-  const clubChanged = firstLoad || next.clubName !== game.clubName || next.season.index !== game.season.index
+  const clubChanged = next.clubName !== game.clubName || next.season.index !== game.season.index
   if (!clubChanged) preserveBatchProgress(next)
-  const preservedMatch = (!firstLoad && !clubChanged)
+  const preservedMatch = !clubChanged
     ? preserveLocalActiveMatch(previous, next, wasMatch ? ui.matchEngine : null)
     : { keepEngine: false }
   if (clubChanged) {
@@ -841,22 +779,7 @@ function applyOnlineGame(next: GameState, notice?: string): void {
   }
   if (ui.trainingPointSpend > (next.trainingPoints ?? 0)) ui.trainingPointSpend = 0
   setGame(next)
-  if (firstLoad) {
-    restoreSavedScreen()
-    ui.bootGate = false
-  } else announceNewOffers(offersBefore)
-  // 联机缓存与离线进度分开；推送频繁，直播/观战期间延后到空闲时段写入，避免每 10 秒同步 JSON.stringify 卡顿动画。
-  const stamp = Date.now()
-  const watchingLive = !firstLoad && !clubChanged && (ui.screen === 'match' || ui.screen === 'spectate')
-  if (clubChanged || (!watchingLive && stamp - lastOnlineCacheAt > 10_000)) {
-    lastOnlineCacheAt = stamp
-    cacheOnlineGame(next)
-  } else if (watchingLive && stamp - lastOnlineCacheAt > 60_000) {
-    lastOnlineCacheAt = stamp
-    const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback
-    if (typeof ric === 'function') ric(() => cacheOnlineGame(game), { timeout: 5_000 })
-    else window.setTimeout(() => cacheOnlineGame(game), 500)
-  }
+  announceNewOffers(offersBefore)
   upgradeLegacySignatures(game)
   ensureCards(game)
   upgradeNames(game)
@@ -869,249 +792,25 @@ function applyOnlineGame(next: GameState, notice?: string): void {
   maybeOpenSeasonIntro()
   maybeOpenChangelog()
   maybeNotifySeasonRetirements()
-  const quietLive = !firstLoad && !clubChanged && !notice && ui.notice === noticeBefore && !onlineState.restartNotice && !onlineState.updateAvailable
+  const quietLive = !firstLoad && !clubChanged && !notice && ui.notice === noticeBefore
   if ((wasMatch && preservedMatch.keepEngine && quietLive) || (ui.screen === 'spectate' && quietLive)) {
     refreshLiveMatchView()
   } else {
     render()
   }
-  if (firstLoad) window.setTimeout(() => resumeSpectate(), 0)
-  if (clubChanged && isOnlineMode()) void recoverStoredBatchSettlement()
-  if (ui.screen === 'challenge' && clubChanged) void loadChallengeOpponents(true)
-  if (clubChanged) {
-    const viewed = ui.clubViewId ?? (ui.screen === 'world' ? ui.worldClubId : null)
-    if (viewed) loadClubRoster(viewed)
-  }
-  if ((ui.screen === 'world' || ui.screen === 'cups') && !publicWorld) void refreshPublicWorld()
-}
-
-async function submitAccount(): Promise<void> {
-  if (ui.accountBusy) return
-  const username = (document.getElementById('account-username') as HTMLInputElement | null)?.value.trim() ?? ''
-  const password = (document.getElementById('account-password') as HTMLInputElement | null)?.value ?? ''
-  const inviteCode = (document.getElementById('account-invite') as HTMLInputElement | null)?.value.trim() ?? ''
-  const clubId = ui.registrationClubId || (document.getElementById('account-club') as HTMLSelectElement | null)?.value || ''
-  const failValidation = (message: string) => {
-    ui.accountAuthError = message
-    ui.notice = message
-    render()
-  }
-  if (!username || !password) {
-    failValidation('请填写用户名和密码。')
-    return
-  }
-  if (ui.authMode === 'register') {
-    const mode = publicConfig.registration
-    if (mode === 'closed') {
-      failValidation('本服务器已关闭注册。')
-      return
-    }
-    if (mode === 'unknown') {
-      failValidation('服务器不可达，无法注册新账号。')
-      return
-    }
-    if (mode === 'invite' && !inviteCode) {
-      failValidation('请填写邀请码。')
-      return
-    }
-    if (publicConfig.turnstileSiteKey && !ui.turnstileToken) {
-      failValidation('请先完成人机验证。')
-      return
-    }
-    if (!clubId) {
-      failValidation('请先选择要执教的球队；注册后不能更换。')
-      return
-    }
-    ui.registrationClubId = clubId
-  }
-  ui.accountAuthError = ''
-  ui.accountBusy = true
-  try {
-    render()
-    if (ui.authMode === 'register') {
-      const data = await registerOnline(username, password, { inviteCode, turnstileToken: ui.turnstileToken, clubId })
-      ui.accountOpen = false
-      ui.accountAuthError = ''
-      ui.turnstileToken = ''
-      ui.registrationClubId = ''
-      ui.recycleSelectedIds = []
-      ui.recycleConfirm = false
-      ui.trainingPointSpend = 0
-      applyOnlineGame(data.game, `已注册并接管 ${data.game.clubName}，注册后不能换队。`)
-      return
-    }
-    const data = await loginOnline(username, password)
-    ui.accountOpen = false
-    ui.accountAuthError = ''
-    ui.recycleSelectedIds = []
-    ui.recycleConfirm = false
-    ui.trainingPointSpend = 0
-    applyOnlineGame(data.game, `已登录 ${data.user.username}，存档已同步。`)
-  } catch (error) {
-    /* Turnstile token 一次性有效，失败后清空插槽，render() 会重新挂载控件取新 token。 */
-    ui.turnstileToken = ''
-    document.getElementById('turnstile-slot')?.replaceChildren()
-    const message = error instanceof Error ? error.message : '登录失败'
-    ui.accountAuthError = message
-    ui.notice = message
-    if (ui.authMode === 'register' && /(?:执教|找不到|刷新列表)/.test(message)) {
-      void refreshRegistrationClubs().catch(() => {})
-    }
-  } finally {
-    ui.accountBusy = false
-    render()
-  }
-}
-
-async function submitAccountCredentials(): Promise<void> {
-  if (ui.accountEditBusy) return
-  if (!isOnlineMode()) {
-    ui.accountEditError = '当前未登录联机账号。'
-    render()
-    return
-  }
-  const currentPassword = (document.getElementById('account-current-password') as HTMLInputElement | null)?.value ?? ''
-  const newUsername = (document.getElementById('account-new-username') as HTMLInputElement | null)?.value.trim() ?? ''
-  const newPassword = (document.getElementById('account-new-password') as HTMLInputElement | null)?.value ?? ''
-  const confirmPassword = (document.getElementById('account-confirm-password') as HTMLInputElement | null)?.value ?? ''
-  if (!currentPassword) {
-    ui.accountEditError = '请输入当前密码。'
-    render()
-    return
-  }
-  const wantsUsername = newUsername.length > 0 && newUsername !== (onlineState.user?.username ?? '')
-  const wantsPassword = newPassword.length > 0 || confirmPassword.length > 0
-  if (!wantsUsername && !wantsPassword) {
-    ui.accountEditError = '请输入新的用户名或新密码。'
-    render()
-    return
-  }
-  if (wantsUsername && !/^[\p{L}\p{N}_-]{2,24}$/u.test(newUsername)) {
-    ui.accountEditError = '用户名需为 2-24 位字母、数字、中文、_ 或 -。'
-    render()
-    return
-  }
-  if (wantsPassword) {
-    if (newPassword.length < 6) {
-      ui.accountEditError = '新密码至少 6 位。'
-      render()
-      return
-    }
-    if (newPassword.length > 128) {
-      ui.accountEditError = '新密码不能超过 128 位。'
-      render()
-      return
-    }
-    if (newPassword !== confirmPassword) {
-      ui.accountEditError = '两次输入的新密码不一致。'
-      render()
-      return
-    }
-    if (newPassword === currentPassword) {
-      ui.accountEditError = '新密码不能与当前密码相同。'
-      render()
-      return
-    }
-  }
-  ui.accountEditBusy = true
-  ui.accountEditError = ''
-  render()
-  try {
-    const data = await updateAccountCredentialsOnline({
-      currentPassword,
-      ...(wantsUsername ? { username: newUsername } : {}),
-      ...(wantsPassword ? { newPassword } : {}),
-    })
-    ui.accountEditNonce++
-    ui.accountEditError = ''
-    ui.notice = data.usernameChanged && data.passwordChanged
-      ? `账号已修改为 ${data.user.username}，密码已更新（其他设备需重新登录）。`
-      : data.usernameChanged
-        ? `用户名已修改为 ${data.user.username}。`
-        : '密码已修改，其他设备的登录已失效。'
-  } catch (error) {
-    ui.accountEditError = error instanceof Error ? error.message : '修改失败，请重试'
-  } finally {
-    ui.accountEditBusy = false
-    render()
-  }
-}
-
-/**
- * 启动页：每次打开页面都先问一次「登录 / 离线」。
- * 不写进存档，也不记住选择——刷新页面会再问。
- */
-function renderBootGate(): string {
-  const bootBgImg = `<img class="boot-gate-bg" src="${esc(assetUrl('assets/banners/bg-welcome-mode.webp'))}" alt="" aria-hidden="true">`
-  if (restoringGame) return `<div class="overlay boot-gate">${bootBgImg}<div class="modal boot-modal" role="status"><h1>正在读取联机存档…</h1><p class="hint">正在向服务器获取最新进度。</p></div></div>`
-  const online = hasOnlineSession()
-  const name = onlineState.user ? esc(onlineState.user.username) : ''
-  const light = isLightTheme()
-  return `<div class="overlay boot-gate">${bootBgImg}
-    <div class="modal boot-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="选择游戏模式">
-      <div class="boot-head">
-        <div class="kicker">FM 世界</div>
-        <button type="button" class="btn ghost small" data-action="theme-toggle" title="${light ? '切换到深色模式' : '切换到浅色模式'}">${icon(light ? 'moon' : 'sun', 14)}<span>${light ? '深色模式' : '浅色模式'}</span></button>
-      </div>
-      <h1>选择游戏模式</h1>
-      <p class="hint">登录后进入全服共享世界：所有账号看到同一批球队、同一个赛季、同一个日期。</p>
-      <p class="hint">离线模式只玩这台设备上的本地存档，时间和赛季都按本地时间自己走。</p>
-      <div class="btn-row">
-        <button class="btn primary" data-action="boot-online">${online ? (name ? `继续联机（${name}）` : '继续联机') : '登录 / 注册'}</button>
-        <button class="btn ghost" data-action="boot-offline">离线模式</button>
-      </div>
-      <p class="hint">${online ? '离线模式下本次不连接服务器，令牌会保留，下次打开还会再问。' : '离线存档只保存在这个浏览器里，换设备不会同步。'}</p>
-    </div>
-  </div>`
-}
-
-function scrollChatToBottom(force = false): void {
-  const el = document.getElementById('chat-messages')
-  if (!el) return
-  const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 72
-  if (force || nearBottom) el.scrollTop = el.scrollHeight
-}
-
-function openChatWithShare(share: NonNullable<typeof ui.chatPendingShare>): void {
-  ui.chatPendingShare = share
-  ui.chatOpen = true
-  ui.chatError = ''
-  if (isOnlineMode()) {
-    markChatSeen()
-    if (!chatState.messages.length) void refreshChatOnline()
-  }
-  render()
-  scrollChatToBottom(true)
-  if (!window.matchMedia?.('(pointer: coarse)').matches) {
-    ;(document.getElementById('chat-input') as HTMLInputElement | null)?.focus()
-  }
-}
-
-function shareGoalFromRecord(rec: MatchRecord, goalIndex: number): void {
-  const goal = rec.goalDetails?.[goalIndex]
-  if (!goal) return
-  const minute = displayClock(goal.clock, rec.durationSeconds ?? 600)
-  openChatWithShare({
-    kind: 'goal',
-    recordId: rec.id,
-    goalIndex,
-    label: `${minute} ${goal.playerName} · ${rec.homeName} ${rec.score.home}:${rec.score.away} ${rec.awayName}`,
-  })
 }
 
 function dailyBestXISourceByTier(tier: TierId): { best: TierDailyBestXI; resolveClub: (entry: DailyBestXIEntry) => ReturnType<typeof resolveBestXIEntryClub> } | null {
-  const snapshot = isOnlineMode() ? publicWorld : null
-  const best = snapshot?.dailyBestXI?.[tier] ?? game.world?.dailyBestXI?.[tier]
+  const best = game.world?.dailyBestXI?.[tier]
   if (!best || best.players.length === 0) return null
   return {
     best,
-    resolveClub: (entry) => resolveBestXIEntryClub(entry, game.world, snapshot),
+    resolveClub: (entry) => resolveBestXIEntryClub(entry, game.world, null),
   }
 }
 
 function defaultDailyBestXITier(): TierId | null {
-  const snapshot = isOnlineMode() ? publicWorld : null
-  const set = snapshot?.dailyBestXI ?? game.world?.dailyBestXI
+  const set = game.world?.dailyBestXI
   if (!set) return null
   const ownTier = game.season.tier
   if (ownTier && set[ownTier]?.players?.length) return ownTier
@@ -1119,28 +818,6 @@ function defaultDailyBestXITier(): TierId | null {
 }
 
 function dailyBestXISourceFromAction(el: HTMLElement): { source: BestXIShareSource; resolveClub: (entry: DailyBestXIEntry) => ReturnType<typeof resolveBestXIEntryClub>; sharerNote?: string } | null {
-  const msgId = el.dataset.msgId
-  if (msgId) {
-    const msg = chatState.messages.find((m) => m.id === msgId)
-    if (msg?.share?.kind !== 'best-xi') return null
-    const shared = msg.share
-    const ownClubId = isOnlineMode() ? publicWorld?.ownClubId : null
-    const ownSquadKey = game.world?.clubs.find((c) => c.id === PLAYER_TEAM_ID)?.squadKey
-    return {
-      source: shared,
-      resolveClub: (entry) => {
-        if (game.world) return resolveBestXIEntryClub(entry, game.world, isOnlineMode() ? publicWorld : null)
-        const isOwn = entry.clubId === PLAYER_TEAM_ID || (!!ownClubId && entry.clubId === ownClubId) || (!!ownSquadKey && entry.clubId === ownSquadKey)
-        return {
-          displayClubId: isOwn ? PLAYER_TEAM_ID : entry.clubId,
-          clubName: isOwn ? game.clubName : entry.clubName,
-          clubColor: entry.clubColor,
-          isOwn,
-        }
-      },
-      sharerNote: `由 @${msg.username}（${msg.clubName}）分享`,
-    }
-  }
   const rawTier = el.dataset.tier
   const tier: TierId | null = (rawTier === 'champions' || rawTier === 'division1' || rawTier === 'division2')
     ? rawTier
@@ -1171,168 +848,18 @@ async function copyTextWithFeedback(text: string, okMsg: string, failMsg = '当�
   showNotice(copied ? okMsg : failMsg)
 }
 
-function buildLineupFromSharedTactics(shared: ChatSharedTactics): Lineup {
-  const baseLineup = ui.lineupDraft ?? game.lineup
-  const slotRoles: Record<string, RoleId> = {}
-  for (const slot of shared.slots) slotRoles[slot.slotId] = slot.roleId
-  const imported = applyTacticStructureToRoster(game.roster, baseLineup, {
-    formationId: shared.formationId,
-    tacticalStyle: shared.styleId,
-    tacticalInstructions: cloneInstructions(shared.instructions),
-    tactics: { ...shared.tactics },
-    ...(shared.customPositions ? { customPositions: structuredClone(shared.customPositions) } : {}),
-    slotRoles,
-  })
-  imported.matchPlan = shared.matchPlanId
-  return imported
-}
-
-function uniqueImportedPresetName(lineup: Lineup, rawBase: string): string {
-  const cleaned = rawBase.trim().slice(0, 16) || '导入战术'
-  if (!presetNameError(lineup, cleaned)) return cleaned
-  for (let i = 2; i <= 99; i++) {
-    const suffix = ` ${i}`
-    const candidate = `${cleaned.slice(0, 20 - suffix.length)}${suffix}`
-    if (!presetNameError(lineup, candidate)) return candidate
+function bootStandalone(): void {
+  startOfflineGame()
+  if (teamPickPending()) {
+    openNewGamePicker(true)
+  } else {
+    autoAdvanceSeason()
+    if (ensureYouth(game) || repairLegacyYouthAttributes(game)) persist()
+    maybeOpenSeasonIntro()
+    maybeOpenChangelog()
+    maybeNotifySeasonRetirements()
   }
-  return cleaned
-}
-
-let chatMentionTimer: ReturnType<typeof setTimeout> | undefined
-let chatMentionRequest: AbortController | undefined
-let lastMentionedClub: string | undefined
-
-function setChatMentionQuery(query: string | null): void {
-  if (query === ui.chatMentionQuery) return
-  ui.chatMentionQuery = query
-  chatState.mentionClubs = []
-  chatMentionRequest?.abort()
-  clearTimeout(chatMentionTimer)
   render()
-  if (query === null) return
-  const req = new AbortController()
-  chatMentionRequest = req
-  chatMentionTimer = setTimeout(async () => {
-    try {
-      const clubs = await searchChatMentionsOnline(query, req.signal)
-      if (!req.signal.aborted && ui.chatOpen && ui.chatMentionQuery === query) {
-        chatState.mentionClubs = clubs
-        render()
-      }
-    } catch { /* Recent speakers can still be mentioned if search is unavailable. */ }
-  }, 170)
-}
-
-function activeChatMentionDraft(input: HTMLInputElement) {
-  if (!/[@＠]/u.test(input.value)) return null
-  const names = [
-    CHAT_ASSISTANT_NAME,
-    ...(lastMentionedClub ? [lastMentionedClub] : []),
-    ...chatState.mentionClubs,
-    ...chatState.messages.map(message => message.clubName),
-    ...(publicWorld?.clubs.filter(club => club.managed).map(club => club.name) ?? []),
-  ]
-  return chatMentionDraft(input.value, input.selectionStart ?? input.value.length, names)
-}
-
-function insertChatMention(clubName?: string): void {
-  const input = document.getElementById('chat-input') as HTMLInputElement | null
-  if (!input || input.disabled || (clubName !== undefined && !isChatClubMentionName(clubName))) return
-  const start = input.selectionStart ?? input.value.length
-  const token = activeChatMentionDraft(input)
-  const from = token?.start ?? start
-  const to = token?.end ?? input.selectionEnd ?? start
-  const prefix = !token && from > 0 && !/\s/u.test(input.value[from - 1]) ? ' ' : ''
-  const value = `${prefix}@${clubName ? `${clubName} ` : ''}`
-  if (input.value.length + value.length - (to - from) > input.maxLength) return
-  input.setRangeText(value, from, to, 'end')
-  lastMentionedClub = clubName
-  setChatMentionQuery(clubName ? null : '')
-  input.focus()
-}
-
-async function submitChat(): Promise<void> {
-  if (chatState.sending) return
-  if (!isOnlineMode()) {
-    ui.chatError = '请先登录联机账号后再发送消息。'
-    render()
-    return
-  }
-  const input = document.getElementById('chat-input') as HTMLInputElement | null
-  const text = input?.value.trim() ?? ''
-  const pending = ui.chatPendingShare
-  if (!text && !pending) return
-  const reqShare: ChatShareRequest | undefined = pending
-    ? (() => {
-        const { label: _label, ...rest } = pending
-        return rest
-      })()
-    : undefined
-  ui.chatError = ''
-  ui.chatNotice = ''
-  setChatMentionQuery(null)
-  render()
-  try {
-    const result = await sendChatOnline(text, reqShare)
-    ui.chatNotice = result.assistantNotice ?? ''
-    ui.chatPendingShare = null
-    const after = document.getElementById('chat-input') as HTMLInputElement | null
-    if (after) after.value = ''
-    markChatSeen()
-    render()
-    scrollChatToBottom(true)
-    ;(document.getElementById('chat-input') as HTMLInputElement | null)?.focus()
-  } catch (error) {
-    ui.chatError = error instanceof Error ? error.message : '发送失败'
-    render()
-    ;(document.getElementById('chat-input') as HTMLInputElement | null)?.focus()
-  }
-}
-
-let lastOnlineBannerSig = ''
-
-function bootOnline(): void {
-  setRemoteGameHandler((next, notice) => applyOnlineGame(next, notice))
-  subscribeOnline(() => {
-    const sig = `${onlineState.status}|${onlineState.connected ? 1 : 0}|${onlineState.error}|${onlineState.updateAvailable ? 1 : 0}|${onlineState.restartNotice?.restartAt ?? ''}|${onlineState.restartNotice?.reason ?? ''}|${onlineState.user?.username ?? ''}`
-    const statusChanged = sig !== lastOnlineBannerSig
-    lastOnlineBannerSig = sig
-    if (!statusChanged && !ui.bootGate && !ui.accountOpen && (ui.screen === 'match' || ui.screen === 'spectate')) return
-    render()
-  })
-  subscribeMarket((previous, previousLog) => announceMarket(previous, previousLog))
-  subscribeChat((event) => {
-    if (ui.chatOpen) {
-      const box = document.getElementById('chat-messages')
-      const stick = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 72 || event.added?.accountId === onlineState.user?.id
-      markChatSeen()
-      render()
-      if (stick) scrollChatToBottom(true)
-    } else if ((ui.screen === 'match' || ui.screen === 'spectate') && syncChatUnreadBadge(app)) {
-      return
-    } else {
-      render()
-    }
-  })
-  void loadPublicConfig().then(() => render())
-}
-
-/** 启动页选了「登录 / 继续联机」才去连服务器；离线模式完全不建立在线会话。 */
-async function joinOnline(): Promise<void> {
-  restoringGame = true
-  ui.notice = ''
-  render()
-  try {
-    const remote = await initOnline()
-    if (remote) applyOnlineGame(remote, '已从服务器载入最新存档。')
-    else {
-      ui.notice = onlineState.error || '未能读取联机存档，请重试。'
-      ui.accountOpen = !hasOnlineSession()
-    }
-  } finally {
-    restoringGame = false
-    if (ui.bootGate) render()
-  }
 }
 
 function scheduleReplay(): void {
@@ -2092,7 +1619,7 @@ async function stepBatchRun(): Promise<void> {
 
 function syncBatchTraining(): void {
   const run = ui.batchRun
-  const active = !!run && run.status === 'running' && !batchAsyncBusy && !trainingStartPending && !cardActionPending && !ui.bootGate
+  const active = !!run && run.status === 'running' && !batchAsyncBusy && !trainingStartPending && !cardActionPending
   if (!active) {
     clearBatchTimer()
     return
@@ -2543,7 +2070,6 @@ document.addEventListener('click', async (event) => {
   const insideStop = (element: Element | null) => !stopped || (element !== null && stopped.contains(element))
   const nav = target.closest<HTMLElement>('[data-nav]')
   if (nav?.dataset.nav && insideStop(nav)) {
-    if (nav.closest('.chat-assistant-detail')) { ui.chatAssistantDetailMsgId = null; ui.chatOpen = false }
     go(nav.dataset.nav as Screen)
     return
   }
@@ -2693,21 +2219,11 @@ document.addEventListener('click', async (event) => {
     }
     return
   }
-  // 小助手的公开球员名片直接打开所属球队并选中该球员，名单按需从服务器加载。
-  const chatPublicPlayer = target.closest<HTMLElement>('[data-chat-public-player]')
-  if (chatPublicPlayer?.dataset.chatPublicPlayer && chatPublicPlayer.dataset.club && insideStop(chatPublicPlayer)) {
-    ui.clubViewId = chatPublicPlayer.dataset.club
-    ui.clubViewPlayerId = chatPublicPlayer.dataset.chatPublicPlayer
-    render()
-    loadClubRoster(chatPublicPlayer.dataset.club, chatPublicPlayer.dataset.chatPublicPlayer)
-    return
-  }
-  // 任何界面的球队名都能点开名单：世界页（非弹层/聊天抽屉内）就地展开，其它情况用弹层。
+  // 任何界面的球队名都能点开名单：世界页就地展开，其它情况用弹层。
   const clubOpen = target.closest<HTMLElement>('[data-club-open]')
   if (clubOpen?.dataset.clubOpen) {
     const focusPlayer = clubOpen.dataset.focusPlayer || null
-    if (clubOpen.closest('.chat-assistant-detail')) { ui.chatAssistantDetailMsgId = null; ui.chatOpen = false }
-    if (ui.screen === 'world' && !clubOpen.closest('.chat-drawer, .chat-share-overlay') && !isHighLegendTier(legendTierOf(clubOpen.dataset.clubOpen))) {
+    if (ui.screen === 'world' && !clubOpen.closest('.chat-share-overlay') && !isHighLegendTier(legendTierOf(clubOpen.dataset.clubOpen))) {
       ui.worldClubId = clubOpen.dataset.clubOpen
       ui.worldPlayerId = focusPlayer
       ui.clubViewId = null
@@ -4454,9 +3970,6 @@ document.addEventListener('click', async (event) => {
       }
       break
     }
-    case 'registration-clubs-refresh':
-      void refreshRegistrationClubs().catch((error) => showNotice(error instanceof Error ? error.message : '球队列表加载失败'))
-      break
     case 'open-auctions':
       ui.transferTab = 'free'
       go('transfer')
@@ -4708,106 +4221,6 @@ document.addEventListener('click', async (event) => {
       ui.changelogOpen = false
       markChangelogSeen()
       render()
-      break
-    case 'support-open':
-      ui.supportOpen = true
-      render()
-      break
-    case 'support-close':
-      ui.supportOpen = false
-      render()
-      break
-    case 'account-open':
-      ui.accountOpen = true
-      ui.accountAuthError = ''
-      ui.accountEditError = ''
-      ui.accountEditBusy = false
-      ui.authMode = 'login'
-      render()
-      break
-    case 'account-open-credentials':
-      ui.accountOpen = true
-      ui.accountAuthError = ''
-      ui.accountEditError = ''
-      ui.accountEditBusy = false
-      render()
-      ;(document.getElementById('account-current-password') as HTMLInputElement | null)?.focus()
-      break
-    case 'account-close':
-      ui.accountOpen = false
-      ui.accountAuthError = ''
-      ui.accountEditError = ''
-      ui.accountEditBusy = false
-      render()
-      break
-    case 'account-credentials-submit':
-      void submitAccountCredentials()
-      break
-    case 'account-mode': {
-      const mode = publicConfig.registration
-      if (mode !== 'open' && mode !== 'invite') {
-        showNotice(mode === 'closed' ? '本服务器已关闭注册。' : '服务器不可达，无法注册。')
-        break
-      }
-      ui.authMode = ui.authMode === 'login' ? 'register' : 'login'
-      ui.accountAuthError = ''
-      ui.turnstileToken = ''
-      ui.registrationClubId = ''
-      render()
-      if (ui.authMode === 'register') {
-        void refreshRegistrationClubs().catch((error) => showNotice(error instanceof Error ? error.message : '球队列表加载失败'))
-      }
-      break
-    }
-    case 'account-submit':
-      void submitAccount()
-      break
-    case 'agent-token':
-      void createAgentTokenOnline().then(async (token) => {
-        // 复制的是一整段接入说明：令牌 + 文档链接 + 游戏简介，粘贴给 Agent 就能直接上手。
-        const text = agentHandoffText({ token, origin: window.location.origin, clubName: game.clubName })
-        let copied = false
-        try { await navigator.clipboard.writeText(text); copied = true } catch { /* 剪贴板不可用时直接显示令牌和文档地址。 */ }
-        ui.notice = copied
-          ? '已复制 Agent 接入说明（令牌 + API 文档链接 + 游戏简介），直接粘贴给 AI 即可。'
-          : `剪贴板不可用，请手动复制：令牌 ${token} · 文档 ${window.location.origin}/api/agent/docs`
-        render()
-      }).catch((error) => { ui.notice = error instanceof Error ? error.message : '生成失败'; render() })
-      break
-    case 'agent-revoke':
-      if (!await confirmModal({
-        kicker: 'Agent API',
-        title: '确定重置 Agent 令牌？',
-        message: '重置后旧 Agent 令牌将立即失效，需要使用新令牌重新接入。',
-        confirmText: '确认重置',
-        confirmTone: 'danger',
-      })) break
-      void revokeAgentTokenOnline().then(() => { ui.notice = 'Agent 令牌已重置，请重新复制给 AI。'; render() }).catch((error) => { ui.notice = error instanceof Error ? error.message : '重置失败'; render() })
-      break
-    case 'account-logout':
-      leaveSpectate({ refresh: false })
-      void logoutOnline().then(() => {
-        onlineSessionRequested = false
-        // 联机缓存只用于联机会话，不替换独立的离线档。
-        const local = loadGame()
-        const nextGame = local ?? createWorldGame()
-        ensureSatisfaction(nextGame)
-        setGame(nextGame)
-        if (!local) setTeamPickPending(true)
-        stopTimer()
-        stopReplay()
-        clearBatchState(true)
-        Object.assign(ui, { screen: 'home', accountOpen: false, accountEditError: '', accountEditBusy: false, matchEngine: null, matchPlaying: false, completing: false, lineupDraft: null, autoSubsDraft: null, detailPlayerId: null, clubViewId: null, trainingPlayerId: null, reviewId: null })
-        if (teamPickPending()) openNewGamePicker(true)
-        ui.recycleSelectedIds = []
-        ui.recycleConfirm = false
-        ui.trainingPointSpend = 0
-        ui.shirtNumberDraft = {}
-        ui.shopYouthPlayerIds = {}
-        ui.shopBreakthroughPlayerIds = {}
-        ui.notice = '已退出联机账号，继续使用本地存档。'
-        render()
-      })
       break
     case 'theme-toggle':
       toggleTheme()
@@ -6538,31 +5951,6 @@ document.addEventListener('click', async (event) => {
     case 'reload-page':
       window.location.reload()
       break
-    case 'boot-online':
-      onlineSessionRequested = true
-      if (hasOnlineSession()) void joinOnline()
-      else {
-        ui.accountOpen = true
-        render()
-      }
-      break
-    case 'boot-offline':
-      // 保留令牌，但这次不连服务器：不会建立 remote saver，存档只留在本机。
-      onlineSessionRequested = false
-      startOfflineGame()
-      ui.bootGate = false
-      ui.notice = '离线模式：本次不会连接服务器。'
-      // 本地存档是系统自动建的、还没自己选过球队：先让玩家挑一支。
-      if (teamPickPending()) openNewGamePicker(true)
-      else {
-        autoAdvanceSeason()
-        if (ensureYouth(game) || repairLegacyYouthAttributes(game)) persist()
-        maybeOpenSeasonIntro()
-        maybeOpenChangelog()
-        maybeNotifySeasonRetirements()
-      }
-      render()
-      break
     case 'match-coach':
       if (game.activeMatch?.preplayed) break
       if (game.activeMatch?.context.isLeague) {
@@ -6876,112 +6264,6 @@ document.addEventListener('click', async (event) => {
       else render()
       break
     }
-    case 'chat-toggle':
-      ui.chatOpen = !ui.chatOpen
-      ui.chatError = ''
-      ui.chatNotice = ''
-      if (!ui.chatOpen) setChatMentionQuery(null)
-      if (ui.chatOpen) {
-        markChatSeen()
-        if (isOnlineMode() && !chatState.messages.length) void refreshChatOnline()
-      }
-      render()
-      if (ui.chatOpen) {
-        scrollChatToBottom(true)
-        if (!window.matchMedia?.('(pointer: coarse)').matches) {
-          ;(document.getElementById('chat-input') as HTMLInputElement | null)?.focus()
-        }
-      }
-      break
-    case 'chat-close':
-      ui.chatOpen = false
-      ui.chatAssistantDetailMsgId = null
-      ui.chatError = ''
-      ui.chatNotice = ''
-      setChatMentionQuery(null)
-      render()
-      break
-    case 'chat-mention':
-      insertChatMention(actionEl.dataset.mention)
-      break
-    case 'chat-send':
-      void submitChat()
-      break
-    case 'chat-share-performance': {
-      const player = game.roster.find(item => item.id === actionEl.dataset.player)
-      const period = actionEl.dataset.period === 'career' ? 'career' : 'season'
-      const competition = actionEl.dataset.competition === 'league' || actionEl.dataset.competition === 'cup' ? actionEl.dataset.competition : 'all'
-      if (player) {
-        const competitionLabel = competition === 'league' ? '联赛' : competition === 'cup' ? '赛季杯赛' : '全部正式赛'
-        ui.detailPlayerId = null
-        openChatWithShare({ kind: 'performance', playerId: player.id, period, competition, label: `${player.name} · ${period === 'career' ? '生涯' : '本赛季'} · ${competitionLabel}` })
-      }
-      break
-    }
-    case 'chat-share-card': {
-      const targetCardId = actionEl.dataset.card ?? ''
-      const card = cardsOf(game).find((item) => item.id === targetCardId)
-      if (card) {
-        openChatWithShare({
-          kind: 'card',
-          cardId: card.id,
-          label: `${card.playerName} · ${cardDisplayName(card)}（CA ${Math.round(playerCA(card))}）`,
-        })
-      }
-      break
-    }
-    case 'chat-share-match': {
-      const targetRecordId = actionEl.dataset.record ?? ''
-      const rec = reviewRecords().find((item) => item.id === targetRecordId)
-      if (rec) {
-        openChatWithShare({
-          kind: 'match',
-          recordId: rec.id,
-          label: `${rec.homeName} ${rec.score.home}:${rec.score.away} ${rec.awayName}`,
-        })
-      }
-      break
-    }
-    case 'chat-share-goal': {
-      const targetRecordId = actionEl.dataset.record || ui.reviewId || ''
-      let rec = reviewRecords().find((item) => item.id === targetRecordId)
-      if (!rec) break
-      const goalIdx = Number(actionEl.dataset.goalIndex)
-      if (!Number.isInteger(goalIdx) || goalIdx < 0) break
-      try {
-        if (rec.detailDeferred && isOnlineMode()) {
-          rec = await loadMatchRecordOnline(rec.id)
-          applyLoadedMatchRecords(game)
-          render()
-        }
-        shareGoalFromRecord(rec, goalIdx)
-      } catch (err) {
-        showNotice(`载入进球详情失败：${err instanceof Error ? err.message : String(err)}`)
-      }
-      break
-    }
-    case 'chat-pick-best-card': {
-      const best = [...cardsOf(game)].sort((a, b) => playerCA(b) - playerCA(a))[0]
-      if (best) {
-        openChatWithShare({
-          kind: 'card',
-          cardId: best.id,
-          label: `${best.playerName} · ${cardDisplayName(best)}（CA ${Math.round(playerCA(best))}）`,
-        })
-      }
-      break
-    }
-    case 'chat-pick-last-match': {
-      const latest = reviewRecords().sort((a, b) => b.createdAt - a.createdAt)[0]
-      if (latest) {
-        openChatWithShare({
-          kind: 'match',
-          recordId: latest.id,
-          label: `${latest.homeName} ${latest.score.home}:${latest.score.away} ${latest.awayName}`,
-        })
-      }
-      break
-    }
     case 'toggle-facility-panel': {
       const section = actionEl.dataset.section
       if (section === 'basic' || section === 'complex') {
@@ -6989,154 +6271,6 @@ document.addEventListener('click', async (event) => {
         render()
       }
       return
-    }
-    case 'chat-share-facilities': {
-      const eco = economyOf(game)
-      const ids = availableFacilityIds(game.season?.index ?? 1)
-      const totalStages = ids.reduce((sum, id) => sum + Math.max(1, Math.min(MAX_FACILITY_STAGE, Math.round(eco[id] ?? 1))), 0)
-      openChatWithShare({
-        kind: 'facilities',
-        label: `${game.clubName} 俱乐部设施（总阶段 ${totalStages}/${ids.length * MAX_FACILITY_STAGE}）`,
-      })
-      break
-    }
-    case 'chat-share-book': {
-      const bookId = actionEl.dataset.bookId ?? ''
-      const bookTier = actionEl.dataset.bookTier
-      if (bookTier !== 'silver' && bookTier !== 'gold' && bookTier !== 'rainbow') break
-      const book = (game.legendBooks ?? []).find((b) => b.id === bookId && b.tier === bookTier)
-      if (!book) break
-      const tierText = book.tier === 'rainbow' ? '彩虹' : book.tier === 'gold' ? '金色' : '银色'
-      openChatWithShare({
-        kind: 'book',
-        bookId: book.id,
-        tier: book.tier,
-        label: `${legendBookLabel(book)}（${tierText}技能书）`,
-      })
-      break
-    }
-    case 'chat-share-books': {
-      const books = game.legendBooks ?? []
-      if (!books.length) break
-      const r = books.filter((b) => b.tier === 'rainbow').length
-      const g = books.filter((b) => b.tier === 'gold').length
-      const s = books.filter((b) => b.tier === 'silver').length
-      openChatWithShare({
-        kind: 'books',
-        label: `技能书库 · 共 ${books.length} 本（彩 ${r} · 金 ${g} · 银 ${s}）`,
-      })
-      break
-    }
-    case 'chat-share-tactics': {
-      const presetId = actionEl.dataset.presetId?.trim() || undefined
-      if (presetId) {
-        const preset = findTacticPreset(game.lineup, presetId)
-        if (!preset) {
-          showNotice('请先保存这套战术预设后再分享到聊天。')
-          break
-        }
-        openChatWithShare({
-          kind: 'tactics',
-          presetId: preset.id,
-          label: `战术预设「${preset.name}」（${preset.lineup.formationId} · ${lineupStyleLabel(preset.lineup)}）`,
-        })
-      } else {
-        openChatWithShare({
-          kind: 'tactics',
-          label: `${game.lineup.formationId} · ${lineupStyleLabel(game.lineup)}`,
-        })
-      }
-      break
-    }
-    case 'chat-share-lineup': {
-      if (!game.lineup.starters.length) break
-      const rank = Math.round(lineupRating(game.roster, game.lineup, game.cards))
-      openChatWithShare({
-        kind: 'lineup',
-        label: `${game.lineup.formationId} 首发十一人（RANK ${rank.toLocaleString()}）`,
-      })
-      break
-    }
-    case 'chat-share-peak': {
-      const peak = game.pve?.peak
-      if (!peak || (!peak.cleared && !peak.challenged)) {
-        showNotice('先挑战一场巅峰之路再分享进度。')
-        break
-      }
-      const cleared = peak.cleared ?? 0
-      const challenged = Math.max(peak.challenged ?? 0, cleared)
-      openChatWithShare({
-        kind: 'peak',
-        label: cleared > 100
-          ? `巅峰之路 · 无尽之路最高通关 ${cleared} 关（最高挑战 ${challenged} 关）`
-          : `巅峰之路 · 最高通关 ${cleared} 关（最高挑战 ${challenged} 关）`,
-      })
-      break
-    }
-    case 'chat-share-honors': {
-      const trophyCount = game.pve?.trophies?.length ?? 0
-      const peakCleared = game.pve?.peak?.cleared ?? 0
-      openChatWithShare({
-        kind: 'honors',
-        label: `${game.clubName} 俱乐部荣誉（奖杯 ${trophyCount} · 巅峰 ${peakCleared}/${PEAK_STAGE_COUNT}）`,
-      })
-      break
-    }
-    case 'chat-share-achievement': {
-      const shared = buildChatSharedAchievement(game, actionEl.dataset.achievement ?? '')
-      if (shared) {
-        openChatWithShare({
-          kind: 'achievement',
-          achievementId: shared.achievementId,
-          label: `${shared.title} · ${formatAchievementValue(shared.best, shared.unit, shared.recordLowerBound)}`,
-        })
-      }
-      break
-    }
-    case 'chat-share-youth': {
-      const targetPlayerId = actionEl.dataset.player ?? ''
-      const member = game.youth?.members?.find((m) => m.player.id === targetPlayerId)
-      if (!member) break
-      const player = youthPlayer(game, member)
-      const potStars = youthStars(Math.max(youthCA(player), member.ceiling))
-      openChatWithShare({
-        kind: 'youth',
-        playerId: player.id,
-        label: `${player.name}（${player.age}岁 · ${DETAILED_POSITION_LABELS[member.plan.position]} · 潜力 ${potStars.toFixed(1)}★）`,
-      })
-      break
-    }
-    case 'chat-share-best-xi': {
-      const rawTier = actionEl.dataset.tier
-      const tier: TierId | null = (rawTier === 'champions' || rawTier === 'division1' || rawTier === 'division2')
-        ? rawTier
-        : defaultDailyBestXITier()
-      const found = tier ? dailyBestXISourceByTier(tier) : null
-      if (!tier || !found) {
-        showNotice('每日 22:30 公布每日最佳阵容后即可分享。')
-        break
-      }
-      ui.bestXiPoster = null
-      openChatWithShare({
-        kind: 'best-xi',
-        tier,
-        label: `${worldTierLabel(tier)} · ${found.best.dateLabel} 每日最佳阵容（均分 ${found.best.avgRating.toFixed(1)}）`,
-      })
-      break
-    }
-    case 'chat-pick-best-xi': {
-      const tier = defaultDailyBestXITier()
-      const found = tier ? dailyBestXISourceByTier(tier) : null
-      if (!tier || !found) {
-        showNotice('每日 22:30 公布每日最佳阵容后即可分享。')
-        break
-      }
-      openChatWithShare({
-        kind: 'best-xi',
-        tier,
-        label: `${worldTierLabel(tier)} · ${found.best.dateLabel} 每日最佳阵容（均分 ${found.best.avgRating.toFixed(1)}）`,
-      })
-      break
     }
     case 'best-xi-copy-text': {
       const resolved = dailyBestXISourceFromAction(actionEl)
@@ -7199,73 +6333,6 @@ document.addEventListener('click', async (event) => {
       }
       break
     }
-    case 'chat-import-tactics': {
-      const msgId = actionEl.dataset.msgId || ui.chatPreviewMsgId || ''
-      const msg = chatState.messages.find((m) => m.id === msgId)
-      if (!msg || msg.share?.kind !== 'tactics') break
-      if (isOnlineMode() && lineupLockState(game).locked) {
-        showNotice('本轮阵容已锁定，锁定期结束后再载入这套战术方案。')
-        break
-      }
-      const imported = buildLineupFromSharedTactics(msg.share)
-      ui.lineupDraft = imported
-      ui.lineupSlot = null
-      ui.chatPreviewMsgId = null
-      ui.chatOpen = false
-      go('lineup')
-      showNotice(`已将「${msg.share.presetName || msg.share.formationLabel}」载入战术板草稿（已自动匹配你的阵容），点击顶部「保存阵容」即可生效。`)
-      break
-    }
-    case 'chat-save-tactics-preset': {
-      const msgId = actionEl.dataset.msgId || ui.chatPreviewMsgId || ''
-      const msg = chatState.messages.find((m) => m.id === msgId)
-      if (!msg || msg.share?.kind !== 'tactics') break
-      if (isOnlineMode() && lineupLockState(game).locked) {
-        showNotice('本轮阵容已锁定，锁定期结束后再保存战术预设。')
-        break
-      }
-      const imported = buildLineupFromSharedTactics(msg.share)
-      const next = structuredClone(game.lineup)
-      const baseName = msg.share.presetName || `${msg.clubName.slice(0, 8)}·${msg.share.formationLabel}`
-      const presetName = uniqueImportedPresetName(next, baseName)
-      const outcome = saveTacticPreset(next, presetName, Date.now(), imported)
-      if (!outcome.ok) {
-        showNotice(outcome.error ?? '保存战术预设失败')
-        break
-      }
-      const saved = setLineup(game, next, game.autoSubs ?? emptyAutoSubs())
-      if (!saved.ok) {
-        showNotice(`保存战术预设失败：${saved.errors[0]}`)
-        break
-      }
-      if (ui.lineupDraft) ui.lineupDraft.presets = structuredClone(game.lineup.presets)
-      ui.chatPreviewMsgId = null
-      persist()
-      render()
-      showNotice(`已存为战术预设「${presetName}」，可在战术页右侧「战术预设」随时应用。`)
-      break
-    }
-    case 'chat-clear-share':
-      ui.chatPendingShare = null
-      render()
-      ;(document.getElementById('chat-input') as HTMLInputElement | null)?.focus()
-      break
-    case 'chat-assistant-detail':
-      ui.chatAssistantDetailMsgId = actionEl.dataset.msgId ?? null
-      render()
-      break
-    case 'chat-assistant-detail-close':
-      ui.chatAssistantDetailMsgId = null
-      render()
-      break
-    case 'chat-preview-msg':
-      ui.chatPreviewMsgId = actionEl.dataset.msgId ?? null
-      render()
-      break
-    case 'chat-preview-close':
-      ui.chatPreviewMsgId = null
-      render()
-      break
     case 'open-pixel-replay': {
       const id = actionEl.dataset.record
       if (!pixelEnabled() || !id || id !== ui.reviewId) break
@@ -7296,70 +6363,13 @@ document.addEventListener('click', async (event) => {
       if (replay2d.playing) toggleReplay2D()
       if (replay.playing) stopReplay()
       try {
-        if (rec.detailDeferred && isOnlineMode()) {
-          rec = await loadMatchRecordOnline(rec.id)
-          applyLoadedMatchRecords(game)
-          render()
-        }
         const { openRecordHighlight3D } = await import('./highlight-3d.ts')
-        await openRecordHighlight3D(rec, Number.isFinite(goalIdx) ? goalIdx : undefined, {
-          onShareGoal: (clip) => {
-            if (clip.goalIndex !== undefined) shareGoalFromRecord(rec!, clip.goalIndex)
-          },
-        })
+        await openRecordHighlight3D(rec, Number.isFinite(goalIdx) ? goalIdx : undefined)
       } catch (err) {
         showNotice(`打开 3D 高光剧场失败：${err instanceof Error ? err.message : String(err)}`)
       }
       break
     }
-    case 'chat-highlight-3d': {
-      const msgId = actionEl.dataset.msgId || ui.chatPreviewMsgId || ''
-      const msg = chatState.messages.find((m) => m.id === msgId)
-      if (!msg || msg.share?.kind !== 'match') break
-      const rawGoalIdx = actionEl.dataset.goalIndex
-      const goalIdx = rawGoalIdx !== undefined ? Number(rawGoalIdx) : undefined
-      if (replay2d.playing) toggleReplay2D()
-      try {
-        const { openSharedMatchHighlight3D } = await import('./highlight-3d.ts')
-        await openSharedMatchHighlight3D(msg.share, Number.isFinite(goalIdx) ? goalIdx : undefined)
-      } catch (err) {
-        showNotice(`打开 3D 进球剧场失败：${err instanceof Error ? err.message : String(err)}`)
-      }
-      break
-    }
-    case 'chat-highlight-3d-goal': {
-      const msgId = actionEl.dataset.msgId || ''
-      const msg = chatState.messages.find((m) => m.id === msgId)
-      if (!msg || msg.share?.kind !== 'goal') break
-      if (replay2d.playing) toggleReplay2D()
-      try {
-        const { openSharedGoalHighlight3D } = await import('./highlight-3d.ts')
-        await openSharedGoalHighlight3D(msg.share)
-      } catch (err) {
-        showNotice(`播放 3D 进球动画失败：${err instanceof Error ? err.message : String(err)}`)
-      }
-      break
-    }
-    case 'chat-open-own-review':
-      if (recordId) {
-        ui.chatPreviewMsgId = null
-        ui.chatOpen = false
-        failedMatchRecords.delete(recordId)
-        resetReplay(recordId)
-        ui.reviewId = recordId
-        ui.reviewAutoOpen = false
-        ui.screen = 'review'
-        persist()
-        render()
-      }
-      break
-    case 'chat-login':
-      ui.chatOpen = false
-      ui.chatError = ''
-      ui.accountOpen = true
-      ui.authMode = 'login'
-      render()
-      break
     case 'go-home':
       go('home')
       break
@@ -7661,12 +6671,6 @@ document.addEventListener('change', async (event) => {
     seekReplay2D(Number(target.value) / 1000)
     return
   }
-  if (target.id === 'account-club') {
-    ui.registrationClubId = target.value
-    ui.accountAuthError = ''
-    render()
-    return
-  }
   if (target.id === 'lineup-auto-mode') {
     ui.lineupAutoMode = target.value === 'half' || target.value === 'full' ? target.value : 'best'
     render()
@@ -7938,10 +6942,6 @@ document.addEventListener('input', (event) => {
     ui.trainingBookPresetEditor.name = target.value
     return
   }
-  if (target.id === 'chat-input') {
-    if (!(event as InputEvent).isComposing) setChatMentionQuery(activeChatMentionDraft(target)?.query ?? null)
-    return
-  }
   if (target.id === 'poll-comment-input') {
     ui.pollCommentDraft = target.value
     ui.pollError = ''
@@ -8124,8 +7124,6 @@ document.addEventListener('keydown', (event) => {
     } else if (ui.changelogOpen) {
       ui.changelogOpen = false
       markChangelogSeen()
-    } else if (ui.supportOpen) {
-      ui.supportOpen = false
     } else if (ui.trainingBookPresetEditor) {
       ui.trainingBookPresetEditor = null
     } else if (ui.batchBookPlayerId) {
@@ -8134,14 +7132,9 @@ document.addEventListener('keydown', (event) => {
       if (ui.autoStrategyDetail) ui.autoStrategyDetail = false
       else ui.autoStrategyOpen = false
     }
-    else if (ui.accountOpen) ui.accountOpen = false
     else if (ui.clubViewId) { ui.clubViewId = null; ui.clubViewPlayerId = null }
     else if (ui.detailPlayerId) ui.detailPlayerId = null
     else if (ui.bestXiPoster) ui.bestXiPoster = null
-    else if (ui.chatAssistantDetailMsgId) ui.chatAssistantDetailMsgId = null
-    else if (ui.chatPreviewMsgId) ui.chatPreviewMsgId = null
-    else if (ui.chatOpen && ui.chatMentionQuery !== null) { setChatMentionQuery(null); return }
-    else if (ui.chatOpen) { ui.chatOpen = false; ui.chatError = ''; ui.chatNotice = '' }
     else if (ui.mobileNavOpen) ui.mobileNavOpen = false
     else return
     render()
@@ -8163,27 +7156,10 @@ document.addEventListener('keydown', (event) => {
       }
     }
   }
-  if (event.key === 'ArrowDown' && target.id === 'chat-input' && ui.chatMentionQuery !== null) {
-    const first = document.querySelector<HTMLButtonElement>('.chat-mentions button')
-    if (first) { event.preventDefault(); first.focus(); return }
-  }
-  if (event.key === 'Enter' && !event.isComposing && target.id === 'chat-input') {
-    event.preventDefault()
-    void submitChat()
-    return
-  }
   if (event.key === 'Enter' && target.id === 'club-search') {
     ui.clubSearch = (target as HTMLInputElement).value
     ui.clubPage = 0
     render()
-    return
-  }
-  if (event.key === 'Enter' && (target.id === 'account-username' || target.id === 'account-password' || target.id === 'account-invite')) {
-    void submitAccount()
-    return
-  }
-  if (event.key === 'Enter' && (target.id === 'account-current-password' || target.id === 'account-new-username' || target.id === 'account-new-password' || target.id === 'account-confirm-password')) {
-    void submitAccountCredentials()
     return
   }
   // 整行可点的表格行也要能用键盘操作。
@@ -8193,9 +7169,9 @@ document.addEventListener('keydown', (event) => {
   }
 })
 
-/** 等玩家选择离线模式，不能在等登录时用缓存档推进。 */
+/** 纯单机模式：选完队后即可按本地时间推进。 */
 function offlineProgressAllowed(): boolean {
-  return !ui.bootGate && !ui.newGameRequired && !onlineSessionRequested && !onlineState.user && !isOnlineMode()
+  return !ui.newGameRequired
 }
 
 function autoAdvanceSeason(): void {
@@ -8225,15 +7201,9 @@ function scheduleDeferredMatchSave(): void {
   if (deferredMatchSaveHandle !== null) return
   const run = () => {
     deferredMatchSaveHandle = null
-    if (ui.bootGate || !game.activeMatch) return
+    if (!game.activeMatch) return
     lastMatchBackgroundSaveAt = Date.now()
-    // 比赛播放期间只写本地缓存，不构造长延迟的远程 PUT 快照（避免 15 秒后上传旧时钟快照或阻塞 SSE 引发回退）；
-    // 真实远程同步仍由开赛、暂停、换人、战术、喊话、终场与切后台/关页立即触发。
-    if (isOnlineMode()) {
-      cacheOnlineGame(game)
-    } else {
-      persist()
-    }
+    persist()
   }
   const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback
   if (typeof ric === 'function') {
@@ -8244,7 +7214,7 @@ function scheduleDeferredMatchSave(): void {
 }
 
 function flushActiveMatchNow(): void {
-  if (ui.bootGate || (!isOnlineMode() && !offlineProgressAllowed())) return
+  if (!offlineProgressAllowed()) return
   if (ui.screen) game.ui = { screen: ui.screen }
   const hasLocalActiveMatch = !!(game.activeMatch && !game.activeMatch.preplayed)
   if (ui.screen === 'match' && ui.matchEngine && hasLocalActiveMatch) {
@@ -8282,7 +7252,6 @@ function refreshLiveMatchView(): void {
 }
 
 function tickRealtimeLeague(): void {
-  if (ui.bootGate) return
   const active = game.activeMatch
   if (!active || (!active.context.isLeague && !active.preplayed)) return
   // 联机预模拟直播（PES 引擎）：由 pes-pitch.ts 驱动 60fps 球场时钟与局部 DOM 更新，不再每秒强刷整页 render()。
@@ -8381,67 +7350,22 @@ setPesViewHooks({
   },
 })
 window.setInterval(tickRealtimeLeague, 1000)
-// 杯赛签表的直播状态（开球/准备中/可观看）会随服务器时间变化，保持轻量轮询。
 window.setInterval(() => {
-  if (ui.bootGate || ui.screen !== 'cups') return
-  ensureSpectateList()
-}, 4000)
-let pollCloseRefreshedId = ''
-// 竞拍倒计时每秒走，不用整页重绘。
-window.setInterval(() => {
-  if (ui.bootGate) return
-  // 联机待办只在服务器持有估计值，到期后自动拉取一次；失败后限频，仍可手动刷新。
-  const at = serverNow()
-  if (ui.screen === 'events' && isSeasonEventModeEnabled('classic', game.season.index) && !ui.completing && shouldPollClassicView()) {
-    void fetchClassicView().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
-  }
-  if (isOnlineMode() && !scoutRefreshPending && !cardActionPending && !trainingStartPending && at - lastScoutRefreshAttempt >= 30_000 &&
-      ((game.scoutReports ?? []).some(report => report.readyAt <= at && !report.estimatedAttrs) ||
-       (game.scoutExpeditions ?? []).some(exp => exp.readyAt <= at && !exp.candidates))) {
-    lastScoutRefreshAttempt = at
-    // 只合并报告的后台读取不能冻结青训或其它页面。
-    scoutRefreshPending = true
-    void refreshGameOnline(() => game).catch(() => { /* 可通过报告面板手动重试 */ }).finally(() => { scoutRefreshPending = false })
-  }
   for (const element of document.querySelectorAll<HTMLElement>('[data-countdown-end]')) {
-    const clock = element.closest('[data-peak-reset-at], [data-legend-reset-at], [data-radar-cooldown]') && !isOnlineMode() ? Date.now() : serverNow()
-    const left = Number(element.dataset.countdownEnd) - clock
+    const left = Number(element.dataset.countdownEnd) - Date.now()
     const radar = element.closest<HTMLElement>('[data-radar-cooldown]')
     if (radar && left <= 0) { radar.replaceWith(document.createTextNode('—')); continue }
     element.textContent = countdownText(left)
     element.classList.toggle('urgent', left < 60_000)
   }
-  for (const element of document.querySelectorAll<HTMLElement>('[data-poll-countdown-end]')) {
-    const left = Number(element.dataset.pollCountdownEnd) - serverNow()
-    if (left <= 0) {
-      if (onlineState.poll && !onlineState.poll.resultsVisible && pollCloseRefreshedId !== onlineState.poll.pollId) {
-        pollCloseRefreshedId = onlineState.poll.pollId
-        void refreshPollOnline().catch(() => {}).finally(() => render())
-      } else {
-        render()
-      }
-      break
-    }
-    element.textContent = `剩余 ${formatPollCountdown(left)}`
-  }
-  for (const element of document.querySelectorAll<HTMLElement>('[data-restart-countdown]')) {
-    const left = Number(element.dataset.restartCountdown) - serverNow()
-    if (left <= 0) {
-      element.textContent = '0 秒（正在重启…）'
-    } else {
-      element.textContent = `${Math.ceil(left / 1000)} 秒`
-    }
-  }
   const pveReset = document.querySelector<HTMLElement>('[data-peak-reset-at], [data-legend-reset-at]')
   const pveResetAt = Number(pveReset?.dataset.peakResetAt ?? pveReset?.dataset.legendResetAt)
-  if (ui.screen === 'challenge' && pveReset && Number.isFinite(pveResetAt) && pveResetAt <= (isOnlineMode() ? serverNow() : Date.now())) render()
+  if (ui.screen === 'challenge' && pveReset && Number.isFinite(pveResetAt) && pveResetAt <= Date.now()) render()
 }, 1000)
 window.setInterval(autoAdvanceSeason, 30_000)
 window.setInterval(() => {
-  if (ui.screen === 'match' || ui.screen === 'spectate' || (ui.screen === 'review' && replay2d.playing)) return
+  if (ui.screen === 'match' || (ui.screen === 'review' && replay2d.playing)) return
   render()
 }, 30_000)
-window.setInterval(() => { if (ui.screen === 'world' || ui.screen === 'cups') void refreshPublicWorld() }, 120_000)
 installTooltips()
-render()
-bootOnline()
+bootStandalone()

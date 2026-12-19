@@ -11,7 +11,7 @@ import { initialDisplayCA, mainAttrsFor } from '../../game/rating.ts'
 import { MAIN_FIELD_ATTRS, MAIN_GK_ATTRS } from '../../game/scale.ts'
 import { worldTransferTeams, type ClubPreview } from '../../game/world.ts'
 import { conferenceLabel } from '../../game/data/world-clubs.ts'
-import { aiTransferMarket, cachedPlayerCareer, isOnlineMode, marketState, onlineState, publicConfig, registrationClubs, serverNow } from '../../online.ts'
+import { aiTransferMarket, cachedPlayerCareer, isOnlineMode, marketState, onlineState, serverNow } from '../../online.ts'
 import { currentEnergy } from '../../game/energy.ts'
 import { AUCTION_EXTEND_MS, auctionRaiseFee, committedFunds } from '../../game/auction.ts'
 import { checkWageCapForAmount, checkWageCapForSigning, transferBudgetAvailable } from '../../game/board.ts'
@@ -200,8 +200,7 @@ function statsBlock(player: Player): string {
     </div>
     ${own && game.season.index >= 6 && ui.playerStatsTab === 'career' ? careerPanel(game, player) + '<p class="hint">下方为保留战报的详细统计。</p>' : ''}
     <dl class="facts">${rows.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>
-    ${own ? `<button type="button" class="btn small" data-action="chat-share-performance" data-player="${esc(player.id)}" data-period="${ui.playerStatsTab}" data-competition="all">发送${ui.playerStatsTab === 'career' ? '生涯' : '赛季'}数据到聊天</button>` : ''}
-    ${totals ? (online ? '<p class="hint">已汇总该球员在全服各效力球队的正式赛（联赛 + 赛季杯赛）记录。</p>' : '') : gk ? '<p class="hint">别队门将未在赛程中记录完整扑救与失球数据；可在「球员表现」查看交手战报。</p>' : '<p class="hint">进球与助攻来自赛程记录；未记录完整出场次数。</p>'}
+    ${totals ? '' : gk ? '<p class="hint">别队门将未在赛程中记录完整扑救与失球数据；可在「球员表现」查看交手战报。</p>' : '<p class="hint">进球与助攻来自赛程记录；未记录完整出场次数。</p>'}
   </section>`
 }
 
@@ -362,76 +361,6 @@ export function renderDetailOverlay(): string {
         </div>
         ${detailOwned && !isYouthTrainee(player) ? renderOwnAnalyticsPanel(player) : ''}
         ${owned && player.history?.length ? `<section class="profile-history"><h3>${worn ? `${esc(cardName(worn))}的培养记录` : '培养记录'}</h3><div class="log compact">${player.history.slice(-8).reverse().map((entry) => `<div class="log-row"><div class="log-head"><b>${esc(entry.title)}</b></div><p>${esc(trainingLogText(entry, gk))}</p></div>`).join('')}</div></section>` : ''}
-      </div>
-    </div>
-  `
-}
-
-export function renderAccountOverlay(): string {
-  if (!ui.accountOpen) return ''
-  const online = onlineState.status === 'online'
-  const mode = publicConfig.registration
-  const canRegister = mode === 'open' || mode === 'invite'
-  const registering = ui.authMode === 'register' && canRegister
-  const clubs = [...(registrationClubs ?? [])].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || a.name.localeCompare(b.name, 'zh-CN'))
-  const selectedClub = clubs.find((club) => club.id === ui.registrationClubId)
-  const registrationHint = mode === 'closed'
-    ? '<p class="hint">本服务器已关闭注册，仅限已有账号登录。</p>'
-    : mode === 'unknown'
-      ? '<p class="hint">当前离线或服务器不可达，无法注册新账号；本地存档仍可正常游玩。</p>'
-      : ''
-  return `
-    <div class="overlay" data-action="account-close">
-      <div class="modal account-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="联机账号">
-        <button class="modal-close" data-action="account-close" aria-label="关闭">${icon('close', 16)}</button>
-        <div class="kicker">联机账号</div>
-        <h1>${online ? '联机账号' : registering ? '注册账号' : '登录账号'}</h1>
-        ${online ? `
-          <div class="account-body" data-key="account-online">
-            <p>当前账号：<b>${esc(onlineState.user?.username ?? '')}</b> · ${onlineState.error ? '存档同步失败' : onlineState.connected ? '实时同步中' : '正在重连服务器'}</p>
-            ${onlineState.error ? `<p class="warn-text small">${esc(onlineState.error)}<br>刷新页面可重新读取服务器已保存的进度，未同步的修改可能丢失。</p>` : ''}
-            <p class="hint">另一台设备保存后会自动同步到这里。超过 3 天未上线将由 AI 临时接管，连续 7 天未上线将自动清除教练账号并释放球队（保留球队进度供新教练接管）。</p>
-            <div class="divider"></div>
-            <section class="account-section" data-key="account-edit-form-${ui.accountEditNonce}">
-              <h2>修改账号与密码</h2>
-              <div class="form-row"><label for="account-current-password">当前密码</label><input id="account-current-password" type="password" autocomplete="current-password" placeholder="必填，用于验证身份" /></div>
-              <div class="form-row"><label for="account-new-username">新用户名</label><input id="account-new-username" autocomplete="off" placeholder="留空不修改（2-24 位）" /></div>
-              <div class="form-row"><label for="account-new-password">新密码</label><input id="account-new-password" type="password" autocomplete="new-password" placeholder="留空不修改（至少 6 位）" /></div>
-              <div class="form-row"><label for="account-confirm-password">确认新密码</label><input id="account-confirm-password" type="password" autocomplete="new-password" placeholder="再次输入新密码" /></div>
-              <p class="hint">无需退出登录，可只改用户名、只改密码或同时修改。改密码后其他设备的登录将自动失效；AI 令牌不受影响。</p>
-              ${ui.accountEditError ? `<p class="warn-text small" role="alert">${esc(ui.accountEditError)}</p>` : ''}
-              <div class="btn-row">
-                <button class="btn primary" data-action="account-credentials-submit" ${ui.accountEditBusy ? 'disabled' : ''}>${ui.accountEditBusy ? '保存中…' : '保存修改'}</button>
-              </div>
-            </section>
-            <div class="divider"></div>
-            <div class="btn-row"><button class="btn" data-action="agent-token">复制给 AI（令牌 + 文档 + 简介）</button><button class="btn ghost" data-action="agent-revoke">重置令牌</button></div>
-            <p class="hint">复制的内容包含 fm_... 令牌、API 文档链接和游戏简介，直接粘贴给能发 HTTP 请求的 AI（Claude / ChatGPT / Cursor），或把令牌填进 MCP 配置；不需要给账号密码。令牌可随时重置。</p>
-            <div class="btn-row"><button class="btn ghost" data-action="account-logout">退出登录</button><button class="btn" data-action="account-close">关闭</button></div>
-          </div>
-        ` : `
-          <p class="hint">登录后存档保存到服务器，并用 SSE 在多个页面/设备间同步。离线时仍可玩本地存档。</p>
-          <div class="form-row"><label for="account-username">用户名</label><input id="account-username" autocomplete="username" placeholder="2-24 位" /></div>
-          <div class="form-row"><label for="account-password">密码</label><input id="account-password" type="password" autocomplete="${registering ? 'new-password' : 'current-password'}" placeholder="至少 6 位" /></div>
-          ${registering && mode === 'invite' ? '<div class="form-row"><label for="account-invite">邀请码</label><input id="account-invite" autocomplete="off" placeholder="向管理员索取" /></div>' : ''}
-          ${registering ? `
-            <div class="form-row"><label for="account-club">执教球队</label><select id="account-club">
-              <option value="">${registrationClubs === null ? '正在加载球队…' : clubs.length ? '请选择一支可接管的先锋联赛球队' : '暂无空缺球队'}</option>
-              ${clubs.map((club) => `<option value="${esc(club.id)}" ${selectedClub?.id === club.id ? 'selected' : ''}>${esc(club.name)} · ${esc(club.tier === 'champions' ? '冠军联赛' : club.tier === 'division1' ? (club.conference ? `精英联赛 · ${conferenceLabel(club.conference, 'division1')}` : '精英联赛') : conferenceLabel(club.conference))} · RANK ${club.rating ?? '—'}</option>`).join('')}
-            </select></div>
-            ${selectedClub ? `<p class="hint">${[...selectedClub.players].sort((a, b) => b.ca - a.ca).slice(0, 3).map((player) => `${playerPositionBadge(player)} ${esc(player.name)} · CA ${player.ca.toFixed(0)}`).join(' / ')}</p>` : ''}
-            <div class="banner warn compact"><b>活跃度与接管提示：</b>连续超过 <b>3 天</b>未上线，球队将由 AI 临时接管（最多接管至满 1 周）；连续 <b>7 天</b>未上线将<b>自动清理教练账号并释放球队席位</b>（恢复原队名，保留球队阵容与进度供新教练接手）。</div>
-            <p class="hint">球队在注册时确定，注册后不允许换队。联赛每天固定 6 轮（北京时间 02/06/10/14/18/22 点）。</p>
-            <button class="btn ghost small" data-action="registration-clubs-refresh">刷新球队列表</button>
-          ` : ''}
-          ${registering && publicConfig.turnstileSiteKey ? '<div class="turnstile-slot" id="turnstile-slot" data-morph-skip></div>' : ''}
-          ${registrationHint}
-          ${ui.accountAuthError || onlineState.error ? `<p class="warn-text small" role="alert">${esc(ui.accountAuthError || onlineState.error)}</p>` : ''}
-          <div class="btn-row">
-            <button class="btn primary" data-action="account-submit" ${ui.accountBusy ? 'disabled' : ''}>${ui.accountBusy ? (registering ? '注册中…' : '登录中…') : registering ? '确认球队并注册' : '登录'}</button>
-            ${canRegister ? `<button class="btn" data-action="account-mode" ${ui.accountBusy ? 'disabled' : ''}>${registering ? '已有账号，去登录' : '没有账号，去注册'}</button>` : ''}
-          </div>
-        `}
       </div>
     </div>
   `
@@ -833,35 +762,6 @@ export function renderChangelogOverlay(): string {
           <span class="muted small">随时可点击右上角「${esc(APP_VERSION)} 更新说明」再次查看</span>
           <button class="btn primary" data-action="changelog-close">${icon('check', 14)}我知道了</button>
         </div>
-      </div>
-    </div>`
-}
-
-export const AFDIAN_URL = 'https://afdian.com/a/yyapq'
-
-export function renderSupportOverlay(): string {
-  if (!ui.supportOpen) return ''
-  return `
-    <div class="overlay" data-action="support-close">
-      <div class="modal support-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="赞赏支持作者">
-        <button class="modal-close" data-action="support-close" aria-label="关闭">${icon('close', 16)}</button>
-        <div class="support-head">
-          <span class="support-badge">${icon('drumstick', 22)}</span>
-          <div>
-            <div class="kicker">爱发电 · 支持作者</div>
-            <h1>请作者加个鸡腿</h1>
-          </div>
-        </div>
-        <div class="banner warn">
-          <b>纯一次性自愿赞赏 · 无任何游戏性功能 · 本游戏永不会增加收费项目</b>
-          <span>本项目免费开源，<b>本游戏永不会增加收费项目</b>，所有玩法、属性、概率与更新内容对全部玩家完全一致。爱发电赞赏仅作为纯粹的一次性自愿打赏，用于分摊服务器与日常维护成本，<b>不会提供任何游戏内特权、数值加成、道具、功能解锁或定制承诺</b>，请量力自愿支持。</span>
-        </div>
-        <p class="hint">如果你喜欢 FM 世界，愿意随缘请作者加个鸡腿，可点击下方按钮前往爱发电主页（将在新标签页打开）：</p>
-        <div class="btn-row modal-actions">
-          <a class="btn primary support-cta" href="${AFDIAN_URL}" target="_blank" rel="noopener noreferrer">${icon('drumstick', 16)}前往爱发电赞赏（afdian.com/a/yyapq）</a>
-          <button type="button" class="btn ghost" data-action="support-close">关闭</button>
-        </div>
-        <p class="support-thanks">特别感谢玩家 <b>拼多多给的太多了</b> 赞助一年的服务器运营费用！</p>
       </div>
     </div>`
 }

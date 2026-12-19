@@ -1,4 +1,4 @@
-import { AI_SQUAD_LIMIT, aiBidFor, aiMaxBid, primaryPosition } from './ai-club.ts'
+import { AI_SQUAD_LIMIT, aiBidFor, primaryPosition } from './ai-club.ts'
 import { aiRecruitmentContext, rankAIRecruitmentCandidates } from './ai-recruitment.ts'
 import { aiAuctionCommitmentId, type AITransferCommitment } from './ai-transfer-commitments.ts'
 import { aiClubIdOf, aiMaxBidsForSeason, auctionRaiseFee, leadingBid, minimumBid, minimumBidFromValue, placeAIBid, type Auction, type FreeMarket } from './auction.ts'
@@ -10,13 +10,12 @@ import { TIER_RANK, negotiationDemands } from './negotiation.ts'
 import { basePlayerMarketValue } from './pricing.ts'
 import { isRetiringThisSeason } from './retirement.ts'
 import { derivedRng } from './rng.ts'
-import { rankSuperAiCandidates, type SuperAiTarget } from './super-ai.ts'
 import { aiBuyDayOf, aiUntouchableIds, assessRelease } from './transfer-rules.ts'
 import type { MarketClub } from './transfers.ts'
 import type { GameState, Player, TierId } from './types.ts'
 
 /** 每次市场决策所有球队都有一轮选择。开拍与跟价同榜比价，无全服同时竞拍数限制。 */
-export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], season: number, now: number, available: (p: Player) => boolean, round?: number, seed = season, clockShift = 0, superAiTargets?: ReadonlyMap<string, readonly SuperAiTarget[]>): { bids: number; fees: number } {
+export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], season: number, now: number, available: (p: Player) => boolean, round?: number, seed = season, clockShift = 0): { bids: number; fees: number } {
   let bids = 0, fees = 0
   const auctions = new Map(market.auctions.map(a => [a.playerId, a]))
   const untrainedById = new Map<string, Player>()
@@ -126,7 +125,6 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
     const id = `ai:${club.id}`
     const maxBids = aiMaxBidsForSeason(season, club.state.economy.balance)
     const offers = (club.commitments ?? []).filter(item => item.kind === 'offer')
-    const superTargets = superAiTargets?.get(club.id)
     for (;;) {
       const clubAuctionHolds = auctionHoldsByClub.get(club.id)
       const commitments = clubAuctionHolds?.length ? (offers.length ? [...offers, ...clubAuctionHolds] : clubAuctionHolds) : offers
@@ -134,7 +132,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
       if (context.projected.length >= AI_SQUAD_LIMIT) break
       if (!context.maxBuysLeft && !hasClubListings) break
       // 补位的报价还未结算时，不提前按已齐两套去追补强。
-      if (!superTargets && !context.usesPriorities && !context.depth.missing && commitments.length) break
+      if (!context.usesPriorities && !context.depth.missing && commitments.length) break
       const candidates: Array<{ player: Player; value: number; ca: number; price: number; auction: Auction | undefined }> = []
       for (const t of targets) {
         if (!t.value) continue
@@ -151,11 +149,9 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
         candidates.push({ ...t, price, auction: a })
       }
       if (!candidates.length) break
-      const ranked = superTargets
-        ? rankSuperAiCandidates(superTargets, candidates, context.projectedIds)
-        : rankAIRecruitmentCandidates(context, candidates).map(item => ({ ...item, maxFee: Infinity }))
+      const ranked = rankAIRecruitmentCandidates(context, candidates)
       let placed = false
-      for (const { candidate: { player, price, value, ca, auction }, priority, maxFee } of ranked) {
+      for (const { candidate: { player, price, value, ca, auction }, priority } of ranked) {
         if (auction?.listing && hasCheaperEquivalent(club.id, player, ca, price)) continue
         if (!aiFfpAllowsSigning(club.state, player, priority === 'starter' || priority === 'backup')) continue
         if (demandsMinTierCache && demandsGame) {
@@ -169,17 +165,10 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
         const hasBids = Boolean(auction && auction.bids.length > 0)
         const fee = hasBids ? auctionRaiseFee(price) : 0
         const effectiveBuysLeft = auction?.listing ? Math.max(1, context.buysLeft(player)) : context.buysLeft(player)
-        let plan: number | null
-        if (superTargets) {
-          // 超级AI：心理价位来自 LLM，资金上限与普通 AI 一致。
-          const cap = Math.min(maxFee, aiMaxBid(club.state, club.tier, value, context.committedFunds + fee))
-          plan = effectiveBuysLeft > 0 && cap >= price ? cap : null
-        } else {
-          plan = aiBidFor({ state: club.state, tier: club.tier, squad: context.projected, depth: context.depth,
-            get squadStats() { return context.squadStats },
-            player, value, minimum: price, rival: hasBids ? leadingBid(auction!).amount : null,
-            committed: context.committedFunds + fee, buysLeft: effectiveBuysLeft, priority })
-        }
+        const plan = aiBidFor({ state: club.state, tier: club.tier, squad: context.projected, depth: context.depth,
+          get squadStats() { return context.squadStats },
+          player, value, minimum: price, rival: hasBids ? leadingBid(auction!).amount : null,
+          committed: context.committedFunds + fee, buysLeft: effectiveBuysLeft, priority })
         if (plan === null) continue
         const stepRate = season >= FFP_START_SEASON
           ? (club.state.economy.balance >= 120_000_000 ? 1.10 : 1.06)
