@@ -24,10 +24,6 @@ export const AUCTION_EXTEND_MS = 10 * 60_000
 /** 玩家俱乐部市场挂牌：无人出价默认展示 24 小时；首次有人出价后收窄至 2 小时成交（最后 10 分钟加价顺延 10 分钟）。 */
 export const PLAYER_LISTING_DURATION_MS = 24 * 60 * 60_000
 export const PLAYER_LISTING_BID_COUNTDOWN_MS = 2 * 60 * 60_000
-/** 玩家俱乐部挂牌满 12 小时仍无人出价时，触发神秘球队按原价 90% 发起保底报价。 */
-export const PLAYER_LISTING_MYSTERY_OFFER_DELAY_MS = 12 * 60 * 60_000
-export const PLAYER_LISTING_MYSTERY_OFFER_RATIO = 0.90
-export const MYSTERY_CLUB_NAME = '神秘球队'
 /** 宽松护栏：挂牌起拍价须落在当前身价的 80%–150%，竞拍不设上限。 */
 export const PLAYER_LISTING_MIN_RATIO = 0.80
 export const PLAYER_LISTING_MAX_RATIO = 1.50
@@ -61,8 +57,6 @@ export type ClubListingMeta = {
   askingPrice: number
   /** 挂牌展示快照（原始属性、不带培养卡），供全服玩家与 AI 浏览估值。 */
   player: Player
-  /** 卖家拒绝神秘球队 9 折保底报价的时间戳（拒绝后继续挂牌，不再重复弹出）。 */
-  mysteryOfferDeclinedAt?: number
 }
 
 export type Auction = {
@@ -240,126 +234,6 @@ export function cancelPlayerListing(
   market.auctions.splice(index, 1)
   market.version += 1
   return { ok: true }
-}
-
-export type MysteryListingOffer = {
-  clubName: string
-  amount: number
-  net: number
-  tax: number
-  availableAt: number
-}
-
-/**
- * 玩家俱乐部挂牌满 12 小时且尚无人出价时，返回神秘球队按原价 90% 给出的保底报价；
- * 已被出价、已到期、未满 12 小时或卖家已拒绝时返回 null。
- */
-export function mysteryOfferForListing(auction: Auction, now = Date.now()): MysteryListingOffer | null {
-  const listing = auction.listing
-  if (!listing) return null
-  if (auction.bids.length > 0) return null
-  if (listing.mysteryOfferDeclinedAt) return null
-  const availableAt = auction.startedAt + PLAYER_LISTING_MYSTERY_OFFER_DELAY_MS
-  if (now < availableAt || now >= auction.endsAt) return null
-  const baseVal = basePlayerMarketValue(listing.player)
-  if (!(baseVal > 0)) return null
-  const amount = Math.max(1_000, Math.round((baseVal * PLAYER_LISTING_MYSTERY_OFFER_RATIO) / 1_000) * 1_000)
-  const { net, tax } = applySolidarityTax(amount)
-  return { clubName: MYSTERY_CLUB_NAME, amount, net, tax, availableAt }
-}
-
-export type MysteryOfferReplyResult =
-  | { ok: true; accepted: false; playerId: string; playerName: string }
-  | { ok: true; accepted: true; playerId: string; playerName: string; amount: number; net: number; tax: number; clubName: string }
-  | { ok: false; error: string }
-
-/**
- * 卖家处理挂牌满 12 小时后收到的神秘球队 9 折报价：
- * - accept=true：立即以原价 90% 成交（扣 8% 团结税），球员离队并放回全服自由市场，挂牌结束；
- * - accept=false：拒绝该报价，挂牌继续保留在全服市场中等待其他买家或到期。
- */
-export function respondMysteryOffer(
-  market: FreeMarket,
-  sellerGame: GameState,
-  sellerAccountId: string,
-  playerId: string,
-  accept: boolean,
-  now = Date.now(),
-): MysteryOfferReplyResult {
-  const index = market.auctions.findIndex((item) => item.playerId === playerId && item.listing?.sellerAccountId === sellerAccountId)
-  if (index < 0) return { ok: false, error: '未找到该球员的市场挂牌' }
-  const auction = market.auctions[index]
-  const listing = auction.listing!
-  if (auction.bids.length > 0) return { ok: false, error: '已有其他球队出价，挂牌已进入 2 小时竞拍倒计时' }
-  if (now >= auction.endsAt) return { ok: false, error: '该挂牌已到期' }
-  const offer = mysteryOfferForListing(auction, now)
-  if (!offer) {
-    if (listing.mysteryOfferDeclinedAt) return { ok: false, error: '你已拒绝过本次神秘球队报价' }
-    const hoursLeft = Math.max(1, Math.ceil((auction.startedAt + PLAYER_LISTING_MYSTERY_OFFER_DELAY_MS - now) / 3_600_000))
-    return { ok: false, error: `挂牌满 12 小时无人出价才会收到神秘球队报价（还需约 ${hoursLeft} 小时）` }
-  }
-
-  if (!accept) {
-    listing.mysteryOfferDeclinedAt = now
-    market.version += 1
-    return { ok: true, accepted: false, playerId: auction.playerId, playerName: auction.playerName }
-  }
-
-  if (sellerGame.activeMatch && !sellerGame.activeMatch.context.isLeague) return { ok: false, error: '比赛进行中不能卖出球员' }
-  const sellerPlayer = sellerGame.roster.find((p) => p.id === playerId)
-  if (!sellerPlayer) return { ok: false, error: '球员已不在你的阵容中' }
-  const session = sellerGame.training?.[playerId]
-  if (session && !session.completed) return { ok: false, error: '该球员正在培养中，无法卖出' }
-  const remaining = sellerGame.roster.filter((p) => p.id !== playerId)
-  if (remaining.length < MIN_SQUAD) return { ok: false, error: `阵容必须保留至少 ${MIN_SQUAD} 人` }
-  const repaired = repairLineup(remaining, sellerGame.lineup)
-  if (!validateLineup(remaining, repaired.lineup).valid) return { ok: false, error: '售出后无法组成合法首发阵容' }
-
-  market.auctions.splice(index, 1)
-  sellerGame.roster = remaining
-  sellerGame.lineup = repaired.lineup
-  if (sellerGame.autoSubs) sellerGame.autoSubs = sanitizeAutoSubPlan(sellerGame.roster, sellerGame.lineup, sellerGame.autoSubs)
-  endSatisfactionMembership(sellerGame, sellerPlayer.id)
-  closeFinishedTraining(sellerGame, sellerPlayer.id)
-  creditFfpRecycledCap(sellerGame, sellerPlayer)
-  const sellerEco = economyOf(sellerGame)
-  sellerEco.balance += offer.net
-  creditTransferSale(sellerGame, offer.net)
-  const freshPlayer = untrainedPlayer(sellerPlayer)
-  breakYouthLoyalty(freshPlayer)
-  freshPlayer.contract = undefined
-  delete freshPlayer.valuationSince
-  delete freshPlayer.equippedCardId
-  freshPlayer.releasedToMarket = true
-  destroyPlayerCards(sellerGame, sellerPlayer)
-  recordTransfer(sellerGame, freshPlayer, offer.clubName, offer.amount, 'club', sellerGame.clubName, now)
-
-  if (!isTsubasaPlayer(freshPlayer) && !market.pool.some((item) => item.id === freshPlayer.id)) {
-    market.pool.push(freshPlayer)
-  }
-  const deal: AuctionResult = {
-    playerId: auction.playerId,
-    playerName: auction.playerName,
-    club: offer.clubName,
-    seller: sellerGame.clubName,
-    amount: offer.amount,
-    at: now,
-    kind: 'club',
-    age: freshPlayer.age,
-    bidders: 1,
-  }
-  market.log = [deal, ...market.log].slice(0, LOG_SIZE)
-  market.version += 1
-  return {
-    ok: true,
-    accepted: true,
-    playerId: auction.playerId,
-    playerName: auction.playerName,
-    amount: offer.amount,
-    net: offer.net,
-    tax: offer.tax,
-    clubName: offer.clubName,
-  }
 }
 
 /** 开拍按原始属性估值；已有出价时至少加 5% 且至少多 1。 */
