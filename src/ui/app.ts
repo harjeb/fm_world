@@ -146,7 +146,7 @@ import { emptyAutoSubs, sanitizeAutoSubPlan } from '../game/match/management.ts'
 import { rotationRosterPoolForPlan } from '../game/pre-match-rotation.ts'
 import { SHOUT_META, isShoutKind, resolveShoutTarget } from '../game/match/shouts.ts'
 import { FACILITIES, availableFacilityIds, MAX_FACILITY_STAGE, economyOf, payWageArrears, upgradeFacility, type FacilityId } from '../game/economy.ts'
-import { isPositionFacilityId, POSITION_FACILITIES, startPositionWingUpgrade } from '../game/position-complex.ts'
+import { isPositionFacilityId, nextPositionBuilderCost, POSITION_FACILITIES, positionComplexBuilders, positionComplexOf, startPositionWingUpgrade, unlockPositionBuilder } from '../game/position-complex.ts'
 import { rosterWageBill } from '../game/wages.ts'
 import { BOARD_AMBITION_META, BOARD_FOCUS_META, BOARD_WAGE_SLIDER_ROUNDS, adjustBoardBudgetSlider, chooseBoardAmbition, chooseBoardFocus, isBoardAmbition, isBoardFocus, isBoardTier, requestExtraTransferBudget } from '../game/board.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, executeFfpComplianceReset, ffpClubContext, payFfpTaxArrears, resolveFfpRegistration, resolveRegisteredIds, setFfpRegistration } from '../game/ffp.ts'
@@ -158,7 +158,7 @@ import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, star
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../game/transfer-selling.ts'
 import { exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, payTransferDebtArrears, recallLoanOutPlayer } from '../game/transfer-contracts-loans.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { OnlineUncertainError, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, cancelPlayerListingOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, listPlayerOnMarketOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, payTransferDebtArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, upgradeFacilityOnline, upgradePositionWingOnline } from '../online.ts'
+import { OnlineUncertainError, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, cancelPlayerListingOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, listPlayerOnMarketOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, payTransferDebtArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, unlockPositionBuilderOnline, upgradeFacilityOnline, upgradePositionWingOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { TRANSFER_SOLIDARITY_TAX_RATE, UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -4024,6 +4024,35 @@ document.addEventListener('click', async (event) => {
       const result = startPositionWingUpgrade(game, wing, Date.now(), rosterWageBill(game.roster))
       if (result.ok) persist()
       showNotice(result.ok ? `施工队已开工扩建「${label}」（目标 LV${result.targetLevel}）。` : `施工启动失败：${result.error ?? '未知错误'}`)
+      break
+    }
+    case 'position-complex-unlock-builder': {
+      const complex = positionComplexOf(game.economy)
+      const curBuilders = positionComplexBuilders(complex)
+      const cost = nextPositionBuilderCost(complex)
+      if (cost === null) {
+        showNotice('已解锁全部施工队。')
+        break
+      }
+      if (!await confirmModal({
+        kicker: '绿茵专项训练综合体',
+        title: `确认花费 ${cost.toLocaleString()} 解锁第 ${curBuilders + 1} 支施工队？`,
+        message: `解锁后将永久拥有 ${curBuilders + 1} 支施工队，可同时扩建最多 ${curBuilders + 1} 座不同的专项训练馆（不计入 FFP 工资帽）。`,
+        confirmText: '确认解锁',
+        confirmTone: 'primary',
+      })) break
+      if (isOnlineMode()) {
+        try {
+          const next = await unlockPositionBuilderOnline()
+          applyOnlineGame(next, `已永久解锁第 ${curBuilders + 1} 支施工队！`)
+        } catch (failure) {
+          showNotice(failure instanceof Error ? `解锁失败：${failure.message}` : '解锁失败')
+        }
+        break
+      }
+      const result = unlockPositionBuilder(game, rosterWageBill(game.roster))
+      if (result.ok) persist()
+      showNotice(result.ok ? `已永久解锁第 ${result.builders} 支施工队！` : `解锁失败：${result.error ?? '未知错误'}`)
       break
     }
     case 'board-choose': {

@@ -17,8 +17,12 @@ import {
   availablePositionWings,
   formatConstructionRemaining,
   isPositionComplexUnlocked,
+  nextPositionBuilderCost,
+  POSITION_COMPLEX_MAX_BUILDERS,
   POSITION_FACILITIES,
   POSITION_FACILITY_MAX_LEVEL,
+  positionComplexActiveJobs,
+  positionComplexBuilders,
   positionComplexMaxTotalLevel,
   positionComplexOf,
   positionComplexTotalLevel,
@@ -691,26 +695,49 @@ function renderPositionComplexPanel(seasonIndex: number, eco: ReturnType<typeof 
   const wings = availablePositionWings(seasonIndex)
   const totalLv = positionComplexTotalLevel(complex, seasonIndex)
   const maxTotal = positionComplexMaxTotalLevel(seasonIndex)
-  const job = complex.activeJob
-  const jobDef = job ? POSITION_FACILITIES[job.wing] : undefined
-  const jobSpan = job ? Math.max(1, job.finishAt - job.startedAt) : 1
-  const jobRemainingMs = job ? Math.min(jobSpan, Math.max(0, job.finishAt - now)) : 0
-  const jobPct = job ? Math.max(0, Math.min(100, Math.round(((now - job.startedAt) / jobSpan) * 100))) : 0
+  const builders = positionComplexBuilders(complex)
+  const nextBuilderCost = nextPositionBuilderCost(complex)
+  const jobs = positionComplexActiveJobs(complex)
+  const jobsByWing = new Map(jobs.map((j) => [j.wing, j]))
+  const allBusy = jobs.length >= builders
 
-  const summaryHtml = `<div class="pos-complex-summary${job ? ' is-busy' : ''}">
+  let unlockBtnDisabledReason = ''
+  if (nextBuilderCost !== null) {
+    if (eco.balance < nextBuilderCost) unlockBtnDisabledReason = `俱乐部现金不足（需要 ${nextBuilderCost.toLocaleString()}）`
+    else if (wageReserve > 0 && eco.balance - nextBuilderCost < wageReserve) unlockBtnDisabledReason = `解锁后余额将低于下轮工资安全线（需预留 ${Math.ceil(wageReserve).toLocaleString()}）`
+  }
+  const unlockBuilderBtn = nextBuilderCost !== null
+    ? `<button class="btn small ${unlockBtnDisabledReason ? 'ghost' : 'primary'}" data-action="position-complex-unlock-builder" ${unlockBtnDisabledReason ? `disabled title="${esc(unlockBtnDisabledReason)}"` : `title="永久解锁第 ${builders + 1} 支施工队，可同时扩建最多 ${builders + 1} 座专项训练馆"`}>+ 解锁第 ${builders + 1} 支施工队（${(nextBuilderCost / 10_000).toFixed(0)}万）</button>`
+    : tag(`施工队已满 (${POSITION_COMPLEX_MAX_BUILDERS}/${POSITION_COMPLEX_MAX_BUILDERS})`, 'gold')
+
+  const activeJobsText = jobs.map((j) => {
+    const def = POSITION_FACILITIES[j.wing]
+    const span = Math.max(1, j.finishAt - j.startedAt)
+    const rem = Math.min(span, Math.max(0, j.finishAt - now))
+    return `<b>${esc(def.shortName)}</b> LV${j.targetLevel}（余 ${esc(formatConstructionRemaining(rem))}）`
+  }).join(' · ')
+
+  const summaryHtml = `<div class="pos-complex-summary${allBusy ? ' is-busy' : ''}">
     <div class="pos-complex-builder">
-      ${job && jobDef
-        ? `${tag('施工中', 'info')}<span>正在扩建 <b>${esc(jobDef.name)}</b>（LV${job.targetLevel - 1} → LV${job.targetLevel}）· 剩余 <b class="num-text">${esc(formatConstructionRemaining(jobRemainingMs))}</b></span><span class="pos-complex-bar" aria-hidden="true"><i style="width:${jobPct}%"></i></span>`
-        : `${tag('施工队空闲', 'good')}<span>全局固定 <b>1</b> 个施工队 · 消耗俱乐部现金（不计入 FFP 工资帽），提供非属性场内执行微调。</span>`}
+      ${jobs.length > 0
+        ? `${tag(`施工中 ${jobs.length}/${builders}`, allBusy ? 'info' : 'good')}<span>${activeJobsText}</span>`
+        : `${tag(`施工队空闲 0/${builders}`, 'good')}<span>当前可用 <b>${builders}</b> 支施工队（最高 ${POSITION_COMPLEX_MAX_BUILDERS} 支）· 消耗俱乐部现金（不计入 FFP 工资帽），提供非属性场内执行微调。</span>`}
     </div>
-    <span class="pos-complex-total num-text">总等级 <b>${totalLv}</b> / ${maxTotal}</span>
+    <div class="pos-complex-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      ${unlockBuilderBtn}
+      <span class="pos-complex-total num-text">总等级 <b>${totalLv}</b> / ${maxTotal}</span>
+    </div>
   </div>`
 
   const cards = wings.map((wingId, idx) => {
     const def = POSITION_FACILITIES[wingId]
     const lv = positionWingLevel(complex, wingId)
     const isMax = lv >= POSITION_FACILITY_MAX_LEVEL
-    const isBuilding = job?.wing === wingId
+    const wingJob = jobsByWing.get(wingId)
+    const isBuilding = Boolean(wingJob)
+    const wingSpan = wingJob ? Math.max(1, wingJob.finishAt - wingJob.startedAt) : 1
+    const wingRemainingMs = wingJob ? Math.min(wingSpan, Math.max(0, wingJob.finishAt - now)) : 0
+    const wingPct = wingJob ? Math.max(0, Math.min(100, Math.round(((now - wingJob.startedAt) / wingSpan) * 100))) : 0
     const featured = idx === 0
     const nextLv = lv + 1
     const cost = isMax ? 0 : positionWingUpgradeCost(nextLv)
@@ -721,7 +748,7 @@ function renderPositionComplexPanel(seasonIndex: number, eco: ReturnType<typeof 
     let disabledReason = ''
     if (isMax) disabledReason = '该专项训练馆已满级'
     else if (isBuilding) disabledReason = '施工队正在扩建该场馆'
-    else if (job) disabledReason = `施工队正在扩建${jobDef?.name ?? '其他场馆'}，完工后可继续`
+    else if (allBusy) disabledReason = builders < POSITION_COMPLEX_MAX_BUILDERS ? `全部 ${builders} 支施工队忙碌中，完工后或解锁新施工队可继续` : `全部 ${builders} 支施工队均在施工中，完工后可继续`
     else if (eco.balance < cost) disabledReason = `俱乐部现金不足（需要 ${cost.toLocaleString()}）`
     else if (wageReserve > 0 && eco.balance - cost < wageReserve) disabledReason = `升级后余额将低于下轮工资安全线（需预留 ${Math.ceil(wageReserve).toLocaleString()}）`
 
@@ -734,7 +761,7 @@ function renderPositionComplexPanel(seasonIndex: number, eco: ReturnType<typeof 
     const btnText = isMax
       ? '已满级'
       : isBuilding
-        ? `施工中 · ${formatConstructionRemaining(jobRemainingMs)}`
+        ? `施工中 · ${formatConstructionRemaining(wingRemainingMs)}`
         : `升级 LV${nextLv} · ${costLabel}`
     const imgUrl = assetUrl(def.image)
     const canUpgrade = !disabledReason
@@ -742,13 +769,13 @@ function renderPositionComplexPanel(seasonIndex: number, eco: ReturnType<typeof 
     const rightMetricValue = isMax
       ? `${unlockedMilestones} / 4 已解锁`
       : isBuilding
-        ? `${jobPct}% · ${esc(formatConstructionRemaining(job!.finishAt - now))}`
+        ? `${wingPct}% · ${esc(formatConstructionRemaining(wingRemainingMs))}`
         : `${hours} 小时`
 
     return `<article class="facility-card pos-wing-card${featured ? ' is-featured' : ''}${isBuilding ? ' is-building' : ''}${isMax ? ' is-max' : ''}" data-position-wing="${wingId}">
       <div class="facility-media">
         <img src="${esc(imgUrl)}" alt="${esc(def.name)}" loading="lazy" decoding="async">
-        ${isBuilding ? `<span class="pos-wing-live-badge"><i aria-hidden="true"></i>施工中 · ${esc(formatConstructionRemaining(jobRemainingMs))}</span>` : ''}
+        ${isBuilding ? `<span class="pos-wing-live-badge"><i aria-hidden="true"></i>施工中 · ${esc(formatConstructionRemaining(wingRemainingMs))}</span>` : ''}
         <span class="facility-badge">${esc(def.badge)}</span>
         <div class="facility-media-title">
           <span class="facility-name">${icon(POSITION_WING_ICONS[wingId], 15)}<b>${esc(def.name)}</b><span class="lv">LV${lv}</span></span>

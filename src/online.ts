@@ -2619,6 +2619,10 @@ export async function upgradePositionWingOnline(wing: import('./game/types.ts').
   return protectedGameAction('/api/club/position-complex/upgrade', () => ({ wing, baseRevision: onlineState.revision }))
 }
 
+export async function unlockPositionBuilderOnline(): Promise<GameState> {
+  return protectedGameAction('/api/club/position-complex/unlock-builder', () => ({ baseRevision: onlineState.revision }))
+}
+
 export async function nextWorldSeasonOnline(): Promise<GameState> {
   const next = await onlineGameAction('/api/world/next-season', {})
   if (publicWorld) void refreshPublicWorld()

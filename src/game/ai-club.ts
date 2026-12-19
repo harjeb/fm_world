@@ -1593,10 +1593,18 @@ export function advanceAIClub(
   }
   // S6 绿茵专项训练综合体：所有 AI 俱乐部按单施工队与相同费用/工期同步建设（每推进 1 轮折算 4 小时施工进度）
   const complexNow = Date.now()
-  if (state.economy.positionComplex?.activeJob && rounds > 0) {
+  if (state.economy.positionComplex && rounds > 0) {
     const creditMs = rounds * 4 * 3_600_000
-    state.economy.positionComplex.activeJob.startedAt -= creditMs
-    state.economy.positionComplex.activeJob.finishAt -= creditMs
+    if (Array.isArray(state.economy.positionComplex.activeJobs) && state.economy.positionComplex.activeJobs.length > 0) {
+      for (const job of state.economy.positionComplex.activeJobs) {
+        job.startedAt -= creditMs
+        job.finishAt -= creditMs
+      }
+      state.economy.positionComplex.activeJob = state.economy.positionComplex.activeJobs[0]
+    } else if (state.economy.positionComplex.activeJob) {
+      state.economy.positionComplex.activeJob.startedAt -= creditMs
+      state.economy.positionComplex.activeJob.finishAt -= creditMs
+    }
   }
   advanceAiPositionComplex(state, seasonIndex, complexNow, floor, team?.lineup.tacticalStyle, team?.lineup.formationId)
   return {

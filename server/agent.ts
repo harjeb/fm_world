@@ -37,15 +37,20 @@ import {
   POSITION_COMPLEX_UNLOCK_SEASON,
   POSITION_FACILITIES,
   POSITION_FACILITY_IDS,
+  POSITION_COMPLEX_MAX_BUILDERS,
   POSITION_FACILITY_MAX_LEVEL,
   isPositionComplexUnlocked,
   isPositionFacilityId,
+  nextPositionBuilderCost,
+  positionComplexActiveJobs,
+  positionComplexBuilders,
   positionComplexOf,
   positionWingLevel,
   positionWingUpgradeCost,
   positionWingUpgradeHours,
   settlePositionComplex,
   startPositionWingUpgrade,
+  unlockPositionBuilder,
 } from '../src/game/position-complex.ts'
 import {
   MAX_RETIRED_NUMBERS,
@@ -697,7 +702,11 @@ function economyView(game: GameState, now = Date.now()) {
   const { analytics, weather, positionComplex: _rawComplex, ...baseEconomy } = economy
   const complexUnlocked = isPositionComplexUnlocked(seasonIndex)
   const complexState = positionComplexOf(economy)
-  const activeJob = complexState.activeJob && complexState.activeJob.finishAt > now ? complexState.activeJob : null
+  const allJobs = positionComplexActiveJobs(complexState)
+  const activeJobs = allJobs.filter((j) => j.finishAt > now)
+  const activeJob = activeJobs[0] ?? null
+  const builders = positionComplexBuilders(complexState)
+  const nextBuilderCost = nextPositionBuilderCost(complexState)
   const tier = game.season?.tier ?? 'division2'
   const seasonAllowance = TIER_SEASON_TRANSFER_ALLOWANCE[tier] ?? TIER_SEASON_TRANSFER_ALLOWANCE.division2
   const seasonNetSpend = seasonTransferSpendOf(game)
@@ -719,13 +728,16 @@ function economyView(game: GameState, now = Date.now()) {
       unlocked: complexUnlocked,
       unlockSeason: POSITION_COMPLEX_UNLOCK_SEASON,
       maxLevel: POSITION_FACILITY_MAX_LEVEL,
+      builders,
+      maxBuilders: POSITION_COMPLEX_MAX_BUILDERS,
+      nextBuilderCost,
       activeJob,
+      activeJobs,
       wings: POSITION_FACILITY_IDS.map((wingId) => {
         const def = POSITION_FACILITIES[wingId]
         const rawLv = positionWingLevel(complexState, wingId)
-        const level = complexState.activeJob?.wing === wingId && complexState.activeJob.finishAt <= now
-          ? Math.max(rawLv, complexState.activeJob.targetLevel)
-          : rawLv
+        const finishedJob = allJobs.find((j) => j.wing === wingId && j.finishAt <= now)
+        const level = finishedJob ? Math.max(rawLv, finishedJob.targetLevel) : rawLv
         const nextLevel = level < POSITION_FACILITY_MAX_LEVEL ? level + 1 : null
         return {
           id: wingId,
@@ -2694,6 +2706,10 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       if (!isPositionFacilityId(wing)) return { ok: false, error: '无效的专项训练场馆（支持 st / cb / cm / w / gk）' }
       settlePositionComplex(game.economy, now)
       const result = startPositionWingUpgrade(game, wing, now, rosterWageBill(game.roster))
+      return result.ok ? { ok: true, result: { ...result, positionComplex: economyView(game, now).positionComplex } } : result
+    }
+    case 'unlock_position_builder': {
+      const result = unlockPositionBuilder(game, rosterWageBill(game.roster))
       return result.ok ? { ok: true, result: { ...result, positionComplex: economyView(game, now).positionComplex } } : result
     }
     case 'set_chemistry_locks': {

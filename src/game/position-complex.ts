@@ -15,6 +15,9 @@ import type { StyleId } from './pes/tactics.ts'
 export const POSITION_FACILITY_IDS: readonly PositionFacilityId[] = ['st', 'cb', 'cm', 'w', 'gk']
 export const POSITION_FACILITY_MAX_LEVEL = 20
 export const POSITION_COMPLEX_UNLOCK_SEASON = 6
+export const POSITION_COMPLEX_MAX_BUILDERS = 3
+/** 解锁第 2 支施工队 300 万，第 3 支施工队 500 万（永久生效）。 */
+export const POSITION_COMPLEX_BUILDER_COSTS: readonly number[] = [3_000_000, 5_000_000]
 
 /** 单馆 LV1–LV20 逐级费用（金币）：单馆合计 1.00 亿，5 馆全满 5.00 亿。 */
 export const POSITION_WING_COSTS: readonly number[] = [
@@ -168,6 +171,51 @@ function clampWingLevel(level: unknown): number {
   return Math.max(0, Math.min(POSITION_FACILITY_MAX_LEVEL, Math.floor(level)))
 }
 
+function clampBuilders(builders: unknown): number {
+  if (typeof builders !== 'number' || !Number.isFinite(builders)) return 1
+  return Math.max(1, Math.min(POSITION_COMPLEX_MAX_BUILDERS, Math.floor(builders)))
+}
+
+function normalizeJob(job: PositionFacilityUpgradeJob | undefined | null): PositionFacilityUpgradeJob | undefined {
+  if (!job || !isPositionFacilityId(job.wing) || !Number.isFinite(job.finishAt) || !Number.isFinite(job.targetLevel)) {
+    return undefined
+  }
+  return {
+    wing: job.wing,
+    targetLevel: clampWingLevel(job.targetLevel),
+    startedAt: Number.isFinite(job.startedAt) ? job.startedAt : job.finishAt,
+    finishAt: job.finishAt,
+  }
+}
+
+export function positionComplexBuilders(complex?: PositionComplexState | null): number {
+  return clampBuilders(complex?.builders)
+}
+
+export function nextPositionBuilderCost(complex?: PositionComplexState | null): number | null {
+  const current = positionComplexBuilders(complex)
+  if (current >= POSITION_COMPLEX_MAX_BUILDERS) return null
+  return POSITION_COMPLEX_BUILDER_COSTS[current - 1] ?? null
+}
+
+export function positionComplexActiveJobs(complex?: PositionComplexState | null): PositionFacilityUpgradeJob[] {
+  if (!complex) return []
+  const rawList = Array.isArray(complex.activeJobs) && complex.activeJobs.length > 0
+    ? complex.activeJobs
+    : complex.activeJob
+      ? [complex.activeJob]
+      : []
+  const seen = new Set<PositionFacilityId>()
+  const out: PositionFacilityUpgradeJob[] = []
+  for (const item of rawList) {
+    const valid = normalizeJob(item)
+    if (!valid || seen.has(valid.wing)) continue
+    seen.add(valid.wing)
+    out.push(valid)
+  }
+  return out
+}
+
 export function positionComplexOf(economy?: EconomyState | null): PositionComplexState {
   const raw = economy?.positionComplex
   const levels: Partial<Record<PositionFacilityId, number>> = {}
@@ -177,17 +225,13 @@ export function positionComplexOf(economy?: EconomyState | null): PositionComple
       if (lv > 0) levels[id] = lv
     }
   }
-  const job = raw?.activeJob
-  const validJob: PositionFacilityUpgradeJob | undefined =
-    job && isPositionFacilityId(job.wing) && Number.isFinite(job.finishAt) && Number.isFinite(job.targetLevel)
-      ? {
-          wing: job.wing,
-          targetLevel: clampWingLevel(job.targetLevel),
-          startedAt: Number.isFinite(job.startedAt) ? job.startedAt : job.finishAt,
-          finishAt: job.finishAt,
-        }
-      : undefined
-  return validJob ? { levels, activeJob: validJob } : { levels }
+  const builders = clampBuilders(raw?.builders)
+  const activeJobs = positionComplexActiveJobs(raw)
+  return {
+    levels,
+    ...(builders > 1 ? { builders } : {}),
+    ...(activeJobs.length ? { activeJob: activeJobs[0], activeJobs } : {}),
+  }
 }
 
 export function positionWingLevel(
@@ -248,25 +292,81 @@ export type PositionComplexSettlement = {
   completed: boolean
   wing?: PositionFacilityId
   level?: number
+  completedJobs?: Array<{ wing: PositionFacilityId; level: number }>
 }
 
-/** 检查并结算已完工的专项场馆施工任务（单机按存档时间、联机按服务器时间）。 */
+/** 检查并结算已完工的专项场馆施工任务（单机按存档时间、联机按服务器时间，支持多施工队并发）。 */
 export function settlePositionComplex(economy: EconomyState | undefined | null, now = Date.now()): PositionComplexSettlement {
-  if (!economy?.positionComplex?.activeJob) return { completed: false }
-  const job = economy.positionComplex.activeJob
-  if (!isPositionFacilityId(job.wing)) {
+  if (!economy?.positionComplex) return { completed: false }
+  const jobs = positionComplexActiveJobs(economy.positionComplex)
+  if (!jobs.length) {
     delete economy.positionComplex.activeJob
+    delete economy.positionComplex.activeJobs
     return { completed: false }
   }
-  if (now < job.finishAt) return { completed: false }
-  const nextLv = clampWingLevel(Math.max(positionWingLevel(economy.positionComplex, job.wing) + 1, job.targetLevel))
-  economy.positionComplex.levels = { ...economy.positionComplex.levels, [job.wing]: nextLv }
-  delete economy.positionComplex.activeJob
-  return { completed: true, wing: job.wing, level: nextLv }
+  const remaining: PositionFacilityUpgradeJob[] = []
+  const completedJobs: Array<{ wing: PositionFacilityId; level: number }> = []
+  const nextLevels: Partial<Record<PositionFacilityId, number>> = { ...economy.positionComplex.levels }
+  for (const job of jobs) {
+    if (now >= job.finishAt) {
+      const nextLv = clampWingLevel(Math.max(clampWingLevel(nextLevels[job.wing]) + 1, job.targetLevel))
+      nextLevels[job.wing] = nextLv
+      completedJobs.push({ wing: job.wing, level: nextLv })
+    } else {
+      remaining.push(job)
+    }
+  }
+  if (!completedJobs.length) return { completed: false }
+  economy.positionComplex.levels = nextLevels
+  if (remaining.length) {
+    economy.positionComplex.activeJobs = remaining
+    economy.positionComplex.activeJob = remaining[0]
+  } else {
+    delete economy.positionComplex.activeJobs
+    delete economy.positionComplex.activeJob
+  }
+  const last = completedJobs[completedJobs.length - 1]!
+  return { completed: true, wing: last.wing, level: last.level, ...(completedJobs.length > 1 ? { completedJobs } : {}) }
 }
 
 /**
- * 玩家发起专项位置馆升级（全局固定单施工队，消耗俱乐部现金，不占 FFP 工资帽与原有 facilityBudget）。
+ * 玩家永久解锁额外施工队（默认 1 支，第 2 支 300 万，第 3 支 500 万，消耗俱乐部现金）。
+ */
+export function unlockPositionBuilder(
+  game: GameState,
+  minCashReserve = 0,
+): { ok: boolean; error?: string; builders?: number; cost?: number } {
+  const seasonIndex = game.season?.index ?? 1
+  if (!isPositionComplexUnlocked(seasonIndex)) {
+    return { ok: false, error: '绿茵专项训练综合体暂未开放' }
+  }
+  const eco = economyOf(game)
+  const complex = positionComplexOf(eco)
+  const current = positionComplexBuilders(complex)
+  const cost = nextPositionBuilderCost(complex)
+  if (cost === null || current >= POSITION_COMPLEX_MAX_BUILDERS) {
+    return { ok: false, error: `已解锁全部 ${POSITION_COMPLEX_MAX_BUILDERS} 支施工队` }
+  }
+  const reserve = Math.max(0, minCashReserve)
+  if (eco.balance < cost) {
+    return { ok: false, error: `俱乐部现金不足（解锁第 ${current + 1} 支施工队需 ${cost.toLocaleString()}，当前余额 ${Math.floor(eco.balance).toLocaleString()}）` }
+  }
+  if (reserve > 0 && eco.balance - cost < reserve) {
+    return { ok: false, error: `解锁后余额将低于工资安全线（至少需预留 ${Math.ceil(reserve).toLocaleString()} 支付下轮工资）` }
+  }
+  const nextBuilders = current + 1
+  eco.balance -= cost
+  const jobs = positionComplexActiveJobs(complex)
+  eco.positionComplex = {
+    levels: { ...complex.levels },
+    builders: nextBuilders,
+    ...(jobs.length ? { activeJob: jobs[0], activeJobs: jobs } : {}),
+  }
+  return { ok: true, builders: nextBuilders, cost }
+}
+
+/**
+ * 玩家发起专项位置馆升级（按已解锁施工队数量支持最多 3 项并行施工，同一场馆不可重复并发；消耗俱乐部现金）。
  * @param minCashReserve 欠薪防线：升级后至少保留的现金（如 1 轮工资）。
  */
 export function startPositionWingUpgrade(
@@ -282,9 +382,17 @@ export function startPositionWingUpgrade(
   const eco = economyOf(game)
   settlePositionComplex(eco, now)
   const complex = positionComplexOf(eco)
-  if (complex.activeJob) {
-    const busyDef = POSITION_FACILITIES[complex.activeJob.wing]
-    return { ok: false, error: `施工队正在扩建${busyDef.name}（LV${complex.activeJob.targetLevel}），完工后方可开启下一项施工` }
+  const builders = positionComplexBuilders(complex)
+  const jobs = positionComplexActiveJobs(complex)
+  if (jobs.some((item) => item.wing === wing)) {
+    return { ok: false, error: `${POSITION_FACILITIES[wing].name}正在施工扩建中` }
+  }
+  if (jobs.length >= builders) {
+    if (builders === 1) {
+      const busyDef = POSITION_FACILITIES[jobs[0]!.wing]
+      return { ok: false, error: `施工队正在扩建${busyDef.name}（LV${jobs[0]!.targetLevel}），完工后或解锁更多施工队方可开启下一项施工` }
+    }
+    return { ok: false, error: `全部 ${builders} 支施工队均在施工中，完工后方可开启下一项施工` }
   }
   const current = positionWingLevel(complex, wing)
   if (current >= POSITION_FACILITY_MAX_LEVEL) {
@@ -302,9 +410,12 @@ export function startPositionWingUpgrade(
   const hours = positionWingUpgradeHours(targetLevel)
   const finishAt = now + hours * HOUR_MS
   eco.balance -= cost
+  const nextJobs: PositionFacilityUpgradeJob[] = [...jobs, { wing, targetLevel, startedAt: now, finishAt }]
   eco.positionComplex = {
     levels: { ...complex.levels },
-    activeJob: { wing, targetLevel, startedAt: now, finishAt },
+    ...(builders > 1 ? { builders } : {}),
+    activeJob: nextJobs[0],
+    activeJobs: nextJobs,
   }
   return { ok: true, wing, targetLevel, cost, finishAt }
 }

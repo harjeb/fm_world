@@ -63,7 +63,7 @@ import { preserveStyleImprints } from './style-imprint-guard.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
-import { isPositionFacilityId, positionComplexSnapshot, settlePositionComplex, startPositionWingUpgrade } from '../src/game/position-complex.ts'
+import { isPositionFacilityId, positionComplexSnapshot, settlePositionComplex, startPositionWingUpgrade, unlockPositionBuilder } from '../src/game/position-complex.ts'
 import { rosterWageBill } from '../src/game/wages.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
 import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, checkWageCapForRenewal, chooseBoardAmbition, chooseBoardFocus, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardFocus, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
@@ -9001,7 +9001,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
-    if (['/api/board/choose', '/api/board/slider', '/api/club/upgrade', '/api/club/position-complex/upgrade'].includes(url.pathname) && req.method === 'POST') {
+    if (['/api/board/choose', '/api/board/slider', '/api/club/upgrade', '/api/club/position-complex/upgrade', '/api/club/position-complex/unlock-builder'].includes(url.pathname) && req.method === 'POST') {
       const body = await readJsonBody(req)
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       const slimReply = req.headers['x-fm-slim'] === '1'
@@ -9058,6 +9058,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         const wing = typeof body.wing === 'string' ? body.wing : ''
         if (!isPositionFacilityId(wing)) return json(res, 400, { error: '无效的专项训练场馆' })
         outcome = startPositionWingUpgrade(game, wing, now(), rosterWageBill(game.roster))
+      } else if (url.pathname === '/api/club/position-complex/unlock-builder') {
+        outcome = unlockPositionBuilder(game, rosterWageBill(game.roster))
       } else {
         const facilityId = typeof body.facilityId === 'string' ? body.facilityId : ''
         if (!Object.hasOwn(FACILITIES, facilityId)) return json(res, 400, { error: '无效的设施' })

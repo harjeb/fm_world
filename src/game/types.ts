@@ -1810,7 +1810,12 @@ export type PositionFacilityUpgradeJob = {
 
 export type PositionComplexState = {
   levels: Partial<Record<PositionFacilityId, number>>
+  /** 已解锁的施工队数量（默认 1，最多 3；第 2 支 300 万、第 3 支 500 万，永久保留）。 */
+  builders?: number
+  /** 兼容旧存档的单任务字段（同步为 activeJobs[0]）。 */
   activeJob?: PositionFacilityUpgradeJob
+  /** 当前并行施工中的专项场馆任务列表（数量 ≤ builders，同一场馆不可重复并发）。 */
+  activeJobs?: PositionFacilityUpgradeJob[]
 }
 
 export type MatchMode = 'friendly' | 'legend' | 'cup' | 'peak'
