@@ -197,8 +197,11 @@ function clubStatusPanel(): string {
   const hardCap = seasonIdx >= FFP_START_SEASON && !ffpEval ? boardEffectiveWageCap(game) : null
   const arrears = economy.ffpTaxArrears ?? 0
   const debtArrears = economy.transferDebtArrears ?? 0
+  const debtPayBtn = debtArrears > 0
+    ? ` <button class="btn small primary" data-action="pay-transfer-debt-arrears" ${economy.balance >= debtArrears ? '' : `disabled title="余额不足，还差 ${(debtArrears - economy.balance).toLocaleString()}"`}>还清分期</button>`
+    : ''
   const balSub = arrears > 0 || debtArrears > 0
-    ? `工资 ${wages.toLocaleString()}/轮 · FFP欠税 ${arrears.toLocaleString()}${debtArrears > 0 ? ` · 分期欠款 ${debtArrears.toLocaleString()}` : ''}`
+    ? `工资 ${wages.toLocaleString()}/轮${arrears > 0 ? ` · FFP欠税 ${arrears.toLocaleString()}` : ''}${debtArrears > 0 ? ` · 分期欠款 ${debtArrears.toLocaleString()}${debtPayBtn}` : ''}`
     : economy.lastFfpTax
       ? `工资 ${wages.toLocaleString()}/轮 · 上轮FFP税 ${economy.lastFfpTax.toLocaleString()}`
       : `工资 ${wages.toLocaleString()} / 轮`

@@ -793,7 +793,14 @@ function ledgerTab(): string {
   const sellOnRows = ledger.sellOnClauses.map(s => `<li><b>${esc(s.beneficiaryClubName)}</b> 持有球员 <b>${esc(s.playerId)}</b> 超过 ${s.baseFee.toLocaleString()} 利润部分的 ${Math.round(s.profitPct * 100)}% 二次分成</li>`).join('')
   const addonRows = ledger.addOnsPending.map(a => `<li>待兑现浮动条款：<b>${esc(a.type === 'appearances' ? `出场达 ${a.targetAppearances} 场` : '夺冠/升级')}</b> 触发向 ${esc(a.toClubId)} 支付 ${a.amount.toLocaleString()}（截止 S${a.targetSeason}）</li>`).join('')
 
-  return `<div class="kpi-row">
+  const eco = economyOf(game)
+  const debtArrears = Math.max(0, Math.round(eco.transferDebtArrears ?? 0))
+  const canPayDebt = eco.balance >= debtArrears
+  const debtBanner = debtArrears > 0
+    ? `<div class="banner warn">${icon('alert', 16)}<b>存在转会分期欠款 ${debtArrears.toLocaleString()}</b><span>还清前无法买人或申请额外预算（当前余额 ${eco.balance.toLocaleString()}）。</span><button class="btn small primary" data-action="pay-transfer-debt-arrears" ${canPayDebt ? '' : `disabled title="余额不足，还差 ${(debtArrears - eco.balance).toLocaleString()}"`}>一键还清欠款</button></div>`
+    : ''
+
+  return `${debtBanner}<div class="kpi-row">
       ${tile('当前分期负债 / 上限', `${curDebt.toLocaleString()} / ${maxDebt.toLocaleString()}`, '上限为本级 38 轮基础收入的 40%')}
       ${tile('租借名额占用', `租入 ${loansIn.length}/2 · 外租 ${loansOut.length}/3`, '外租保留忠臣青训资格并照常涨风格烙印')}
       ${tile('免签预签 (Bosman)', `${ledger.preContracts.length} 份待换季生效`, `每季最多主动预签 2 人`)}

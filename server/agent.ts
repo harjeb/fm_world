@@ -27,6 +27,7 @@ import {
   resolveBoardFocus,
   syncBoardLockState,
 } from '../src/game/board.ts'
+import { payTransferDebtArrears } from '../src/game/transfer-contracts-loans.ts'
 import { autoOptimizeFfpCards, executeFfpComplianceReset, payFfpTaxArrears, previewGameFfp, previewStrongestSquadFfp, registrationAdjustmentWindow, setFfpRegistration } from '../src/game/ffp.ts'
 import { playerTransferStatusOf, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../src/game/transfer-selling.ts'
 import { ensureTransferLedger } from '../src/game/transfer-negotiation.ts'
@@ -2910,6 +2911,10 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     }
     case 'ffp_pay_arrears': {
       const res = payFfpTaxArrears(game)
+      return res.ok ? { ok: true, result: res } : res
+    }
+    case 'pay_transfer_debt_arrears': {
+      const res = payTransferDebtArrears(game)
       return res.ok ? { ok: true, result: res } : res
     }
     case 'board_extra_budget': {

@@ -779,3 +779,16 @@ export function settleSeasonTransferLedger(input: {
   const myRep = repairLineup(game.roster, game.lineup)
   if (validateLineup(game.roster, myRep.lineup).valid) game.lineup = myRep.lineup
 }
+
+/** 玩家手动一键还清换季分期/强制买断产生的转会分期欠款，解除买人限制。 */
+export function payTransferDebtArrears(game: GameState): { ok: boolean; error?: string; paid?: number } {
+  const economy = economyOf(game)
+  const owed = Math.max(0, Math.round(economy.transferDebtArrears ?? 0))
+  if (owed <= 0) return { ok: false, error: '当前没有未还清的转会分期欠款' }
+  if (economy.balance < owed) {
+    return { ok: false, error: `余额不足：尚欠分期款 ${owed.toLocaleString()}，还差 ${(owed - economy.balance).toLocaleString()}` }
+  }
+  economy.balance -= owed
+  delete economy.transferDebtArrears
+  return { ok: true, paid: owed }
+}

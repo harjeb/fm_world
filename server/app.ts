@@ -110,7 +110,7 @@ import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonG
 import { aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, pendingOffers, respondToOffer, setPlayerNotForSale, withdrawCompetingAIOffers, type MarketClub } from '../src/game/transfers.ts'
 import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, startReleaseClauseNegotiation, submitClubNegotiationRound, submitPlayerContractStage } from '../src/game/transfer-negotiation.ts'
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../src/game/transfer-selling.ts'
-import { aiRenewContractsRound, ensureAIClubContracts, exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, recallLoanOutPlayer, runAIBosmanTargetsOnPlayer, settleSeasonTransferLedger } from '../src/game/transfer-contracts-loans.ts'
+import { aiRenewContractsRound, ensureAIClubContracts, exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, payTransferDebtArrears, recallLoanOutPlayer, runAIBosmanTargetsOnPlayer, settleSeasonTransferLedger } from '../src/game/transfer-contracts-loans.ts'
 import type { PlayerTransferStatus, StructuredOffer } from '../src/game/types.ts'
 import { setPlayerDisplayPosition } from '../src/game/display-positions.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
@@ -7683,6 +7683,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const res = payFfpTaxArrears(account.game)
       if (res.ok) syncAccountMutation(account, false, reqClientSource)
       await sendSlimActionReply(res.ok ? 200 : 400, res, prevRev, ['ffp', 'economy'])
+      return
+    }
+
+    if (url.pathname === '/api/transfer/pay-debt-arrears' && req.method === 'POST') {
+      advanceAccount(account)
+      const prevRev = account.revision
+      const res = payTransferDebtArrears(account.game)
+      if (res.ok) syncAccountMutation(account, false, reqClientSource)
+      await sendSlimActionReply(res.ok ? 200 : 400, res, prevRev, ['economy'])
       return
     }
 

@@ -1886,6 +1886,10 @@ export async function payFfpTaxArrearsOnline(): Promise<GameState> {
   return onlineGameAction('/api/ffp/pay-arrears', {})
 }
 
+export async function payTransferDebtArrearsOnline(): Promise<GameState> {
+  return onlineGameAction('/api/transfer/pay-debt-arrears', {})
+}
+
 export async function requestExtraBudgetOnline(): Promise<GameState> {
   return onlineGameAction('/api/board/extra-budget', {})
 }
