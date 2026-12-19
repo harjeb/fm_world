@@ -327,6 +327,7 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 - `direct_sign_free_agent` — `playerId`：对无竞拍冲突的普通自由球员按 `1.0x` 基准身价 0% 手续费直签入队。
 - `list_player_market` — **联机全服俱乐部市场挂牌**：`playerId`、可选 `askingPrice`（别名 `price`，须在球员动态身价 80%–150% 区间内，省略默认 100% 身价）。挂牌公开展示 **24 小时**，全服玩家俱乐部与 AI 俱乐部均可出价或代理封顶；首次出价后锁定不可撤回并收窄至 **2 小时**成交（最后 10 分钟加价顺延 10 分钟）；卖方成交扣除 8% 团结税，通过市场买入的球员 **48 小时**内不可再次挂牌。
 - `cancel_player_market_listing` — `playerId`：撤回本队在全服市场的俱乐部挂牌（仅在尚无任何球队出价前可撤回）。
+- `respond_mystery_offer` — `playerId`、`accept`（布尔）：挂牌满 12 小时仍无人出价时，收到「神秘球队」按原价 90% 的保底报价（见 `market.auctions[].mysteryOffer`）；`accept: true` 立即成交卖出（扣 8% 团结税），`accept: false` 拒绝并继续挂牌在市场。
 - `list_player` / `cancel_listing` — 单机本地市场挂牌与取消挂牌（联机请使用 `list_player_market` / `cancel_player_market_listing`）。
 - `transfer_intel` — `teamId`、`playerId`：FM 转会探价与意愿询问，返回目标俱乐部放人底线、心理要价、FPP 折价情况及球员期望周薪/签字费/违约金/目标定位。
 - `transfer_negotiate` — FM 两阶段结构化确定性转会谈判（支持现金首付 + 最多 2 季分期 + 浮动奖金 + 二次分成 + 最多 2 人互换）：

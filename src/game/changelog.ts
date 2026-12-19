@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.5.0'
+export const APP_VERSION = 'v1.5.1'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.5.1',
+    date: '2026-12-19',
+    headline: '市场挂牌新增 12 小时神秘球队报价，修复手机端聊天显示',
+    summary: '市场挂牌满 12 小时无人出价时将收到神秘球队报价，可选择直接卖出或继续挂牌；同步修复手机端看不到最新聊天消息的问题。',
+    items: [
+      {
+        badge: '市场挂牌',
+        tone: 'good',
+        title: '挂牌满 12 小时新增神秘球队 9 折保底报价',
+        desc: '在全服市场挂牌球员满 12 小时仍无人出价时，会收到神秘球队按原价 90% 发出的保底报价，可在「卖人与外租」页直接接受成交，也可选择不卖并继续挂牌等待其他买家。',
+      },
+      {
+        badge: '问题修复',
+        tone: 'warn',
+        title: '修复手机端最新聊天消息显示与竞拍税费校验',
+        desc: '修复手机端全服聊天最新发言被遮挡的问题并优化底部快捷栏排布；同步完善全服市场挂牌竞拍的买方税费与资金预留校验。',
+      },
+    ],
+  },
   {
     version: 'v1.5.0',
     date: '2026-12-19',

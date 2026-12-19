@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
   AUCTION_EXTEND_MS,
+  MYSTERY_CLUB_NAME,
   PLAYER_LISTING_BID_COUNTDOWN_MS,
   PLAYER_LISTING_BUY_LOCK_MS,
   PLAYER_LISTING_DURATION_MS,
+  PLAYER_LISTING_MYSTERY_OFFER_DELAY_MS,
   cancelPlayerListing,
   createPlayerListing,
+  mysteryOfferForListing,
   placeBid,
   placeProxyBid,
   playerListingPriceRange,
+  respondMysteryOffer,
   settleAuctions,
   type FreeMarket,
 } from '../src/game/auction.ts'
@@ -232,5 +236,56 @@ describe('全服俱乐部市场挂牌（24h 展示 / 出价后 2h 成交 / 80%-1
       0,
     )
     expect(unblocked.bids).toBeGreaterThanOrEqual(1)
+  })
+
+  it('挂牌满 12 小时无人出价时触发神秘球队原价 90% 报价：不卖继续挂牌，卖则立即成交入账并释放回市场', () => {
+    const seller = createInitialGame(91919, '挂牌方')
+    seller.economy.balance = 5_000_000
+    const benchOutfield = seller.roster.filter((p) => p.positions.GK === 0 && !seller.lineup.starters.some((s) => s.playerId === p.id))
+    const target1 = benchOutfield[0]
+    const target2 = benchOutfield[1]
+    expect(target1).toBeTruthy()
+    expect(target2).toBeTruthy()
+
+    const market: FreeMarket = { pool: [], auctions: [], log: [], version: 1 }
+    const now = 1_800_000_000_000
+    const l1 = createPlayerListing(market, seller, 'acc-seller', target1.id, undefined, now)
+    const l2 = createPlayerListing(market, seller, 'acc-seller', target2.id, undefined, now)
+    expect(l1.ok).toBe(true)
+    expect(l2.ok).toBe(true)
+    if (!l1.ok || !l2.ok) return
+
+    // 未满 12 小时不触发神秘球队报价
+    expect(mysteryOfferForListing(l1.auction, now + PLAYER_LISTING_MYSTERY_OFFER_DELAY_MS - 1_000)).toBeNull()
+    const tooEarly = respondMysteryOffer(market, seller, 'acc-seller', target1.id, true, now + 60_000)
+    expect(tooEarly.ok).toBe(false)
+
+    // 满 12 小时且无人出价，触发原价 90% 神秘报价
+    const after12h = now + PLAYER_LISTING_MYSTERY_OFFER_DELAY_MS
+    const offer1 = mysteryOfferForListing(l1.auction, after12h)
+    const offer2 = mysteryOfferForListing(l2.auction, after12h)
+    expect(offer1?.clubName).toBe(MYSTERY_CLUB_NAME)
+    expect(offer1?.amount).toBeGreaterThan(0)
+    expect(offer2?.amount).toBeGreaterThan(0)
+
+    // 玩家选择不卖：拒绝后继续挂牌在市场，且不再重复弹出
+    const declined = respondMysteryOffer(market, seller, 'acc-seller', target1.id, false, after12h)
+    expect(declined.ok).toBe(true)
+    if (declined.ok) expect(declined.accepted).toBe(false)
+    expect(market.auctions.some((a) => a.playerId === target1.id)).toBe(true)
+    expect(mysteryOfferForListing(l1.auction, after12h + 10_000)).toBeNull()
+
+    // 玩家选择卖出 target2：立即成交、余额增加税后实收、球员离队并回流自由市场、移除挂牌
+    const balBefore = seller.economy.balance
+    const accepted = respondMysteryOffer(market, seller, 'acc-seller', target2.id, true, after12h)
+    expect(accepted.ok).toBe(true)
+    if (!accepted.ok || !accepted.accepted) return
+    expect(accepted.clubName).toBe(MYSTERY_CLUB_NAME)
+    expect(accepted.amount).toBe(offer2!.amount)
+    expect(seller.economy.balance).toBe(balBefore + accepted.net)
+    expect(seller.roster.some((p) => p.id === target2.id)).toBe(false)
+    expect(market.auctions.some((a) => a.playerId === target2.id)).toBe(false)
+    expect(market.pool.some((p) => p.id === target2.id)).toBe(true)
+    expect(market.log[0]?.club).toBe(MYSTERY_CLUB_NAME)
   })
 })

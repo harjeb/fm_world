@@ -37,7 +37,7 @@ import { aiAcquisitionCapValue, marketValuation } from '../../game/market-valuat
 import { basePlayerMarketValue } from '../../game/pricing.ts'
 import { AI_MIN_SQUAD, MIN_SQUAD } from '../../game/squad.ts'
 import { economyOf } from '../../game/economy.ts'
-import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, PLAYER_LISTING_BID_COUNTDOWN_MS, PLAYER_LISTING_DURATION_MS, auctionReservation, committedFunds, leadingBid, marketListingLockRemaining, minimumBid, playerListingPriceRange } from '../../game/auction.ts'
+import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, PLAYER_LISTING_BID_COUNTDOWN_MS, PLAYER_LISTING_DURATION_MS, auctionReservation, committedFunds, leadingBid, marketListingLockRemaining, minimumBid, mysteryOfferForListing, playerListingPriceRange } from '../../game/auction.ts'
 import { traitEffectText } from '../../game/data/skill-effects.ts'
 import { traitNameOf } from '../../game/data/star-traits.ts'
 import { SQUAD_LIMIT, aiTransferOffers, bestMarketValue, freeAgentAsking, saleChance, suggestedPrice, transferWindowOpen } from '../../game/market.ts'
@@ -240,6 +240,7 @@ function marketTab(): string {
           : `<button class="btn small ${isNotForSale ? 'warn' : 'ghost'}" data-action="toggle-not-for-sale" data-player="${esc(player.id)}" title="${isNotForSale ? '当前为非卖品，AI 不会报价；点击恢复可谈' : '点击设为非卖品，屏蔽 AI 报价'}">${isNotForSale ? `${icon('lock', 11)}非卖` : '可谈'}</button>`
     const online = isOnlineMode()
     const activeListing = online ? marketState.auctions.find((a) => a.playerId === player.id && a.listing) : undefined
+    const mysteryOffer = activeListing ? mysteryOfferForListing(activeListing, now) : null
     const lockLeft = marketListingLockRemaining(player, now)
     const listingRange = playerListingPriceRange(game, player)
     const actionDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || Boolean(flipAudit.blockedReason) || !open || Boolean(game.activeMatch) || isFloorListed || Boolean(activeListing) || lockLeft > 0
@@ -274,7 +275,7 @@ function marketTab(): string {
       ${nameCell(player)}
       <td class="num strong">${caHeat(initialDisplayCA(player))}</td>
       <td class="num">${marketValueLabel(player)}<small class="dim block-sub">${online ? `起拍 ${listingRange.min.toLocaleString()}–${listingRange.max.toLocaleString()}` : `封顶 ${capAllowed.toLocaleString()}`}</small></td>
-      <td>${activeListing ? tag(activeListing.bids.length ? `竞拍中 · 余 ${countdownText(activeListing.endsAt - now)}` : `挂牌中 · 余 ${countdownText(activeListing.endsAt - now)}`, activeListing.bids.length ? 'gold' : 'info') : statusCell}</td>
+      <td>${activeListing ? tag(activeListing.bids.length ? `竞拍中 · 余 ${countdownText(activeListing.endsAt - now)}` : mysteryOffer ? `神秘报价 ${mysteryOffer.amount.toLocaleString()}` : `挂牌中 · 余 ${countdownText(activeListing.endsAt - now)}`, activeListing.bids.length || mysteryOffer ? 'gold' : 'info') : statusCell}</td>
       <td class="price-cell"><input type="number" class="compact" min="${online ? listingRange.min : 1000}" ${online ? `max="${listingRange.max}"` : ''} step="1000" value="${online ? listingRange.value : draftAsk}" aria-label="${esc(player.name)} ${online ? '挂牌起拍价' : '推荐要价'}" data-sell-asking="${esc(player.id)}" ${actionDisabled ? 'disabled' : ''}></td>
       <td class="num actions-cell">
         ${marketBtnHtml}
@@ -327,7 +328,27 @@ function marketTab(): string {
       <th>要价</th>
       <th></th>
     </tr></thead><tbody>${sellRows}</tbody></table></div>` : '<p class="muted pad">该位置没有可展示的球员。</p>'}`
-  return `<div class="banner ${open ? 'good' : 'muted'}">${icon('swap', 16)}<b>卖人与外租</b><span>${isOnlineMode() ? `想卖高价点「市场挂牌」（24 小时公开竞拍，全服玩家与 AI 均可出价，首次出价后 2 小时成交，卖方扣 ${taxPct}% 团结税）` : `想卖高价点「推给 AI」（扣 ${taxPct}% 团结税，报价在「收到的报价」确认）`}，急清空间直接点「9折速卖」；外租保留青训减免资格。成交后该球员个人卡会销毁。</span></div>
+  const myAccountId = onlineState.user?.id
+  const mysteryOffers = isOnlineMode() && myAccountId
+    ? marketState.auctions
+        .filter((a) => a.listing?.sellerAccountId === myAccountId)
+        .map((a) => ({ auction: a, offer: mysteryOfferForListing(a, now) }))
+        .filter((item): item is { auction: typeof marketState.auctions[number]; offer: NonNullable<ReturnType<typeof mysteryOfferForListing>> } => Boolean(item.offer))
+    : []
+  const mysteryOfferHtml = mysteryOffers.length
+    ? panel(`神秘球队 9 折保底报价 <small>${mysteryOffers.length} 份待决定</small>`, `<div class="table-scroll"><table class="dt"><thead><tr><th>球员</th><th class="num">原价 90% 报价</th><th class="num">税后实收</th><th class="num">挂牌剩余</th><th></th></tr></thead><tbody>${mysteryOffers.map(({ auction, offer }) => `<tr data-key="mystery-${esc(auction.playerId)}">
+        <td><b>${esc(auction.playerName)}</b> <small class="dim">来自 ${esc(offer.clubName)}</small></td>
+        <td class="num strong">${offer.amount.toLocaleString()}</td>
+        <td class="num">${offer.net.toLocaleString()} <small class="dim">(-${taxPct}% 税)</small></td>
+        <td class="num"><span class="countdown" data-countdown-end="${auction.endsAt}">${countdownText(auction.endsAt - now)}</span></td>
+        <td class="num actions-cell">
+          <button class="btn small primary" data-action="mystery-offer-accept" data-player="${esc(auction.playerId)}">接受卖出</button>
+          <button class="btn small ghost" data-action="mystery-offer-decline" data-player="${esc(auction.playerId)}" title="拒绝本次神秘报价，球员将继续保留在市场挂牌">不卖 · 继续挂牌</button>
+        </td>
+      </tr>`).join('')}</tbody></table></div>`, { flush: true })
+    : ''
+  return `<div class="banner ${open ? 'good' : 'muted'}">${icon('swap', 16)}<b>卖人与外租</b><span>${isOnlineMode() ? `想卖高价点「市场挂牌」（24 小时公开竞拍，全服玩家与 AI 均可出价，首次出价后 2 小时成交；若满 12 小时仍无人出价，会收到神秘球队按原价 90% 的报价，可选择直接卖出或继续挂牌，卖方扣 ${taxPct}% 团结税）` : `想卖高价点「推给 AI」（扣 ${taxPct}% 团结税，报价在「收到的报价」确认）`}，急清空间直接点「9折速卖」；外租保留青训减免资格。成交后该球员个人卡会销毁。</span></div>
+    ${mysteryOfferHtml}
     ${panel('一线队出售 / 外租', sell, { flush: true })}
     ${panel(`9 折保底挂牌队列 <small>${market?.listings.length ?? 0} 挂牌中</small>`, `
       <div class="toolbar">

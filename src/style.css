@@ -3496,6 +3496,7 @@ button.nm-recent:hover { background: var(--raised); }
   padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
 }
 .chat-msg {
+  flex: none;
   display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 9px; align-items: start;
   padding: 8px 10px; background: var(--panel-2);
   border: 1px solid var(--line); border-radius: var(--radius);
@@ -3796,6 +3797,20 @@ button.nm-recent:hover { background: var(--raised); }
   .chat-drawer { width: 100vw; height: 100%; height: 100dvh; max-height: 100dvh; border-left: 0; }
   .chat-head { padding-top: calc(11px + env(safe-area-inset-top, 0px)); }
   .chat-messages { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  .chat-share-bar { padding: 5px 10px; }
+  .chat-super-coaches,
+  .chat-quick-actions {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .chat-super-coaches::-webkit-scrollbar,
+  .chat-quick-actions::-webkit-scrollbar { display: none; }
+  .chat-super-coaches > *,
+  .chat-quick-actions > * { flex: none; white-space: nowrap; }
+  .chat-super-coaches .chat-super-mention { min-height: 26px; padding: 2px 8px; }
+  .chat-quick-actions .btn.small { min-height: 26px; height: 26px; padding: 2px 8px; }
 
   /* 手机端触控按钮高度与防 iOS 聚焦放大（排除表格内紧凑控件） */
   .btn { min-height: 32px; }

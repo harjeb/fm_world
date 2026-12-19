@@ -87,7 +87,7 @@ import {
 } from '../src/game/match/shouts.ts'
 import type { MatchState } from '../src/game/match/types.ts'
 import { buildTraceMatchState, decodeTraceChunk, findCheckpointForClock, findCheckpointForFrame } from '../src/game/pes/trace.ts'
-import { absorbFreeAgents, aiClubIdOf, cancelPlayerListing, committedFunds, createPlayerListing, directSignRegularFreeAgent, leadingBid, minimumBid, placeBid, placeProxyBid, settleAuctions, type AIBidder, type Auction, type AuctionResult, type BidResult, type FreeMarket } from '../src/game/auction.ts'
+import { absorbFreeAgents, aiClubIdOf, cancelPlayerListing, committedFunds, createPlayerListing, directSignRegularFreeAgent, leadingBid, minimumBid, mysteryOfferForListing, placeBid, placeProxyBid, respondMysteryOffer, settleAuctions, type AIBidder, type Auction, type AuctionResult, type BidResult, type FreeMarket } from '../src/game/auction.ts'
 import { isOnMarketToday } from '../src/game/market-window.ts'
 import { bestElevenRating, lineupRating } from '../src/game/club-rating.ts'
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
@@ -6398,6 +6398,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           sellerClubName: auction.listing.sellerClubName,
           askingPrice: auction.listing.askingPrice,
           sellerIsYou: auction.listing.sellerAccountId === account.id,
+          ...(auction.listing.sellerAccountId === account.id ? { mysteryOffer: mysteryOfferForListing(auction, now()) } : {}),
         } : {}),
       }
     })
@@ -6907,6 +6908,19 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           const playerId = typeof body.playerId === 'string' ? body.playerId : ''
           const result = cancelPlayerListing(market, agentAccount.id, playerId)
           if (result.ok) {
+            persistMarket()
+            broadcastMarket()
+          }
+          await sendJson(result.ok ? 200 : 400, { ...result, result, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'respond_mystery_offer') {
+          settleDueAuctions()
+          const playerId = typeof body.playerId === 'string' ? body.playerId : ''
+          const accept = body.accept === true
+          const result = respondMysteryOffer(market, agentAccount.game, agentAccount.id, playerId, accept, now())
+          if (result.ok) {
+            if (result.accepted) syncAccountMutation(agentAccount, true)
             persistMarket()
             broadcastMarket()
           }
@@ -8213,6 +8227,28 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         broadcastMarket()
       }
       json(res, result.ok ? 200 : 400, { ...result, ...marketPayload() })
+      return
+    }
+
+    if (url.pathname === '/api/market/mystery-offer' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      settleDueAuctions()
+      const playerId = typeof body.playerId === 'string' ? body.playerId : ''
+      const accept = body.accept === true
+      const result = respondMysteryOffer(market, account.game, account.id, playerId, accept, now())
+      if (result.ok) {
+        if (result.accepted) {
+          syncAccountMutation(account, true, String(req.headers['x-fm-client'] ?? '').slice(0, 128) || undefined)
+        }
+        persistMarket()
+        broadcastMarket()
+      }
+      await sendJson(result.ok ? 200 : 400, {
+        ...result,
+        ...marketPayload(),
+        ...(result.ok && result.accepted ? { revision: account.revision, game: publicGame(account) } : {}),
+      }, result.ok && result.accepted)
       return
     }
 

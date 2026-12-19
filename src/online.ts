@@ -1999,6 +1999,20 @@ export async function cancelPlayerListingOnline(playerId: string): Promise<{ ok:
   return data
 }
 
+export async function respondMysteryOfferOnline(playerId: string, accept: boolean): Promise<{ ok: boolean; accepted?: boolean; amount?: number; net?: number; tax?: number; playerName?: string; clubName?: string; error?: string; game?: GameState }> {
+  if (accept) await requireSyncedOnline()
+  const data = await requestJson<{ ok: boolean; accepted?: boolean; amount?: number; net?: number; tax?: number; playerName?: string; clubName?: string; error?: string; revision?: number; game?: GameState } & MarketMessage>('/api/market/mystery-offer', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fm-client': clientId },
+    body: JSON.stringify({ playerId, accept }),
+  })
+  if (data && 'auctions' in data) applyMarket(data)
+  if (data.ok && data.accepted && data.game && typeof data.revision === 'number') {
+    onlineState.revision = data.revision
+  }
+  return data
+}
+
 export async function directSignOnline(playerId: string): Promise<GameState> {
   await requireSyncedOnline()
   return submitGameAction('/api/market/direct-sign', { playerId }, ACTION_TIMEOUT_MS, (data) => {

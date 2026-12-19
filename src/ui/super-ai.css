@@ -276,6 +276,7 @@
   background: var(--sai-disc);
 }
 .chat-msg.chat-msg--super-ai {
+  flex: none;
   position: relative; overflow: hidden;
   border: 1px solid transparent;
   background:
