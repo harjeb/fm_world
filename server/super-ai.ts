@@ -938,13 +938,18 @@ export function createSuperAiDirector(deps: SuperAiDirectorDeps): SuperAiDirecto
     ].slice(-SUPER_AI_LOG_LIMIT)
 
     const posts: SuperAiPendingPost[] = []
-    if (decision.summary && lastFixture) {
+    const oppOwner = deps.ownerInfo(oppId)
+    const lastOppId = lastFixture ? (lastFixture.homeId === clubId ? lastFixture.awayId : lastFixture.homeId) : ''
+    const lastOppIsHuman = Boolean(lastOppId && deps.ownerInfo(lastOppId))
+    const lastGoalDiff = lastFixture?.score ? Math.abs(lastFixture.score.home - lastFixture.score.away) : 0
+    // 降低公屏主动刷屏频率：仅在对阵真人、大比分（净胜 ≥ 3）或每 4 轮一次时主动发言（玩家 @ 时仍正常即时回复）。
+    const isMilestoneRound = fixture.round % 4 === 1
+    if (decision.summary && lastFixture && (lastOppIsHuman || lastGoalDiff >= 3 || isMilestoneRound)) {
       posts.push({ kind: 'summary', text: decision.summary, postAt: applyAt })
     }
-    if (decision.taunt) {
+    if (decision.taunt && (oppOwner || isMilestoneRound)) {
       const tauntAt = Math.max(applyAt, kickoffAt - TAUNT_LEAD_MS)
       if (tauntAt < kickoffAt) {
-        const oppOwner = deps.ownerInfo(oppId)
         posts.push({
           kind: 'taunt',
           text: decision.taunt,
