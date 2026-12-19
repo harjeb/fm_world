@@ -201,9 +201,10 @@ export function computeMatchJobWithTrace(
   }
   const extraTimeVersion = knockout ? (job.classicFixtureId ? 1 : job.competition?.extraTimeVersion) : undefined
   const environment = job.environment ? { environment: structuredClone(job.environment) } : {}
+  const s6Calibrated = job.season >= 6
   const engine: GameEngine = (live || job.classicFixtureId)
-    ? new PesEngine({ seed: job.seed, ...environment, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })
-    : new MatchEngine({ seed: job.seed, ...environment, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true, recordPlayback: false, rulesVersion: 2, keeperOnTargetXg: true, homeAtmosphereScale: 0.5, rebalanceV2: true, normalShotGoalBase: 0.28 })
+    ? new PesEngine({ seed: job.seed, ...environment, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), ...(s6Calibrated ? { pesBalanceVersion: 1 as const } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })
+    : new MatchEngine({ seed: job.seed, ...environment, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), ...(s6Calibrated ? { fastFlowVersion: 5 as const } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true, recordPlayback: false, rulesVersion: 2, keeperOnTargetXg: true, homeAtmosphereScale: 0.5, rebalanceV2: true, normalShotGoalBase: 0.28 })
   prepareMatchInjuries(engine.state, { ...job.home.injuries, ...job.away.injuries }, job.kickoffAt)
   // 超级AI 的预约喊话在锁阵时写进 liveShouts；电脑对电脑的比赛也要执行。
   if ((live || job.home.superAi || job.away.superAi) && job.liveShouts?.length) engine.scheduleShouts(job.liveShouts)

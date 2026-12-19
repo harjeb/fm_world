@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.5.1'
+export const APP_VERSION = 'v1.5.2'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.5.2',
+    date: '2026-12-19',
+    headline: '正式启用 S6 比赛引擎平衡校准，修复租入弹窗与超级 AI 替补异常',
+    summary: '正式在 S6 赛季启用新版比赛引擎进球与高分段平衡校准，同时修复手机端「租入」等确认弹窗无法触发及超级 AI 替补名额异常问题。',
+    items: [
+      {
+        badge: '比赛引擎',
+        tone: 'gold',
+        title: '正式启用 S6 比赛引擎进球与高分段平衡校准',
+        desc: 'S6 赛季正式赛与挑战赛现已全面启用新版比赛引擎校准参数，收敛高战力对局中的极端大比分，使比分分布更贴近真实足球。',
+      },
+      {
+        badge: '问题修复',
+        tone: 'warn',
+        title: '修复「租入」等确认弹窗无响应及超级 AI 替补名额异常',
+        desc: '将「租入」「9 折速卖」「FFP 主动降帽整改」改为站内确认弹窗，解决部分手机浏览器点击无响应的问题；同步修正超级 AI 替补席上限。',
+      },
+    ],
+  },
   {
     version: 'v1.5.1',
     date: '2026-12-19',
