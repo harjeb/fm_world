@@ -28,7 +28,8 @@ import {
   shoutCooldownSeconds,
   shoutStatusOf,
 } from '../match/shouts.ts'
-import { MotionRatings } from './ability.ts'
+import { DEFAULT_ABILITY_CALIBRATION, MotionRatings, type AbilityCalibration } from './ability.ts'
+import { pesBalanceTuning } from './balance-tuning.ts'
 import { formationRows } from './formation.ts'
 import { PesSettlement, type PesSettlementJSON } from './settle.ts'
 import { evaluateMatchPlan } from './match-plan.ts'
@@ -47,6 +48,17 @@ import { effectivePenaltyPlan, orderShootoutWithPlan } from './set-piece-plan.ts
 import { PesMatch, type PesTeamInit } from './sim.ts'
 import { GAME_RULES, makeGamePitch, type PesEvent, type PesMatchSnapshot, type PesRules, type PesTactics, type PitchSpec } from './spec.ts'
 
+/** opt-in 平衡版本 → 运动层标定；未启用时返回原标定对象，`abilityOf` 逐位不变。 */
+function abilityCalibration(version: PesRules['pesBalanceVersion']): AbilityCalibration {
+  const tuning = pesBalanceTuning(version)
+  if (!tuning) return DEFAULT_ABILITY_CALIBRATION
+  return {
+    ...DEFAULT_ABILITY_CALIBRATION,
+    softCapFrom: tuning.ability.from,
+    softCapSlopeMul: tuning.ability.slopeMul,
+  }
+}
+
 function motionAbilities(player: MatchPlayerState, ratings: MotionRatings) {
   return ratings.abilities(player, {
     wide: wideZone(player),
@@ -55,11 +67,11 @@ function motionAbilities(player: MatchPlayerState, ratings: MotionRatings) {
   })
 }
 
-function refreshMotionAbilities(m: PesMatch, settlement: PesSettlement): void {
+function refreshMotionAbilities(m: PesMatch, settlement: PesSettlement, calib: AbilityCalibration = DEFAULT_ABILITY_CALIBRATION): void {
   const g = settlement.game
   // Time/score/roster can change without a contact (and hence without a new g.step).
   delete g.teamTraitStep
-  const ratings = new MotionRatings(() => g, () => g.durationSeconds)
+  const ratings = new MotionRatings(() => g, () => g.durationSeconds, calib)
   const flip = m.teams[0].dir < 0 ? -1 : 1
   for (const team of m.teams) for (const q of team.players) {
     const player = settlement.gamePlayer(q.pid)
@@ -74,9 +86,13 @@ function refreshMotionAbilities(m: PesMatch, settlement: PesSettlement): void {
 
 /** Observe injury events after settlement has marked every card of the same person. */
 class MotionSettlement extends PesSettlement {
+  constructor(source: ConstructorParameters<typeof PesSettlement>[0], readonly abilityCalibration: AbilityCalibration = DEFAULT_ABILITY_CALIBRATION) {
+    super(source)
+  }
+
   override onEvent(m: PesMatch, e: PesEvent): void {
     super.onEvent(m, e)
-    if (e.type === 'injury') refreshMotionAbilities(m, this)
+    if (e.type === 'injury') refreshMotionAbilities(m, this, this.abilityCalibration)
   }
 }
 
@@ -206,6 +222,8 @@ export interface PesGameOptions {
   metrics?: boolean
   /** 覆盖首版九项的实验参数 */
   tacticsParams?: Partial<TacticsParams>
+  /** PES 平衡性校准版本（opt-in）；缺省 = 正式默认行为。 */
+  pesBalanceVersion?: PesRules['pesBalanceVersion']
 }
 
 function playerFamiliarityForTeam(
@@ -284,15 +302,25 @@ function pesTeam(input: MatchTeamInput, team: MatchTeamState, ratings: MotionRat
 export class PesGame {
   readonly match: PesMatch
   readonly settlement: PesSettlement
+  /** 运动层标定：opt-in 平衡版本带软上限，缺省为原标定。 */
+  readonly abilityCalibration: AbilityCalibration
 
   constructor(source: PesGameOptions | { snapshot: PesMatchSnapshot }) {
     if ('snapshot' in source) {
-      this.settlement = new MotionSettlement(source.snapshot.contact as PesSettlementJSON)
+      // 读档：平衡版本随 `rules`（存档自带）恢复，续跑与不中断逐位一致。
+      this.abilityCalibration = abilityCalibration(source.snapshot.rules.pesBalanceVersion)
+      this.settlement = new MotionSettlement(source.snapshot.contact as PesSettlementJSON, this.abilityCalibration)
       this.match = PesMatch.restore(source.snapshot, { contact: this.settlement })
       return
     }
     const duration = source.durationSeconds ?? LOGIC_MATCH_SECONDS
-    const rules = { ...GAME_RULES, offside: source.offside ?? false, ...source.rules }
+    const rules = {
+      ...GAME_RULES,
+      offside: source.offside ?? false,
+      ...source.rules,
+      ...(source.pesBalanceVersion !== undefined ? { pesBalanceVersion: source.pesBalanceVersion } : {}),
+    }
+    this.abilityCalibration = abilityCalibration(rules.pesBalanceVersion)
     this.settlement = new MotionSettlement({
       seed: source.seed,
       home: source.home,
@@ -303,7 +331,7 @@ export class PesGame {
       injuries: source.injuries,
       noInjuries: source.noInjuries,
       now: source.now,
-    })
+    }, this.abilityCalibration)
     const game = this.settlement.game
     if (rules.homeAtmosphereScale !== undefined) game.homeAtmosphereScale = rules.homeAtmosphereScale
     if (rules.rebalanceV2) game.rebalanceV2 = true
@@ -312,7 +340,7 @@ export class PesGame {
     }
     if (source.shootoutOffset) game.shootoutOffset = { ...source.shootoutOffset }
     if (source.knockout && source.extraTimeVersion === 1) game.extraTimeVersion = 1
-    const ratings = new MotionRatings(() => game, () => game.durationSeconds)
+    const ratings = new MotionRatings(() => game, () => game.durationSeconds, this.abilityCalibration)
     const simV2 = !!rules.simV2
     this.match = new PesMatch({
       spec: source.spec ?? makeGamePitch(duration),
@@ -327,10 +355,10 @@ export class PesGame {
       tacticsParams: source.tacticsParams,
     })
     // Kickoff placement may differ from the lineup's nominal coordinates.
-    refreshMotionAbilities(this.match, this.settlement)
+    refreshMotionAbilities(this.match, this.settlement, this.abilityCalibration)
     this.settlement.markStarters(this.match)
     this.settlement.note('kickoff', 'none', `${game.teams[0].name} 对 ${game.teams[1].name}，比赛开始。`, {}, 0)
-    if (this.applyMatchPlans(true)) refreshMotionAbilities(this.match, this.settlement)
+    if (this.applyMatchPlans(true)) refreshMotionAbilities(this.match, this.settlement, this.abilityCalibration)
   }
 
   static restore(snapshot: PesMatchSnapshot): PesGame {
@@ -370,7 +398,7 @@ export class PesGame {
       this.syncLive()
       this.applyMatchPlans(false)
       this.applyShouts()
-      refreshMotionAbilities(m, this.settlement)
+      refreshMotionAbilities(m, this.settlement, this.abilityCalibration)
     }
     if (m.finished) this.afterPlayingTime()
   }
@@ -411,7 +439,7 @@ export class PesGame {
       this.settlement.clearPeriodActions(this.match)
       this.settlement.note('half', 'none', g.shootoutOffset ? '两回合总比分战平，进入加时赛（不计客场进球）。' : '常规时间结束，双方战平，进入加时赛。', {}, this.match.time)
       this.match.startExtraTime()
-      refreshMotionAbilities(this.match, this.settlement)
+      refreshMotionAbilities(this.match, this.settlement, this.abilityCalibration)
       return
     }
     this.settlement.finalize(this.match)
@@ -734,7 +762,7 @@ export class PesGame {
     this.settlement.bind(outPid, outgoing)
     const physical = this.match.substitute(outPid, {
       name: incoming.name,
-      abilities: motionAbilities(incoming, new MotionRatings(() => g, () => g.durationSeconds)),
+      abilities: motionAbilities(incoming, new MotionRatings(() => g, () => g.durationSeconds, this.abilityCalibration)),
       stamina: incoming.stamina / Math.max(1, incoming.maxStamina),
       ref: incoming.id,
       num: incoming.number,
@@ -746,7 +774,7 @@ export class PesGame {
     this.settlement.bind(physical.pid, incoming)
     this.settlement.markLeft(outPid, this.match.time)
     this.settlement.markJoined(physical.pid, this.match.time)
-    refreshMotionAbilities(this.match, this.settlement)
+    refreshMotionAbilities(this.match, this.settlement, this.abilityCalibration)
     const reason = autoReason ? `自动换人（${{ injury: '受伤', timed: '定时', stamina: '体力', tactical: '战术' }[autoReason]}）` : '换人'
     this.settlement.note('sub', side, `${reason}：${incoming.name} 换下 ${out.name}。`, { playerId: incoming.id }, at ?? this.match.time)
     return { ok: true }
@@ -850,7 +878,7 @@ export class PesGame {
       ...(target ? { targetPlayerId: target.sourceId } : {}),
       ...(auto ? { autoReason: 'auto_shout' } : {}),
     })
-    refreshMotionAbilities(this.match, this.settlement)
+    refreshMotionAbilities(this.match, this.settlement, this.abilityCalibration)
     this.settlement.note(
       'shout',
       side,

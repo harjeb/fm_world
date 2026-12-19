@@ -476,6 +476,11 @@ export type MatchEngineOptions = {
   rulesVersion?: number
   /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮，行为与旧比赛一致。 */
   environment?: import('./environment.ts').MatchEnvironment
+  /**
+   * PES 平衡性校准版本（opt-in）。只有 `PesEngine` 会透传给 `PesGame`；
+   * 快算引擎 `MatchEngine` 永远忽略这个字段，读都不读。
+   */
+  pesBalanceVersion?: 1
 }
 
 export type StepResult = {

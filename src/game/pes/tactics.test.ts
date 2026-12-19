@@ -94,10 +94,12 @@ describe('新指令接进比赛', () => {
   })
 
   it('指令确实影响行为（短传 → 更短的平均传球），且不改旧 v4 路径', () => {
-    const short = play(11, (home) => { home.instructions!.possession.passing = 'short' })
-    const direct = play(11, (home) => { home.instructions!.possession.passing = 'direct' })
+    // 单场传球样本噪声很大（同样的指令效果在不同种子上会相差 5–10%），按多个种子合计均值。
+    const seeds = [1, 3, 5, 9, 11]
     const mean = (values: number[]) => values.reduce((x, y) => x + y, 0) / Math.max(1, values.length)
-    expect(mean(short.match.metrics!.teams[0].passDistance)).toBeLessThan(mean(direct.match.metrics!.teams[0].passDistance))
+    const distances = (passing: 'short' | 'direct') => seeds.flatMap((seed) =>
+      play(seed, (home) => { home.instructions!.possession.passing = passing }).match.metrics!.teams[0].passDistance)
+    expect(mean(distances('short'))).toBeLessThan(mean(distances('direct')))
 
     // 没有 instructions 的球队继续走旧五字段：序列化里不出现新字段。
     const base = fixture()

@@ -44,6 +44,7 @@ export class PesEngine {
         offside: source.offside,
         noInjuries: source.noInjuries,
         environment: source.environment,
+        pesBalanceVersion: source.pesBalanceVersion,
       })
   }
 

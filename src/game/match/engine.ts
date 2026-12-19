@@ -154,7 +154,7 @@ export class MatchEngine {
   private playbackBeforeReset?: MatchPlaybackPose
   private intentScheduleCache?: Map<string, { period: number; offset: number }>
 
-  constructor(options: { seed: number; home: MatchTeamInput; away: MatchTeamInput; knockout: boolean; shootoutOffset?: { home: number; away: number }; durationSeconds?: number; offside?: boolean; noInjuries?: boolean; recordPlayback?: boolean; rulesVersion?: number; keeperOnTargetXg?: boolean; homeAtmosphereScale?: number; rebalanceV2?: boolean; fastFlowVersion?: MatchState['fastFlowVersion']; normalShotGoalBase?: number; extraTimeVersion?: 1; environment?: import('../match/environment.ts').MatchEnvironment }) {
+  constructor(options: { seed: number; home: MatchTeamInput; away: MatchTeamInput; knockout: boolean; shootoutOffset?: { home: number; away: number }; durationSeconds?: number; offside?: boolean; noInjuries?: boolean; recordPlayback?: boolean; rulesVersion?: number; keeperOnTargetXg?: boolean; homeAtmosphereScale?: number; rebalanceV2?: boolean; fastFlowVersion?: MatchState['fastFlowVersion']; normalShotGoalBase?: number; extraTimeVersion?: 1; environment?: import('../match/environment.ts').MatchEnvironment; pesBalanceVersion?: 1 }) {
     const home = buildMatchTeam(options.home, 'home')
     const away = buildMatchTeam(options.away, 'away')
     this.decisionRng = derivedRng(options.seed, 'match-decision')

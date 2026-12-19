@@ -165,6 +165,8 @@ export class PesSettlement implements ContactModel {
   private simV2 = false
   private normalShotGoalBase: number | undefined
   private rebalanceV2 = false
+  /** opt-in 平衡版本：只来自 `PesRules.pesBalanceVersion`，快算引擎永远不设置。 */
+  private balanceVersion: 1 | undefined
   readonly tracksStyleImprintReceptions: boolean
 
   constructor(source: PesSettlementInit | PesSettlementJSON) {
@@ -188,6 +190,7 @@ export class PesSettlement implements ContactModel {
       get simV2() { return self.simV2 },
       get normalShotGoalBase() { return self.normalShotGoalBase },
       get rebalanceV2() { return self.rebalanceV2 },
+      get pesBalanceVersion() { return self.balanceVersion },
       get environment() { return self.game.environment },
       satisfactionVariance: (player, action) => satisfactionVariance(self.game.seed, player, action, self.game.step),
       positionComplexOf: (side) => self.game.teams[side === 'home' ? 0 : 1].positionComplex,
@@ -246,6 +249,7 @@ export class PesSettlement implements ContactModel {
     this.normalShotGoalBase = m.rules.normalShotGoalBase
     this.rebalanceV2 = !!m.rules.rebalanceV2
     if (this.rebalanceV2) this.game.rebalanceV2 = true
+    this.balanceVersion = m.rules.pesBalanceVersion === 1 ? 1 : undefined
     const byId = new Map<string, MatchPlayerState>()
     for (const team of this.game.teams) for (const player of [...team.players, ...team.bench]) byId.set(player.id, player)
     this.mp = []
@@ -741,7 +745,13 @@ export class PesSettlement implements ContactModel {
     const flight = m.ball.meta
     const second = !!flight && (flight.type === 'clear' || flight.type === 'blocked' && flight.deflected !== false)
     const candidates = this.kernel.looseBallContestants([home, away], this.toGame(m, m.ball), () => m.rng.float(), second && home.players.length > 0 && away.players.length > 0)
-    if (!candidates.length) return claimants[0].pid
+    if (!candidates.length) {
+      // 等距 / 无候选时旧规则固定取 claimants[0]（主队先遍历），开关打开时在并列者里均匀抽签。
+      if (m.rules.symmetricKickoffTieBreak === true && claimants.length > 1) {
+        return claimants[Math.floor(m.rng.float() * claimants.length)].pid
+      }
+      return claimants[0].pid
+    }
     const roll = m.rng.float() * totalWeight(candidates)
     return this.pidOf(pickByWeight(candidates, roll).player)
   }

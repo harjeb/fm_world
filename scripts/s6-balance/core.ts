@@ -154,7 +154,11 @@ const FAST_UNCOLLECTED = [
   'extended.possessionSeconds', 'extended.oppPossessionSeconds',
 ]
 
-function runPes(fixture: Fixture, seed: number): PlayedMatch {
+/**
+ * `pesBalanceVersion` 缺省为 undefined（正式默认行为，逐位不变）；
+ * 只有独立复测 / 验收脚本显式传 1 时才走 opt-in 平衡版本。
+ */
+function runPes(fixture: Fixture, seed: number, pesBalanceVersion?: 1): PlayedMatch {
   const home = structuredClone(fixture.home)
   const away = structuredClone(fixture.away)
   const game = new PesGame({
@@ -168,6 +172,7 @@ function runPes(fixture: Fixture, seed: number): PlayedMatch {
     environment: structuredClone(fixture.environment),
     // 只观察，不改行为（见 src/game/pes/metrics.ts 文件头）。
     metrics: true,
+    ...(pesBalanceVersion !== undefined ? { pesBalanceVersion } : {}),
   })
   const engine = new PesEngine(game)
   // 与正式赛一致：开球前套用锁定伤停（夹具无历史伤停，空表是正式分支的正常输入）。

@@ -3,6 +3,7 @@ import { ROLES } from '../data/roles.ts'
 import type { DebuffChannel } from '../data/shop-debuff-skills.ts'
 import { injuryRecoveryDaysWithSkills, injuryRiskScale, type InjuryContactKind } from './injury-skills.ts'
 import { hasShopDebuff, strongestDebuff, type DebuffContact } from './shop-debuffs.ts'
+import { pesBalanceTuning, type SpreadTuning } from '../pes/balance-tuning.ts'
 import type { ChemistryBondEffectId, GoalDetail, ShotChanceDetail, SkillId } from '../types.ts'
 import { injuryProneness, injuryRecoveryDays, injuryRisk } from '../injury.ts'
 import type { PCG32 } from '../rng.ts'
@@ -140,6 +141,11 @@ export interface KernelHooks {
   readonly fastPressDuels?: boolean
   /** PES 普通射门基础进球率的实验覆盖；缺省保留旧规则。 */
   readonly normalShotGoalBase?: number
+  /**
+   * PES 平衡性校准版本（opt-in）。只有 `PesSettlement` 会按 `PesRules.pesBalanceVersion` 设置，
+   * 快算引擎 `MatchEngine` 恒为 undefined，因此默认行为逐位不变。
+   */
+  readonly pesBalanceVersion?: 1
   /** 综合平衡性更新 v2：启用 vision/offBall 接入、射门机会校准与技能重平衡。 */
   readonly rebalanceV2?: boolean
   /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮，所有修正为中性。 */
@@ -150,11 +156,23 @@ export interface KernelHooks {
   positionComplexOf?(side: MatchSide): Partial<Record<import('../types.ts').PositionFacilityId, number>> | undefined
 }
 
+/** 属性差软压缩：|delta| ≤ knee 逐位不变（同水平镜像零漂移），超出部分按 factor 收敛。 */
+function softenSpread(delta: number, spread: SpreadTuning): number {
+  const magnitude = Math.abs(delta)
+  if (magnitude <= spread.knee) return delta
+  return (delta < 0 ? -1 : 1) * (spread.knee + (magnitude - spread.knee) * spread.factor)
+}
+
 export class SettlementKernel {
   constructor(
     private readonly ratings: KernelRatings,
     private readonly hooks: KernelHooks,
   ) {}
+
+  /** opt-in 平衡版本的数值表；未启用返回 undefined（所有分支逐位保持原实现）。 */
+  private get balance() {
+    return this.hooks.pesBalanceVersion === 1 ? pesBalanceTuning(1) : undefined
+  }
 
   private debuffPenalty(channel: DebuffChannel, contact: DebuffContact | undefined, victim: MatchPlayerState, mark: boolean, source?: MatchPlayerState | null, alternate?: MatchPlayerState | null): number {
     const effect = contact && strongestDebuff(channel, contact, victim, source, alternate)
@@ -551,8 +569,10 @@ export class SettlementKernel {
       agePassDelta = (pressure > 2.5 ? profile.pressuredPassDelta : profile.passDelta)
         + lowStaminaStabilityDelta(carrier.age, isGk, stamRatio, highInt)
     }
+    const passSpread = this.balance?.passSpread
+    const passDelta = passSpread ? softenSpread(a - d + c, passSpread) : a - d + c
     const p = satisfactionProbability(
-      clamp(sigmoid(logit(p0) + (a - d + c) / 30) + this.passTraitDelta(carrier, main, type, pressure, dist) + agePassDelta, 0.05, 0.97),
+      clamp(sigmoid(logit(p0) + passDelta / 30) + this.passTraitDelta(carrier, main, type, pressure, dist) + agePassDelta, 0.05, 0.97),
       carrier.satisfaction,
       markSkills ? this.hooks.satisfactionVariance?.(carrier, 'pass') : undefined,
       0.05,
@@ -761,9 +781,11 @@ export class SettlementKernel {
       }
     }
     const divisor = this.hooks.simV2 ? 22 : 30
+    const duelSpread = this.balance?.duelSpread
+    const duelDelta = duelSpread ? softenSpread(a - d + c, duelSpread) : a - d + c
     const dribbleVariance = markSkills ? this.hooks.satisfactionVariance?.(carrier, 'dribble') : undefined
     const p = satisfactionProbability(
-      clamp(sigmoid(logit(0.72) + (a - d + c) / divisor) + traitDelta + ageDribbleDelta, floor, 0.95),
+      clamp(sigmoid(logit(0.72) + duelDelta / divisor) + traitDelta + ageDribbleDelta, floor, 0.95),
       carrier.satisfaction,
       dribbleVariance,
       floor,
@@ -930,7 +952,30 @@ export class SettlementKernel {
         ? clamp(0.53 - Math.max(0, dist - 20) * 0.02 - (nearest <= 4 ? 0.06 : 0) + 0.10 * nearBox, 0.38, 0.64)
         : clamp(0.62 - Math.max(0, dist - 20) * 0.02 - (nearest <= 4 ? 0.06 : 0) + 0.17 * nearBox, 0.47, 0.72)
       const floor = this.hooks.rebalanceV2 ? 0.28 + 0.24 * nearBox : 0.35 + 0.3 * nearBox
-      return mk('normal', '普通射门', base, floor, 0.9, this.hooks.normalShotGoalBase ?? 0.38, nearest <= 4 ? '有贴身干扰的普通射门' : '角度尚可的普通射门')
+      let goalBase = this.hooks.normalShotGoalBase ?? 0.38
+      let onTarget = base
+      let onTargetFloor = floor
+      // opt-in 平衡版本：把「禁区里没有完全空位就一律 0.22」的 0/1 断崖换成连续质量分。
+      // 只有落在 normal 档的近距禁区射门受影响（clear_chance / box_open 命中时上面已提前返回），
+      // 所以既有干净单刀的数量不会被抬高。
+      const space = this.balance?.shotSpace
+      if (space) {
+        const closeQ = clamp((18 - dist) / 8, 0, 1)
+        const spaceQ = clamp((nearest - space.tightNearest) / Math.max(1e-6, space.openNearest - space.tightNearest), 0, 1)
+        const blockQ = blockers === 0
+          ? space.blockOpen
+          : Math.max(space.blockFloor, space.blockOpen - space.blockStep * blockers)
+        const quality = closeQ * (space.spaceFloor + (1 - space.spaceFloor) * spaceQ) * blockQ
+        if (quality > 0) {
+          // 连续收敛到「禁区空位」档：goalBase 向 box_open 靠拢，射正 base / floor 同向小幅抬升。
+          const openGoalBase = this.hooks.rebalanceV2 ? 0.42 : 0.48
+          const openBase = 0.77
+          goalBase += (openGoalBase - goalBase) * quality * space.goalShare
+          onTarget += (Math.max(openBase, onTarget) - onTarget) * quality * space.onTargetShare
+          onTargetFloor += (openBase - onTargetFloor) * quality * space.onTargetShare
+        }
+      }
+      return mk('normal', '普通射门', onTarget, onTargetFloor, 0.9, goalBase, nearest <= 4 ? '有贴身干扰的普通射门' : '角度尚可的普通射门')
     }
     const nearNormal = clamp((34 - dist) / 8, 0, 1)
     const base = clamp(0.6 - Math.max(0, dist - 20) * 0.023 - Math.max(0, 16 - angle) * 0.004, 0.16, 0.6)
@@ -1019,10 +1064,15 @@ export class SettlementKernel {
         : 0.7 * this.ratings.eff(shooter, 'shooting') + 0.3 * this.ratings.eff(shooter, 'composure', { penalty: opts.penalty })
     }
     if (weak) finishScore -= clamp(11 - this.ratings.eff(shooter, 'firstTouch') * 0.07 - (shooter.skills.includes('weak_foot') ? 3 * skillTierMultiplier(shooter, 'weak_foot') : 0), 2, 10)
+    // opt-in 平衡版本：射正项以 ~42 为原点重新居中，低评分球队不再恒吃固定惩罚。
+    const accuracy = simV2 && !opts.penalty ? this.balance?.shotAccuracy : undefined
+    const precisionCenter = accuracy?.center ?? 50
+    const precisionSlope = accuracy?.slope ?? 0.002
+    const precisionClamp = accuracy?.clamp ?? 0.1
     const attributeAdjust = simV2
       ? (opts.penalty
         ? clamp((precision - 50) * 0.0042, -0.20, 0.12)
-        : clamp((precision - 50) * 0.002 + (nearestDef ? (effComp - (0.5 * this.ratings.eff(nearestDef, 'tackling') + 0.5 * this.ratings.eff(nearestDef, 'composure'))) * 0.0014 * chance.pressure : 0), -0.1, 0.1))
+        : clamp((precision - precisionCenter) * precisionSlope + (nearestDef ? (effComp - (0.5 * this.ratings.eff(nearestDef, 'tackling') + 0.5 * this.ratings.eff(nearestDef, 'composure'))) * 0.0014 * chance.pressure : 0), -precisionClamp, precisionClamp))
       : clamp((precision - 50) * 0.002, -0.1, 0.1)
     const weakAdjust = weak ? -0.02 : 0
     let onTarget = clamp(chance.base + attributeAdjust + weakAdjust, chance.floor, chance.ceiling)

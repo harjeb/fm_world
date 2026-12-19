@@ -21,6 +21,7 @@
 import * as imprint from '../match/imprint-play.ts'
 import { wingStaminaScale } from '../position-complex.ts'
 import { derivedRng, PCG32 } from '../rng.ts'
+import { pesBalanceTuning } from './balance-tuning.ts'
 import type { ContactModel, PassKind, PassVerdict, ShotRequest, ShotVerdict } from './contact.ts'
 import { deliverySpotByTarget, effectivePenaltyPlan, matchesPlannedPlayerId, type DeliveryTarget } from './set-piece-plan.ts'
 import {
@@ -971,16 +972,19 @@ export class PesMatch {
     }
     const takers = team.players.filter((p) => p.role !== 'GK' && p.line > 0.3 && p.line < 0.7)
     const taker = takers[0] || team.players[Math.min(5, team.players.length - 1)]
+    // 开球纵坐标按进攻方向镜像：旧快照缺省保持原来的主队侧常量。
+    const symmetric = this.rules.symmetricKickoffTieBreak === true
     taker.pos.x = -team.dir * 1.1
-    taker.pos.y = 0.5
+    taker.pos.y = symmetric ? 0.5 * team.dir : 0.5
     if (this.v2) {
       // 给中圈开球配一名就近接应队友，开球后立即做短传回敲而不是单人带球
+      const target = { x: -team.dir * 2.4, y: symmetric ? -2.2 * team.dir : -2.2 }
       const partner = team.players
         .filter((p) => p.role !== 'GK' && p !== taker)
-        .sort((a, c) => dist2(a.pos, { x: -team.dir * 2.4, y: -2.2 }) - dist2(c.pos, { x: -team.dir * 2.4, y: -2.2 }))[0]
+        .sort((a, c) => dist2(a.pos, target) - dist2(c.pos, target))[0]
       if (partner) {
         partner.pos.x = -team.dir * 2.6
-        partner.pos.y = -2.4
+        partner.pos.y = symmetric ? -2.4 * team.dir : -2.4
         partner.target = { x: partner.pos.x, y: partner.pos.y }
       }
     }
@@ -4554,6 +4558,9 @@ export class PesMatch {
       return true
     }
     const claimants: PesPlayer[] = []
+    // 并列最近：旧规则按球队遍历顺序（主队优先）固定取第一个，这里只在开关打开时收集并列者。
+    const symmetric = this.rules.symmetricKickoffTieBreak === true
+    const tiedBest: PesPlayer[] = []
     let best: PesPlayer | null = null
     let bd = 1e9
     // 雨天湿球 / 雪天打滑：可控距离与「接快球」的成功率一起收缩（标准晴天为 1），经各队全天候基地与主场适应减免。
@@ -4577,7 +4584,17 @@ export class PesMatch {
           if (this.rng.float() > ok) continue
         }
         if (mt) claimants.push(p)
-        if (d < bd) {
+        if (symmetric) {
+          if (d < bd - 1e-6) {
+            bd = d
+            best = p
+            tiedBest.length = 0
+            tiedBest.push(p)
+          } else if (Math.abs(d - bd) <= 1e-6) {
+            if (d < bd) bd = d
+            tiedBest.push(p)
+          }
+        } else if (d < bd) {
           bd = d
           best = p
         }
@@ -4585,20 +4602,41 @@ export class PesMatch {
     }
     // 几个人同时够得着：该拿球的人优先，其余按二点球争夺的权重（属性）抽签
     if (mt && claimants.length > 1) best = claimants.find(forced) ?? this.players[this.contact!.loose(this, claimants)]
+    else if (symmetric && tiedBest.length > 1) {
+      // 并列最近：先看结算指定的接球人，否则按二点球竞争抽签（无 contact 时用比赛随机数）。
+      best = tiedBest.find(forced)
+        ?? (this.contact ? this.players[this.contact.loose(this, tiedBest)] : tiedBest[Math.floor(this.rng.float() * tiedBest.length)])
+    }
     if (!best) {
       if (b.looseT > 2.0) {
         // 长时间无人控制：最近球员强制得到
         let near: PesPlayer | null = null
         let nd = 1e9
+        const tiedNear: PesPlayer[] = []
         for (const t of this.teams) {
           for (const p of t.players) {
             if (!eligible(p)) continue
             const d = dist(p.pos, b)
-            if (d < nd) {
+            if (symmetric) {
+              if (d < nd - 1e-6) {
+                nd = d
+                near = p
+                tiedNear.length = 0
+                tiedNear.push(p)
+              } else if (Math.abs(d - nd) <= 1e-6) {
+                if (d < nd) nd = d
+                tiedNear.push(p)
+              }
+            } else if (d < nd) {
               nd = d
               near = p
             }
           }
+        }
+        if (symmetric && tiedNear.length > 1 && nd < 3.2) {
+          near = this.contact
+            ? this.players[this.contact.loose(this, tiedNear)]
+            : tiedNear[Math.floor(this.rng.float() * tiedNear.length)]
         }
         if (near && nd < 3.2) best = near
       } else return
@@ -4973,7 +5011,17 @@ export class PesMatch {
         // 均势/普通中场缠斗不额外加速，避免虚高进球
         const attDrib = att.ab.dribbling ?? att.ab.control
         const beatEdge = 0.55 * (att.ab.accel - def.ab.accel) + 0.45 * (attDrib - def.ab.tackling)
-        if (att.urgency >= 0.895 || beatEdge > 0.08) {
+        const beat = pesBalanceTuning(this.rules.pesBalanceVersion)?.beat
+        if (beat) {
+          // opt-in 平衡版本：硬阈值 0.08 换成连续斜坡，并把追防减速窗口相对加速窗口收敛，
+          // 避免能力差一侧「过人后双向拉开身位」被放大成断层。
+          const raw = clamp((beatEdge - beat.rampStart) / beat.rampWidth, 0, 1)
+          const ramp = raw * raw * (3 - 2 * raw)
+          if (att.urgency >= 0.895 || ramp > 0) {
+            att.burstUntil = this.time + clamp(beat.burstBase + beat.burstGain * ramp, 0.10, 0.45)
+            def.slowUntil = this.time + beat.slowMul * clamp(beat.slowBase + beat.slowGain * ramp, 0.04, 0.34)
+          }
+        } else if (att.urgency >= 0.895 || beatEdge > 0.08) {
           const bonus = Math.max(0.10, beatEdge)
           att.burstUntil = this.time + clamp(0.18 + bonus * 0.55, 0.20, 0.45)
           def.slowUntil = this.time + clamp(0.14 + bonus * 0.40, 0.16, 0.34)
