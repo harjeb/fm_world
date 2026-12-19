@@ -31,7 +31,54 @@ import { autoOptimizeFfpCards, executeFfpComplianceReset, payFfpTaxArrears, prev
 import { playerTransferStatusOf, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../src/game/transfer-selling.ts'
 import { ensureTransferLedger } from '../src/game/transfer-negotiation.ts'
 import { buildOwnerlessTeams, worldWageBill } from '../src/game/world.ts'
-import { isPlayerAutoRenew, previewContractRenewal, setPlayerAutoRenew } from '../src/game/wages.ts'
+import { isPlayerAutoRenew, previewContractRenewal, rosterWageBill, setPlayerAutoRenew } from '../src/game/wages.ts'
+import {
+  POSITION_COMPLEX_UNLOCK_SEASON,
+  POSITION_FACILITIES,
+  POSITION_FACILITY_IDS,
+  POSITION_FACILITY_MAX_LEVEL,
+  isPositionComplexUnlocked,
+  isPositionFacilityId,
+  positionComplexOf,
+  positionWingLevel,
+  positionWingUpgradeCost,
+  positionWingUpgradeHours,
+  settlePositionComplex,
+  startPositionWingUpgrade,
+} from '../src/game/position-complex.ts'
+import {
+  MAX_RETIRED_NUMBERS,
+  collectHallOfFameOverview,
+  inductHallOfFame,
+  retireShirtNumber,
+  unretireShirtNumber,
+} from '../src/game/hall-of-fame.ts'
+import { applyTour, toursFor } from '../src/game/tours.ts'
+import { leagueClubs, missingLegends, standings as tourLeagueStandings } from '../src/game/tours/league.ts'
+import { DYNASTY_ENABLED, type League as TourLeague } from '../src/game/tours/model.ts'
+import { chemistryExpired, chemistryTierLabel, chemistryValue } from '../src/game/chemistry.ts'
+import { CHEMISTRY_BOND_THRESHOLDS, CHEMISTRY_MAX_ACTIVE_BONDS, sanitizeChemistryLocks } from '../src/game/chemistry-bonds.ts'
+import {
+  BUYER_TRANSFER_STAMP_BRACKETS,
+  FREE_SIGNING_FEE_CA_BRACKETS,
+  SEASONAL_TRANSFER_SURTAX_RATE,
+  TIER_SEASON_TRANSFER_ALLOWANCE,
+  seasonTransferSpendOf,
+} from '../src/game/transfer-rules.ts'
+import {
+  PITCH_CARDS,
+  PITCH_CARDS_DECK_SIZE,
+  PITCH_CARDS_MATCH_PACK_DAILY_LIMIT,
+  PITCH_CARDS_MIN_SEASON,
+  PITCH_CARDS_REWARD_BOOKS,
+  PITCH_CARDS_TIERS,
+  PITCH_CARD_DUST_CRAFT_COST,
+  canClaimDailyPitchCardPacks,
+  currentPitchCardTier,
+  getDailyMatchPacksEarned,
+  isPitchCardBookUnlocked,
+  pitchCardRankLabel,
+} from '../src/game/events/pitch-cards/index.ts'
 import { isRetiringThisSeason } from '../src/game/retirement.ts'
 import { detailedPositionForSlot, effectiveSlotPosition, isDetailedPosition, normalizePitchPosition, readDetailedPositions, slotPositionValue } from '../src/game/detailed-positions.ts'
 import { cloneSlotPreferencesMap, validateLineupSlotPreferences } from '../src/game/action-preferences.ts'
@@ -149,7 +196,7 @@ import {
 } from '../src/game/club-cosmetics.ts'
 import { customDisplayPosition, setPlayerDisplayPosition } from '../src/game/display-positions.ts'
 import { setShirtNumbers } from '../src/game/shirt-numbers.ts'
-import { adaptationSkillForSurface, matchEnvironmentSummary, peakStageEnvironment, type MatchEnvironment } from '../src/game/match/environment.ts'
+import { adaptationSkillForSurface, matchEnvironmentSummary, peakStageEnvironment, temperatureBandOf, type MatchEnvironment } from '../src/game/match/environment.ts'
 import { leagueRoundEnvironment, OFFICIAL_ENVIRONMENT_MIN_SEASON } from '../src/game/match/official-environment.ts'
 import {
   DRAFT_RANK_REWARDS,
@@ -161,6 +208,7 @@ import {
   eventDailyQuota,
   featuredEventForSeason,
   isDraftEventUnlocked,
+  isSeasonEventModeEnabled,
   isSeasonEventsOpen,
 } from '../src/game/events/season-events.ts'
 import { DRAFT_POOL_THEMES, computeDraftStandings } from '../src/game/events/draft-cup.ts'
@@ -488,6 +536,7 @@ function visibleGains(gains: Partial<Record<AttrKey, number>>, gk: boolean) {
 
 function environmentView(env: MatchEnvironment | undefined | null) {
   if (!env) return null
+  const temperature = typeof env.temperature === 'number' && Number.isFinite(env.temperature) ? Math.round(env.temperature) : null
   return {
     id: env.id,
     label: env.label,
@@ -496,6 +545,7 @@ function environmentView(env: MatchEnvironment | undefined | null) {
     weather: env.weather,
     windDir: env.windDir,
     windSpeed: env.windSpeed,
+    ...(temperature !== null ? { temperature, temperatureBand: temperatureBandOf(temperature) } : {}),
     summary: matchEnvironmentSummary(env),
     adaptationSkill: adaptationSkillForSurface(env.surface) ?? null,
   }
@@ -640,15 +690,55 @@ function autoTrainingView(game: GameState, playerId: string) {
 }
 
 /** 设施用“阶段”存储（每级 5 个，共 25 个），对外同时给出阶段、等级与成长概率。 */
-function economyView(game: GameState) {
+function economyView(game: GameState, now = Date.now()) {
   const economy = economyOf(game)
   const seasonIndex = game.season.index
-  const { analytics, weather, ...baseEconomy } = economy
+  const { analytics, weather, positionComplex: _rawComplex, ...baseEconomy } = economy
+  const complexUnlocked = isPositionComplexUnlocked(seasonIndex)
+  const complexState = positionComplexOf(economy)
+  const activeJob = complexState.activeJob && complexState.activeJob.finishAt > now ? complexState.activeJob : null
+  const tier = game.season?.tier ?? 'division2'
+  const seasonAllowance = TIER_SEASON_TRANSFER_ALLOWANCE[tier] ?? TIER_SEASON_TRANSFER_ALLOWANCE.division2
+  const seasonNetSpend = seasonTransferSpendOf(game)
   return {
     ...baseEconomy,
     ...(isFacilityAvailable('analytics', seasonIndex) ? { analytics } : {}),
     ...(isFacilityAvailable('weather', seasonIndex) ? { weather } : {}),
     fanCap: fanCapForSeason(seasonIndex),
+    transferTax: {
+      tier,
+      seasonNetSpend,
+      seasonAllowance,
+      remainingAllowance: Math.max(0, seasonAllowance - seasonNetSpend),
+      surtaxRate: SEASONAL_TRANSFER_SURTAX_RATE,
+      stampBrackets: BUYER_TRANSFER_STAMP_BRACKETS.map((b) => ({ upTo: Number.isFinite(b.upTo) ? b.upTo : null, rate: b.rate })),
+      freeSigningBrackets: FREE_SIGNING_FEE_CA_BRACKETS.map((b) => ({ maxCa: Number.isFinite(b.maxCa) ? b.maxCa : null, rate: b.rate })),
+    },
+    positionComplex: {
+      unlocked: complexUnlocked,
+      unlockSeason: POSITION_COMPLEX_UNLOCK_SEASON,
+      maxLevel: POSITION_FACILITY_MAX_LEVEL,
+      activeJob,
+      wings: POSITION_FACILITY_IDS.map((wingId) => {
+        const def = POSITION_FACILITIES[wingId]
+        const rawLv = positionWingLevel(complexState, wingId)
+        const level = complexState.activeJob?.wing === wingId && complexState.activeJob.finishAt <= now
+          ? Math.max(rawLv, complexState.activeJob.targetLevel)
+          : rawLv
+        const nextLevel = level < POSITION_FACILITY_MAX_LEVEL ? level + 1 : null
+        return {
+          id: wingId,
+          name: def.name,
+          position: def.position,
+          desc: def.shortDesc,
+          level,
+          maxLevel: POSITION_FACILITY_MAX_LEVEL,
+          nextCost: nextLevel ? positionWingUpgradeCost(nextLevel) : null,
+          nextHours: nextLevel ? positionWingUpgradeHours(nextLevel) : null,
+          milestones: def.milestones.map((m) => ({ level: m.level, title: m.title, desc: m.desc, unlocked: level >= m.level })),
+        }
+      }),
+    },
     facilities: availableFacilityIds(seasonIndex).map((facility) => {
       const stage = economy[facility]
       return {
@@ -1026,6 +1116,77 @@ function seasonEventsView(game: GameState, now: number) {
         .filter(([, record]) => record && record.rewardClaimedAt === undefined)
         .map(([seasonKey, record]) => ({ seasonIndex: Number(seasonKey), finish: record.finish, label: CLASSIC_FINISH[record.finish] })),
     },
+    pitchCards: (() => {
+      const pc = ev?.pitchCards
+      const rankedUnlocked = isSeasonEventModeEnabled('pitch_cards', seasonIndex)
+      const active = pc?.activeMatch
+      return {
+        open: rankedUnlocked || Boolean(pc),
+        rankedUnlocked,
+        minSeason: PITCH_CARDS_MIN_SEASON,
+        deckSize: PITCH_CARDS_DECK_SIZE,
+        craftCost: PITCH_CARD_DUST_CRAFT_COST,
+        tiers: PITCH_CARDS_TIERS.map((t) => ({ ...t })),
+        rewardBooks: PITCH_CARDS_REWARD_BOOKS.map((id) => ({ id, name: bookName(id), effect: skillEffectText(id, 'rainbow') })),
+        catalogSize: Object.keys(PITCH_CARDS).length,
+        state: pc ? {
+          deckName: pc.deckName,
+          coachStyle: pc.coachStyle,
+          deck: [...pc.deck],
+          collection: { ...pc.collection },
+          packs: pc.packs,
+          dust: pc.dust,
+          packsOpened: pc.packsOpened,
+          canClaimDailyPack: canClaimDailyPitchCardPacks(pc, now),
+          dailyMatchPacksEarned: getDailyMatchPacksEarned(pc, now),
+          dailyMatchPackLimit: PITCH_CARDS_MATCH_PACK_DAILY_LIMIT,
+          mmr: pc.mmr,
+          peakMmr: pc.peakMmr,
+          tier: currentPitchCardTier(pc) ?? null,
+          rankLabel: pitchCardRankLabel(pc.mmr),
+          wins: pc.wins,
+          losses: pc.losses,
+          streak: pc.streak,
+          rankedGames: pc.rankedGames,
+          practiceGames: pc.practiceGames,
+          bookUnlocked: isPitchCardBookUnlocked(pc),
+          bookChosen: pc.bookChosen ?? null,
+          defenseReport: pc.defenseReport ?? { wins: 0, losses: 0, recentLogs: [] },
+          activeMatch: active ? {
+            matchId: active.matchId,
+            mode: active.mode,
+            round: active.round,
+            ended: active.ended,
+            winner: active.winner ?? null,
+            winReason: active.winReason ?? null,
+            opponentGhostId: active.opponentGhostId,
+            pending: active.pending.map((p) => ({ ...p })),
+            reveals: active.reveals,
+            // 防作弊：只公开己方手牌，对手未亮出的手牌与牌库仅返回张数。
+            player: {
+              ownerName: active.sides[0].ownerName,
+              deckName: active.sides[0].deckName,
+              coachStyle: active.sides[0].coachStyle,
+              hand: [...active.sides[0].hand],
+              deckCount: active.sides[0].deck.length,
+              zones: active.sides[0].zones.map((z) => [...z]),
+              score: active.sides[0].score,
+              ap: active.sides[0].ap,
+            },
+            opponent: {
+              ownerName: active.sides[1].ownerName,
+              deckName: active.sides[1].deckName,
+              coachStyle: active.sides[1].coachStyle,
+              handCount: active.sides[1].hand.length,
+              deckCount: active.sides[1].deck.length,
+              zones: active.sides[1].zones.map((z) => [...z]),
+              score: active.sides[1].score,
+              ap: active.sides[1].ap,
+            },
+          } : null,
+        } : null,
+      }
+    })(),
   }
 }
 
@@ -1065,6 +1226,43 @@ function pveSummaryView(game: GameState, now: number) {
       dailyAttempts: legendDailyStatus(game, now),
       records: Object.fromEntries(Object.entries(legends).map(([id, row]) => [id, { ...row }])),
     },
+    tours: (() => {
+      const t = toursFor(game, now)
+      const missing = missingLegends(game)
+      const summarizeLeague = (run: TourLeague | undefined) => run ? {
+        season: run.season,
+        stage: run.stage,
+        round: run.round,
+        practice: run.practice ?? null,
+        resultsCount: run.results.length,
+        standings: tourLeagueStandings(run.results),
+        history: run.history,
+        fitness: run.fitness,
+        squadIds: run.team.players.map((p) => p.id),
+        lineup: run.team.lineup,
+      } : null
+      return {
+        season: t.season,
+        revision: t.revision,
+        superLeagueUnlocked: missing.length === 0,
+        missingLegendIds: missing.map((m) => m.id),
+        clubs: leagueClubs.map((c, slot) => (c ? { slot, id: c.id, name: `${c.club} ${c.season}` } : { slot, id: 'player', name: game.clubName })),
+        superLeague: summarizeLeague(t.superLeague),
+        sparring: summarizeLeague(t.sparring),
+        live: t.live ? {
+          mode: t.live.mode,
+          side: t.live.side,
+          segment: t.live.segment,
+          score: t.live.state.score,
+          clock: t.live.state.clock,
+          half: t.live.state.half,
+          finished: t.live.state.finished,
+        } : null,
+        archive: t.archive,
+        recordsCount: t.records.length,
+        ...(DYNASTY_ENABLED || t.expedition ? { expeditionActive: Boolean(t.expedition) } : {}),
+      }
+    })(),
   }
 }
 
@@ -1278,8 +1476,45 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
             })),
           }
         : null,
+      awardRace: game.season.awardRace ?? null,
+      honours: game.season.honours ?? null,
     },
-    economy: economyView(game),
+    economy: economyView(game, now),
+    chemistry: (() => {
+      const rosterIds = new Set(game.roster.map((p) => p.id))
+      const locks = sanitizeChemistryLocks(game.chemistryLocks, rosterIds) ?? {}
+      const pairs: { a: string; b: string; value: number; tierLabel: string | null; bond: NonNullable<GameState['chemistry']>[string]['bond'] | null }[] = []
+      for (const [key, pair] of Object.entries(game.chemistry ?? {})) {
+        if (!pair || chemistryExpired(pair, now)) continue
+        let a = ''
+        let b = ''
+        try {
+          const parsed = JSON.parse(key)
+          if (Array.isArray(parsed) && typeof parsed[0] === 'string' && typeof parsed[1] === 'string') {
+            a = parsed[0]
+            b = parsed[1]
+          }
+        } catch {
+          const parts = key.split('|')
+          if (parts.length === 2) [a, b] = parts
+        }
+        if (!a || !b || !rosterIds.has(a) || !rosterIds.has(b)) continue
+        const value = Math.round(chemistryValue(pair) * 10) / 10
+        if (value <= 0 && !pair.bond) continue
+        pairs.push({ a, b, value, tierLabel: chemistryTierLabel(value) ?? null, bond: pair.bond ?? null })
+      }
+      pairs.sort((x, y) => y.value - x.value)
+      return {
+        maxActiveBonds: CHEMISTRY_MAX_ACTIVE_BONDS,
+        thresholds: CHEMISTRY_BOND_THRESHOLDS,
+        locks,
+        pairs,
+      }
+    })(),
+    hallOfFame: {
+      ...collectHallOfFameOverview(game),
+      maxRetiredNumbers: MAX_RETIRED_NUMBERS,
+    },
     board: (() => {
       const board = ensureBoard(game)
       syncBoardLockState(game)
@@ -2452,6 +2687,88 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       if (!Object.hasOwn(FACILITIES, id)) return { ok: false, error: '无效的设施' }
       const result = upgradeFacility(game, id as FacilityId)
       return result.ok ? { ok: true, result } : result
+    }
+    case 'upgrade_position_complex': {
+      const wing = text(body.wing)
+      if (!isPositionFacilityId(wing)) return { ok: false, error: '无效的专项训练场馆（支持 st / cb / cm / w / gk）' }
+      settlePositionComplex(game.economy, now)
+      const result = startPositionWingUpgrade(game, wing, now, rosterWageBill(game.roster))
+      return result.ok ? { ok: true, result: { ...result, positionComplex: economyView(game, now).positionComplex } } : result
+    }
+    case 'set_chemistry_locks': {
+      const playerId = text(body.playerId)
+      const rosterIds = new Set(game.roster.map((p) => p.id))
+      if (!playerId || !rosterIds.has(playerId)) return { ok: false, error: '找不到该本队球员' }
+      const current = [...(game.chemistryLocks?.[playerId] ?? [])]
+      let next: string[]
+      if (Array.isArray(body.partnerIds)) {
+        if (body.partnerIds.some((id) => typeof id !== 'string')) return { ok: false, error: 'partnerIds 必须是球员 ID 数组' }
+        const dedup: string[] = []
+        for (const rawId of body.partnerIds as string[]) {
+          const id = rawId.trim()
+          if (!id || id === playerId || !rosterIds.has(id)) return { ok: false, error: `无效的默契搭档：${rawId}` }
+          if (!dedup.includes(id)) dedup.push(id)
+        }
+        if (dedup.length > CHEMISTRY_MAX_ACTIVE_BONDS) {
+          return { ok: false, error: `每名球员最多手动锁定 ${CHEMISTRY_MAX_ACTIVE_BONDS} 个默契搭档` }
+        }
+        next = dedup
+      } else {
+        const partnerId = text(body.partnerId)
+        if (!partnerId || partnerId === playerId || !rosterIds.has(partnerId)) return { ok: false, error: '无效的默契搭档' }
+        const wantLocked = typeof body.locked === 'boolean' ? body.locked : !current.includes(partnerId)
+        const filtered = current.filter((id) => id !== partnerId)
+        if (wantLocked) {
+          if (filtered.length >= CHEMISTRY_MAX_ACTIVE_BONDS) {
+            return { ok: false, error: `每名球员最多手动锁定 ${CHEMISTRY_MAX_ACTIVE_BONDS} 个默契搭档` }
+          }
+          next = [...filtered, partnerId]
+        } else {
+          next = filtered
+        }
+      }
+      const merged: Record<string, string[]> = { ...(game.chemistryLocks ?? {}) }
+      if (next.length) merged[playerId] = next
+      else delete merged[playerId]
+      game.chemistryLocks = sanitizeChemistryLocks(merged, rosterIds)
+      return { ok: true, result: { playerId, partnerIds: game.chemistryLocks?.[playerId] ?? [], locks: game.chemistryLocks ?? {} } }
+    }
+    case 'hall_of_fame_action': {
+      const hofAction = text(body.hofAction)
+      if (hofAction === 'induct') {
+        const outcome = inductHallOfFame(game, {
+          playerId: text(body.playerId),
+          tribute: typeof body.tribute === 'string' ? body.tribute : undefined,
+          now,
+        })
+        return outcome.ok ? { ok: true, result: outcome } : outcome
+      }
+      if (hofAction === 'retire_number') {
+        const outcome = retireShirtNumber(game, {
+          playerId: text(body.playerId),
+          number: typeof body.number === 'number' ? body.number : undefined,
+          note: typeof body.note === 'string' ? body.note : undefined,
+          now,
+        })
+        return outcome.ok ? { ok: true, result: outcome } : outcome
+      }
+      if (hofAction === 'unretire_number') {
+        const num = typeof body.number === 'number' ? body.number : -1
+        const outcome = unretireShirtNumber(game, num)
+        return outcome.ok ? { ok: true, result: outcome } : outcome
+      }
+      return { ok: false, error: 'hofAction 必须是 induct / retire_number / unretire_number' }
+    }
+    case 'tour_action': {
+      const payload = body.tour && typeof body.tour === 'object' && !Array.isArray(body.tour)
+        ? body.tour as Record<string, unknown>
+        : undefined
+      if (!payload) return { ok: false, error: '请提供 tour 操作对象' }
+      if (payload.type === 'play') {
+        return { ok: false, error: 'tour_action 的 play 动作仅支持在联机异步接口中执行' }
+      }
+      const outcome = applyTour(game, payload, now)
+      return outcome.ok ? { ok: true, result: { ok: true, tours: toursFor(game, now) } } : { ok: false, error: outcome.error ?? '挑战操作未完成' }
     }
     case 'board_choose_ambition': {
       const ambition = body.ambition

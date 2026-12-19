@@ -28,7 +28,7 @@ export type ChangelogRelease = {
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
     version: 'v1.5.0',
-    date: '2026-12-17',
+    date: '2026-12-19',
     headline: '第 6 赛季：绿茵牌局开赛，职责默契与引援规则更新',
     summary: '组牌冲天梯，或带主力挑战传奇豪门。联赛中，超级 AI 名帅加入竞争，球员职责更鲜明，引援开支与俱乐部收入规则也有变化。',
     items: [
@@ -84,7 +84,7 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
         badge: '复盘与体验',
         tone: 'good',
         title: '升级赛场跑位表现与 FM 风格界面阅读体验',
-        desc: '优化攻防无球跑位与盯人表现，升级球探报告、超级 AI 档案、文字直播与战报的标题层级与关键字分色，并同步优化杯赛开球时段与培养体验。',
+        desc: '优化攻防无球跑位与盯人表现，升级球探报告、超级 AI 档案、文字直播与战报的标题层级与关键字分色，并同步优化杯赛开球时段、比赛公平性与培养体验。',
       },
     ],
   },

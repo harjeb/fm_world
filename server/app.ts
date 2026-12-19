@@ -7338,8 +7338,135 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (body.action === 'choose_club') {
           return json(res, 400, { error: '注册完成后不允许换队，球队只能在注册时选择' })
         }
-        if (['get_pve', 'start_peak_challenge', 'start_legend_challenge', 'claim_peak_reward'].includes(String(body.action))) {
+        if (['get_pve', 'start_peak_challenge', 'start_legend_challenge', 'claim_peak_reward', 'tour_action'].includes(String(body.action))) {
           await loadPveContent()
+        }
+        if (body.action === 'season_event_action') {
+          const evPayload = body.event && typeof body.event === 'object' && !Array.isArray(body.event)
+            ? body.event as Record<string, unknown>
+            : undefined
+          const evAction = typeof evPayload?.action === 'string' ? evPayload.action : ''
+          if (evAction.startsWith('pitch_cards_')) {
+            const at = now()
+            const game = structuredClone(agentAccount.game)
+            const prevMatchEnded = Boolean(game.seasonEvents?.pitchCards?.activeMatch?.ended)
+            const ghostPool: PitchCardGhostSnapshot[] | undefined =
+              evAction === 'pitch_cards_start'
+                ? db.accounts
+                    .filter((other) => other.id !== agentAccount.id && other.game.seasonEvents?.pitchCards?.deck?.length === PITCH_CARDS_DECK_SIZE)
+                    .map((other) => {
+                      const pc = other.game.seasonEvents!.pitchCards!
+                      return {
+                        id: `ghost:${other.id}`,
+                        ownerName: other.game.clubName || '匿名俱乐部',
+                        deckName: pc.deckName,
+                        coachStyle: pc.coachStyle,
+                        mmr: pc.mmr,
+                        cards: [...pc.deck],
+                      }
+                    })
+                : undefined
+            const evOutcome = applySeasonEventAction(game, evPayload, at, {
+              ghostPool,
+              selfGhostId: `ghost:${agentAccount.id}`,
+            })
+            if (!evOutcome.ok) {
+              await sendJson(400, { ...evOutcome, revision: agentAccount.revision, game: agentState() }, true)
+              return
+            }
+            const finishedPitchMatch = game.seasonEvents?.pitchCards?.activeMatch
+            if (
+              !prevMatchEnded &&
+              finishedPitchMatch?.ended &&
+              finishedPitchMatch.winReason !== 'draw' &&
+              finishedPitchMatch.mode === 'ranked' &&
+              finishedPitchMatch.opponentGhostId.startsWith('ghost:')
+            ) {
+              const defenderId = finishedPitchMatch.opponentGhostId.slice('ghost:'.length)
+              const defender = db.accounts.find((other) => other.id === defenderId)
+              if (defender?.game.seasonEvents?.pitchCards) {
+                recordPitchCardDefenseResult(
+                  defender.game.seasonEvents.pitchCards,
+                  game.clubName || '挑战者',
+                  finishedPitchMatch.winner === 1,
+                  `${finishedPitchMatch.sides[0].score}:${finishedPitchMatch.sides[1].score}`,
+                  at,
+                )
+                defender.revision++
+                defender.updatedAt = at
+                persistAccount(defender)
+              }
+            }
+            agentAccount.game = game
+            accountSync.delete(agentAccount)
+            agentAccount.revision++
+            agentAccount.lastUserRevision = agentAccount.revision
+            agentAccount.updatedAt = at
+            pendingAccountCommits.set(agentAccount.id, Symbol('agent-season-events-commit'))
+            persistAccount(agentAccount)
+            if (!await confirmAccountCommit(agentAccount)) return json(res, 503, { error: '服务器保存尚未确认，请刷新检查，勿重复操作' })
+            broadcast(agentAccount)
+            await sendJson(200, { ok: true, result: evOutcome, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+        }
+        if (body.action === 'tour_action') {
+          const rawTour = body.tour && typeof body.tour === 'object' && !Array.isArray(body.tour)
+            ? body.tour as Record<string, unknown>
+            : undefined
+          if (!rawTour) {
+            await sendJson(400, { ok: false, error: '请提供 tour 操作对象', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const at = now()
+          const curTours = toursFor(agentAccount.game, at)
+          const tourAction: TourRequest = {
+            ...(rawTour as TourRequest),
+            season: typeof rawTour.season === 'number' ? rawTour.season : curTours.season,
+            revision: typeof rawTour.revision === 'number' ? rawTour.revision : curTours.revision,
+          }
+          const failTour = (error: string) =>
+            sendJson(400, { ok: false, error, revision: agentAccount.revision, game: agentState() }, true)
+          if (tourAction.type === 'play') {
+            if (agentAccount.game.activeMatch || liveMatchFor(agentAccount)) {
+              await failTour('请先结束当前比赛')
+              return
+            }
+            const current = () =>
+              tourAction.season === toursFor(agentAccount.game, now()).season &&
+              tourAction.revision === (agentAccount.game.tours?.revision ?? 0)
+            if (!current() || !agentAccount.game.tours) {
+              await failTour('挑战进度已更新，请刷新')
+              return
+            }
+            try {
+              const result = await tourWorker.tour(structuredClone(tourSnapshot(agentAccount.game)), tourAction, at)
+              if (!current()) {
+                await failTour('赛季或挑战进度已变化，请刷新')
+                return
+              }
+              agentAccount.game.tours = result
+              syncTourHonours(agentAccount.game)
+            } catch (error) {
+              await failTour(error instanceof Error ? error.message : '挑战比赛未完成')
+              return
+            }
+          } else {
+            const result = applyTour(agentAccount.game, tourAction, at)
+            if (!result.ok) {
+              await failTour(result.error ?? '挑战操作未完成')
+              return
+            }
+          }
+          agentAccount.revision++
+          agentAccount.lastUserRevision = agentAccount.revision
+          agentAccount.updatedAt = now()
+          persistAccount(agentAccount)
+          await accountStore.flush(agentAccount.id)
+          publishClub(agentAccount)
+          broadcast(agentAccount)
+          await sendJson(200, { ok: true, result: { ok: true, tours: toursFor(agentAccount.game, now()) }, revision: agentAccount.revision, game: agentState() }, true)
+          return
         }
         let outcome: ReturnType<typeof applyAgentAction>
         const previousRoster = new Set(agentAccount.game.roster.map((player) => player.id))

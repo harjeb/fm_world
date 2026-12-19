@@ -204,7 +204,13 @@ const autoSubsSchema = z.object({
   staminaPositions: z.array(positionSchema).optional().describe('可选：限制全局体力换人只替换指定位置（如 ["W","CM","ST"]）'),
   staminaMinMinute: z.number().min(0).lt(90).optional().describe('可选：全局体力换人最早触发分钟（0-89）'),
   preferBy: z.enum(['proficiency', 'stamina', 'ca']).optional().describe('可选：自动替补挑选策略（proficiency 位置熟练优先 / stamina 充沛体力优先 / ca 综合能力优先）'),
+  strictProficiency: z.boolean().optional().describe('可选：严格位置熟练（默认 true，不跨线使用不熟练替补）'),
   conditionRules: z.array(autoSubConditionRuleSchema).max(5).optional().describe('可选：最多 5 条按位置/槽位/球员/比分触发的条件换人规则'),
+  delegation: z.object({
+    enabled: z.boolean(),
+    mode: z.enum(['half', 'main', 'stamina']).describe('换人托管模式：half 部分轮换 / main 主力优先 / stamina 体力优先'),
+    remainingMatches: z.number().int().min(1).max(99).nullable().describe('剩余托管正式赛场次（1–99），null 表示一直托管'),
+  }).optional().describe('可选：顶部换人托管设置，开启后自动接管赛前轮换与赛中换人'),
   onInjury: z.boolean().describe('发生比赛内伤病时自动换人'),
 })
 
@@ -395,6 +401,15 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     quickClear: z.boolean().optional(),
   }, (args) => action('offer_player_out', args))
 
+  register('list_player_market', '联机全服俱乐部市场挂牌', '将本队球员公开挂牌至全服转会市场展示 24 小时，全服玩家与 AI 俱乐部均可出价或代理封顶；首次出价后锁定不可撤回并收窄至 2 小时成交（卖方扣 8% 团结税；通过市场买入的球员 48 小时内不可再次挂牌）。', {
+    playerId: z.string().min(1),
+    askingPrice: z.number().int().positive().safe().optional().describe('起拍价（须在动态身价 80%–150% 区间内，省略默认 100% 身价）'),
+  }, (args) => action('list_player_market', args))
+
+  register('cancel_player_market_listing', '撤回全服俱乐部市场挂牌', '在尚无任何球队出价前撤回本队在全服转会市场的挂牌。', {
+    playerId: z.string().min(1),
+  }, (args) => action('cancel_player_market_listing', args))
+
   register('offer_bidwar', '同价加推引爆竞争竞价战', '已有 AI 对本队球员给出 1 份 pending 报价时，按相同要价推荐给其他竞逐 AI 俱乐部触发 3%-8% 微型竞价战。', {
     offerId: z.string().min(1),
   }, (args) => action('offer_bidwar', args))
@@ -573,7 +588,47 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     position: pitchPositionSchema.nullable().describe('13 实况细分位置之一，传 null 恢复自动位置'),
   }, (args) => action('set_player_display_position', args))
 
+  const pitchCardMoveSchema = z.discriminatedUnion('type', [
+    z.object({
+      type: z.literal('play_card'),
+      handIndex: z.number().int().min(0),
+      zone: z.union([z.literal(0), z.literal(1), z.literal(2)]).describe('放置路数：0 左路 / 1 中路 / 2 右路'),
+      matchId: z.string().min(1),
+      round: z.number().int().min(1),
+      pendingCount: z.number().int().min(0),
+    }),
+    z.object({
+      type: z.literal('undo'),
+      matchId: z.string().min(1),
+      round: z.number().int().min(1),
+      pendingCount: z.number().int().min(0),
+    }),
+    z.object({
+      type: z.literal('end_turn'),
+      matchId: z.string().min(1),
+      round: z.number().int().min(1),
+      pendingCount: z.number().int().min(0),
+    }),
+  ])
+
   const seasonEventSchema = z.discriminatedUnion('action', [
+    z.object({
+      action: z.literal('pitch_cards_save_deck'),
+      deckName: z.string().min(1).optional(),
+      coachStyle: z.enum(['high_press', 'park_bus', 'balanced']).optional(),
+      cards: z.array(z.string().min(1)).length(20),
+    }),
+    z.object({ action: z.literal('pitch_cards_open_pack'), count: z.number().int().min(1).max(20).optional() }),
+    z.object({ action: z.literal('pitch_cards_claim_daily_packs') }),
+    z.object({ action: z.literal('pitch_cards_craft_card'), cardId: z.string().min(1) }),
+    z.object({
+      action: z.literal('pitch_cards_start'),
+      mode: z.enum(['ranked', 'practice']).optional(),
+      preferredOpponentId: z.string().min(1).optional(),
+    }),
+    z.object({ action: z.literal('pitch_cards_move'), move: pitchCardMoveSchema }),
+    z.object({ action: z.literal('pitch_cards_forfeit') }),
+    z.object({ action: z.literal('pitch_cards_claim_book'), bookId: z.string().min(1).optional() }),
     z.object({ action: z.literal('draft_start'), themeId: z.enum(['all_star', 'u20_storm', 'veteran_masters', 'specialists']).optional() }),
     z.object({ action: z.literal('draft_pick'), cardId: z.string().min(1) }),
     z.object({
@@ -592,9 +647,50 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     z.object({ action: z.literal('claim_book'), mode: z.literal('penalty'), bookId: z.string().min(1).optional() }),
   ])
 
-  register('season_event_action', '参与赛季活动（S5 经典杯领奖 / S4 星秀轮抽杯 / S3 十二码之夜）', '读取 get_state.seasonEvents 后操作赛季活动。S5 经典国家队杯报名与调阵请使用 get_classic_cup / classic_cup_action，完赛后用本工具 action="classic_claim_reward" 领取对应名次奖励（支持 S6+ 补领历史未领奖励）。S4 开放「星秀轮抽杯」：draft_start → draft_pick → draft_lineup → draft_sim_round / draft_live_start → draft_claim_reward。', {
+  register('season_event_action', '参与赛季活动（S6 绿茵牌局 / S5 经典杯领奖 / S4 星秀轮抽杯 / S3 十二码之夜）', '读取 get_state.seasonEvents 后操作赛季活动。S6 开放「绿茵牌局」（pitch_cards_claim_daily_packs / pitch_cards_open_pack / pitch_cards_craft_card / pitch_cards_save_deck / pitch_cards_start / pitch_cards_move / pitch_cards_forfeit / pitch_cards_claim_book）；S5 经典国家队杯报名与调阵请使用 get_classic_cup / classic_cup_action，完赛后用 classic_claim_reward 领奖；S4 开放「星秀轮抽杯」。', {
     event: seasonEventSchema,
   }, (args) => action('season_event_action', args))
+
+  register('upgrade_position_complex', '扩建 S6 绿茵专项训练综合体', 'S6 起开启一座位置专项馆（st 锋线 / cb 防线 / cm 中场 / w 两翼 / gk 门将，最高 20 级）施工扩建。全俱乐部同一时间仅有一支施工队，直接消耗俱乐部现金（不占普通设施预算与 FFP 工资帽），进度与费用见 get_state.economy.positionComplex。', {
+    wing: z.enum(['st', 'cb', 'cm', 'w', 'gk']).describe('专项馆 ID：st 锋线 / cb 防线 / cm 中场 / w 两翼 / gk 门将'),
+  }, (args) => action('upgrade_position_complex', args))
+
+  register('set_chemistry_locks', '手动锁定或解锁球员默契搭档', 'S6 默契重做：为指定球员手动锁定最多 3 位核心默契搭档，使其同场时优先激活对应职责实战配合技。支持传 partnerIds 整组覆盖，或传 partnerId (+ 可选 locked) 单独切换。', {
+    playerId: z.string().min(1).describe('本队球员 ID'),
+    partnerIds: z.array(z.string().min(1)).max(3).optional().describe('整组覆盖要锁定的搭档球员 ID 数组（0–3 人）'),
+    partnerId: z.string().min(1).optional().describe('单独切换锁定状态的搭档球员 ID'),
+    locked: z.boolean().optional().describe('传 partnerId 时可选：true 锁定 / false 解锁，省略则切换'),
+  }, (args) => action('set_chemistry_locks', args))
+
+  register('hall_of_fame_action', '管理俱乐部名人堂与退役球衣', '执行名人堂授勋（induct）、退役球衣封存（retire_number，上限 5 个）或解封球衣传承（unretire_number），当前资格与已封存号码见 get_state.hallOfFame。', {
+    hofAction: z.enum(['induct', 'retire_number', 'unretire_number']).describe('induct 授勋 / retire_number 封存号码 / unretire_number 解封传承'),
+    playerId: z.string().min(1).optional().describe('induct / retire_number 时必填的球员 ID'),
+    number: z.number().int().min(0).max(99).optional().describe('retire_number 可选指定号码，unretire_number 必填要解封的号码'),
+    tribute: z.string().max(40).optional().describe('induct 可选致敬词（≤40 字）'),
+    note: z.string().max(32).optional().describe('retire_number 可选封存寄语（≤32 字）'),
+  }, (args) => action('hall_of_fame_action', args))
+
+  register('tour_action', '操作 S6 传奇超级联赛与单场演练', '操作 S6 单人挑战「传奇超级联赛」（mode="superLeague"）或「单场演练」（mode="sparring"），含报名/开练（begin）、调阵（lineup）、推演/节点换人与心态（play）、提前结束（quit）。当前状态、可用俱乐部槽位与版本见 get_state.pve.tours。', {
+    tour: z.object({
+      mode: z.enum(['superLeague', 'sparring']).describe('superLeague 传奇超级联赛正式赛 / sparring 单场演练'),
+      type: z.enum(['begin', 'lineup', 'play', 'quit']).describe('begin 报名开练 / lineup 调阵 / play 踢比赛或节点微调 / quit 结束本次挑战'),
+      season: z.number().int().min(1).optional().describe('可选赛季号（省略时服务端自动使用当前 tours.season）'),
+      revision: z.number().int().min(0).optional().describe('可选乐观版本号（省略时服务端自动使用当前 tours.revision）'),
+      slot: z.number().int().min(0).max(10).optional().describe('sparring begin 时选择的传奇豪门槽位（来自 get_state.pve.tours.clubs[].slot）'),
+      players: z.array(z.string().min(1)).optional().describe('begin 时报名的 23 人大名单球员 ID（至少 2 名门将）'),
+      formation: formationIdSchema.optional(),
+      style: z.string().min(1).optional(),
+      plan: z.string().min(1).optional(),
+      lineup: z.array(z.string().min(1)).optional().describe('首发 11 人球员 ID 列表'),
+      corner: z.string().min(1).optional(),
+      penalty: z.string().min(1).optional(),
+      freeKick: z.string().min(1).optional(),
+      segment: z.boolean().optional().describe('play 时是否按 30/60 分钟节点分段停顿'),
+      mentality: z.enum(['attack', 'balanced', 'defend']).optional(),
+      out: z.string().min(1).optional().describe('节点换下球员 ID'),
+      sub: z.string().min(1).optional().describe('节点换上球员 ID'),
+    }),
+  }, (args) => action('tour_action', args))
 
   register('get_classic_cup', '查看 S5 02 经典国家队杯状态', '读取当前赛季 02 经典国家队杯的报名窗口、每轮开球时间与固定球场环境（environments）、己方已选国家队阵容/体能/伤停（own）、分桌小组积分榜（standings）、淘汰赛赛程（table）及下场对手公开阵容（opponent）。', {}, () => action('get_classic_cup'))
 
