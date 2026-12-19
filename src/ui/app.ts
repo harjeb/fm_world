@@ -3399,7 +3399,13 @@ document.addEventListener('click', async (event) => {
       break
     }
     case 'ffp-compliance-reset': {
-      if (!window.confirm('提交主动降帽整改将清除近期 4 轮 CA 峰值记忆，并锁定超帽调节球员 6 轮不可再升卡（每季限 2 次）。确定提交？')) break
+      if (!await confirmModal({
+        kicker: 'FFP 主动降帽整改',
+        title: '确定提交主动降帽整改？',
+        message: '提交后将清除近期 4 轮 CA 峰值记忆，并锁定超帽调节球员 6 轮不可再升卡（每季限 2 次）。',
+        confirmText: '确定提交',
+        confirmTone: 'primary',
+      })) break
       try {
         if (isOnlineMode()) {
           const next = await executeFfpComplianceResetOnline()
@@ -3759,9 +3765,17 @@ document.addEventListener('click', async (event) => {
     case 'loan-in-player': {
       const teamId = actionEl.dataset.team ?? ''
       if (!teamId || !playerId) break
-      if (!window.confirm('确认向该俱乐部申请赛季租借该球员（按对方级别承担 50–100% 周薪，赛季末自动归队）？')) break
+      if (!await confirmModal({
+        kicker: '球员租入确认',
+        title: '确认向该俱乐部申请赛季租借？',
+        message: '租入后按 75% 承担周薪并承诺主力轮换定位，赛季末自动归队（若产生租借费将直接扣除）。',
+        confirmText: '确认租入',
+        confirmTone: 'primary',
+      })) break
       try {
         if (isOnlineMode()) {
+          ui.notice = '正在申请租借，请稍候…'
+          render()
           const next = await loanActionOnline({ action: 'loan-in', teamId, playerId, wageShare: 0.75, promisedRole: 'first-team' })
           applyOnlineGame(next, '租借完成！球员已加入你的阵容，赛季末归队。')
           void refreshAITransferMarket()
@@ -4466,7 +4480,13 @@ document.addEventListener('click', async (event) => {
       const player = game.roster.find(p => p.id === playerId)
       if (!player) break
       const floorPrice = suggestedPrice(game, player)
-      if (typeof window.confirm === 'function' && !window.confirm(`确认以 9 折系统保底价 ${floorPrice.toLocaleString()} 快速挂牌出售 ${player.name}？（下一轮自动成交，成交后个人卡会销毁）`)) break
+      if (!await confirmModal({
+        kicker: '9 折系统保底速卖',
+        title: `确认以 ${floorPrice.toLocaleString()} 快速挂牌 ${player.name}？`,
+        message: '下一轮结算自动成交，成交后该球员个人培养卡会永久销毁。',
+        confirmText: '确认速卖',
+        confirmTone: 'danger',
+      })) break
       const result = listPlayer(game, playerId, floorPrice)
       if (result.ok) persist()
       showNotice(result.ok ? `已按 9 折保底价 ${floorPrice.toLocaleString()} 挂牌 ${player.name}，下一轮自动成交。` : `速卖失败：${result.error ?? '未知错误'}`)
