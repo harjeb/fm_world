@@ -37,7 +37,7 @@ import { aiAcquisitionCapValue, marketValuation } from '../../game/market-valuat
 import { basePlayerMarketValue } from '../../game/pricing.ts'
 import { AI_MIN_SQUAD, MIN_SQUAD } from '../../game/squad.ts'
 import { economyOf } from '../../game/economy.ts'
-import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, PLAYER_LISTING_BID_COUNTDOWN_MS, PLAYER_LISTING_DURATION_MS, committedFunds, leadingBid, marketListingLockRemaining, minimumBid, playerListingPriceRange } from '../../game/auction.ts'
+import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, PLAYER_LISTING_BID_COUNTDOWN_MS, PLAYER_LISTING_DURATION_MS, auctionReservation, committedFunds, leadingBid, marketListingLockRemaining, minimumBid, playerListingPriceRange } from '../../game/auction.ts'
 import { traitEffectText } from '../../game/data/skill-effects.ts'
 import { traitNameOf } from '../../game/data/star-traits.ts'
 import { SQUAD_LIMIT, aiTransferOffers, bestMarketValue, freeAgentAsking, saleChance, suggestedPrice, transferWindowOpen } from '../../game/market.ts'
@@ -342,7 +342,7 @@ function marketTab(): string {
 function auctionTab(): string {
   const economy = economyOf(game)
   const me = onlineState.user?.id ?? ''
-  const committed = committedFunds(marketState.auctions, me)
+  const { totalCost: committed, spentAfter } = auctionReservation(game, marketState.auctions, me)
   const boardTransfer = isBoardBudgetActive(game) ? Math.max(0, game.board!.current!.transferBudget) : 0
   const totalAvailable = boardTransfer + economy.balance - committed
   const canTrade = transferWindowOpen(game) && (!game.activeMatch || !!game.activeMatch.context.isLeague)
@@ -416,11 +416,10 @@ function auctionTab(): string {
   const pageSize = 20
   const pages = Math.max(1, Math.ceil(agents.length / pageSize))
   ui.clubPage = Math.min(ui.clubPage, pages - 1)
-  const spentThisSeason = seasonTransferSpendOf(game)
   const rows = agents.slice(ui.clubPage * pageSize, ui.clubPage * pageSize + pageSize).map(({ player, ca, price: opening }) => {
     const isRegular = !player.starKey && !isTsubasaPlayer(player)
     const retiring = isRetiringThisSeason(game, player)
-    const openingTax = computeBuyerTransferTax({ amount: opening, tier: game.season?.tier, spentBefore: spentThisSeason })
+    const openingTax = computeBuyerTransferTax({ amount: opening, tier: game.season?.tier, spentBefore: spentAfter })
     const disabledReason = retiring
       ? retiringLockReason(player)
       : opening <= 0
@@ -811,7 +810,7 @@ function boardBudgetStrip(): string {
   if (!isBoardBudgetActive(game)) return ''
   const mandate = game.board!.current!
   const economy = economyOf(game)
-  const committed = isOnlineMode() ? committedFunds(marketState.auctions, onlineState.user?.id ?? '') : 0
+  const committed = isOnlineMode() ? committedFunds(marketState.auctions, onlineState.user?.id ?? '', undefined, game) : 0
   const transferPool = Math.max(0, mandate.transferBudget)
   const totalAvail = Math.max(0, transferPool + economy.balance - committed)
   const wages = worldWageBill(game)

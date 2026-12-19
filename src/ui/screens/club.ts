@@ -428,7 +428,7 @@ function boardTab(): string {
     const crossStatus = evaluateClubCupStage(game.world?.seasonCups, clubIds, 'cross')
     const crossBonus = crossStatus.cupPresent ? effectiveCrossCupBonus(m.tier, crossStatus.stage, currentFocus) : 0
 
-    const committed = isOnlineMode() ? committedFunds(marketState.auctions, onlineState.user?.id ?? '') : 0
+    const committed = isOnlineMode() ? committedFunds(marketState.auctions, onlineState.user?.id ?? '', undefined, game) : 0
     const ffpEval = ffpUnified ? previewGameFfp(game, isOnlineMode() ? onlineState.user?.id : undefined) : null
     const bounds = boardSliderBounds(game, committed)
     const effectiveCap = boardEffectiveWageCap(game) ?? m.wageCap

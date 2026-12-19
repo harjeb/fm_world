@@ -13,7 +13,7 @@ import { worldTransferTeams, type ClubPreview } from '../../game/world.ts'
 import { conferenceLabel } from '../../game/data/world-clubs.ts'
 import { aiTransferMarket, cachedPlayerCareer, isOnlineMode, marketState, onlineState, publicConfig, registrationClubs, serverNow } from '../../online.ts'
 import { currentEnergy } from '../../game/energy.ts'
-import { AUCTION_EXTEND_MS, auctionRaiseFee, committedFunds } from '../../game/auction.ts'
+import { AUCTION_EXTEND_MS, auctionRaiseFee, bidFunding } from '../../game/auction.ts'
 import { checkWageCapForAmount, checkWageCapForSigning, transferBudgetAvailable } from '../../game/board.ts'
 import { previewClubSigning } from '../../game/market.ts'
 import { releaseChance, sellerSquadError, SQUAD_STATUS_LABELS } from '../../game/transfer-rules.ts'
@@ -643,9 +643,10 @@ export function renderNegotiationOverlay(): string {
 
   const balance = economyOf(game).balance
   const boardTransfer = transferBudgetAvailable(game)
-  const committed = draft.kind === 'bid' && isOnlineMode() ? committedFunds(marketState.auctions, onlineState.user?.id ?? '', draft.playerId) : 0
-  const cashCost = draft.kind === 'bid'
-    ? draft.offer
+  const bid = draft.kind === 'bid' ? bidFunding(game, marketState.auctions, onlineState.user?.id ?? '', draft.playerId, draft.offer) : undefined
+  const committed = bid?.committed ?? 0
+  const cashCost = bid
+    ? bid.cost
     : stage === 'club'
       ? upfront
       : (draft.kind === 'pre-contract' ? offeredSigningFee : upfront + offeredSigningFee)
@@ -705,6 +706,7 @@ export function renderNegotiationOverlay(): string {
         <label for="nego-offer">${draft.isProxyBid ? '代理心理上限（系统自动按最小增幅领跑至此封顶）' : '出价'}（最低 ${draft.asking.toLocaleString()}，${fundingLabel}）</label>
         <input id="nego-offer" type="number" min="${draft.asking}" step="1000" value="${draft.offer}" data-nego-offer>
       </div>
+      <p class="hint">含税预留 ${cashCost.toLocaleString()} · 其他竞拍已占 ${committed.toLocaleString()}，成交时按实际价格计税。</p>
       <label class="check-field"><input type="checkbox" data-nego-proxy ${draft.isProxyBid ? 'checked' : ''}>启用「代理最高封顶自动跟价」模式</label>`
     : stage === 'club'
       ? `${clubPreview ? `<div class="nego-club">
@@ -773,7 +775,7 @@ export function renderNegotiationOverlay(): string {
         ${draft.kind !== 'bid' ? `<div class="nego-chance ${chance >= 99 ? 'good' : chance >= 50 ? 'warn' : 'bad'}"><span>${stage === 'club' ? '俱乐部接受度' : '球员条款满足度'}</span><b>${chance.toFixed(0)}%</b><span class="nego-bar"><i style="width:${Math.min(100, chance)}%"></i></span></div>` : ''}
         ${stage === 'player' && draft.kind !== 'bid' && terms.chance < 0.99 ? `<ul class="nego-reasons">${reasons}</ul>` : ''}
         ${draft.message ? `<p class="warn-text">${esc(draft.message)}</p>` : ''}
-        ${!canPay ? `<p class="warn-text small">${boardTransfer > 0 ? '转会预算与余额合计' : '余额'}不够本次首付/签字费现金。</p>` : ''}
+        ${!canPay ? `<p class="warn-text small">${boardTransfer > 0 ? '转会预算与余额合计' : '余额'}${bid ? '不足以覆盖含税出价。' : '不够本次首付/签字费现金。'}</p>` : ''}
         ${!wageCheck.ok ? `<p class="warn-text small">${esc(wageCheck.error)}</p>` : ''}
         <div class="btn-row">
           ${stage === 'club' && draft.kind === 'club'

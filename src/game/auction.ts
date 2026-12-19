@@ -10,7 +10,7 @@ import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { FFP_START_SEASON, breakYouthLoyalty, creditFfpRecycledCap, ffpTransferRestrictionError } from './ffp.ts'
 import { recordTransfer } from './transfer-news.ts'
-import { antiFlipCapForPlayer, applySolidarityTax, computeBuyerTransferTax, recordSeasonTransferSpend, requiredFreeSigningFee, seasonTransferSpendOf } from './transfer-rules.ts'
+import { antiFlipCapForPlayer, applySolidarityTax, computeBuyerTransferTax, creditSeasonTransferSale, recordSeasonTransferSpend, requiredFreeSigningFee, seasonTransferSpendOf } from './transfer-rules.ts'
 import { isYouthTrainee, youthTransferBlocked } from './youth.ts'
 import type { GameState, MarketReport, Player } from './types.ts'
 
@@ -241,14 +241,53 @@ export function minimumBid(player: Player, auction?: Auction | null): number {
   return minimumBidFromValue(basePlayerMarketValue(player), auction)
 }
 
-/** 这个账号正领先的出价一共占了多少钱（含代理封顶预留）；一笔钱不能同时拿去竞拍两个人。 */
-export function committedFunds(auctions: Auction[], accountId: string, except?: string): number {
-  return auctions.reduce((sum, auction) => {
-    if (auction.playerId === except || !auction.bids.length) return sum
+// Stamp duty is per player, but all leading bids share one seasonal allowance.
+export function auctionReservation(game: GameState | undefined, auctions: Auction[], accountId: string, except?: string) {
+  let spentAfter = game ? seasonTransferSpendOf(game) : 0
+  let totalCost = 0
+  for (const auction of auctions) {
+    if (auction.playerId === except || !auction.bids.length) continue
     const lead = leadingBid(auction)
-    if (lead.accountId !== accountId) return sum
-    return sum + Math.max(lead.amount, lead.maxBid ?? lead.amount)
-  }, 0)
+    if (lead.accountId !== accountId) continue
+    const amount = Math.max(lead.amount, lead.maxBid ?? 0)
+    const tax = computeBuyerTransferTax({ amount, tier: game?.season.tier, spentBefore: spentAfter })
+    totalCost += tax.totalCost
+    spentAfter = tax.spentAfter
+  }
+  return { totalCost, spentAfter }
+}
+
+export function committedFunds(auctions: Auction[], accountId: string, except?: string, game?: GameState): number {
+  return auctionReservation(game, auctions, accountId, except).totalCost
+}
+
+export function bidFunding(game: GameState, auctions: Auction[], accountId: string, playerId: string, amount: number) {
+  // Raising a proxy replaces its old commitment rather than adding a second one.
+  const reserved = auctionReservation(game, auctions, accountId, playerId)
+  const tax = computeBuyerTransferTax({ amount, tier: game.season.tier, spentBefore: reserved.spentAfter })
+  return { committed: reserved.totalCost, cost: tax.totalCost }
+}
+
+function checkBidFunding(game: GameState, auctions: Auction[], accountId: string, playerId: string, amount: number) {
+  const { cost, committed } = bidFunding(game, auctions, accountId, playerId, amount)
+  return checkTransferBudget(game, cost, committed)
+}
+
+function winningBidCost(game: GameState, amount: number): number {
+  return computeBuyerTransferTax({ amount, tier: game.season.tier, spentBefore: seasonTransferSpendOf(game) }).totalCost
+}
+
+function canSettleBid(game: GameState, auctions: Auction[], auction: Auction, bid: AuctionBid): boolean {
+  // An outbid player released this reservation and may have committed it elsewhere.
+  if (leadingBid(auction).accountId !== bid.accountId) {
+    return checkBidFunding(game, auctions, bid.accountId, auction.playerId, bid.amount).ok
+  }
+  return checkTransferBudget(game, winningBidCost(game, bid.amount)).ok
+}
+
+function payWinningBid(game: GameState, amount: number): void {
+  spendTransferFunds(game, winningBidCost(game, amount))
+  recordSeasonTransferSpend(game, amount)
 }
 
 const leadingCount = (auctions: Auction[], accountId: string, except?: string) =>
@@ -297,11 +336,9 @@ export function placeBid(market: FreeMarket, game: GameState, accountId: string,
   const minimum = minimumBid(player, auction)
   if (minimum <= 0) return fail('球员估值无效')
   if (amount < minimum) return fail(`出价至少 ${minimum.toLocaleString()}`)
-  const committed = committedFunds(market.auctions, accountId, playerId)
   const wageCheck = checkWageCapForSigning(game, player)
   if (!wageCheck.ok) return fail(wageCheck.error)
-  const bidTax = computeBuyerTransferTax({ amount, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })
-  const budgetCheck = checkTransferBudget(game, bidTax.totalCost, committed, 0)
+  const budgetCheck = checkBidFunding(game, market.auctions, accountId, playerId, amount)
   if (!budgetCheck.ok) return fail(budgetCheck.error)
   const bid: AuctionBid = { accountId, club: game.clubName, amount, at: now }
   if (!auction) {
@@ -333,9 +370,7 @@ export function placeProxyBid(market: FreeMarket, game: GameState, accountId: st
   if (minimum <= 0) return fail('球员估值无效')
   const wageCheck = checkWageCapForSigning(game, player)
   if (!wageCheck.ok) return fail(wageCheck.error)
-  const committed = committedFunds(market.auctions, accountId, playerId)
-  const proxyTax = computeBuyerTransferTax({ amount: maxBid, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })
-  const budgetCheck = checkTransferBudget(game, proxyTax.totalCost, committed, 0)
+  const budgetCheck = checkBidFunding(game, market.auctions, accountId, playerId, maxBid)
   if (!budgetCheck.ok) return fail(budgetCheck.error)
 
   if (!auction) {
@@ -456,7 +491,7 @@ export function settleAuctions(market: FreeMarket, gameOf: (accountId: string) =
             const buyerGame = gameOf(bid.accountId)
             return !!buyerGame
               && !buyerGame.roster.some((item) => item.id === auction.playerId)
-              && checkTransferBudget(buyerGame, bid.amount).ok
+              && canSettleBid(buyerGame, market.auctions, auction, bid)
               && !ffpTransferRestrictionError(buyerGame, { incoming: listing.player })
               && checkWageCapForSigning(buyerGame, listing.player).ok
           })
@@ -479,6 +514,7 @@ export function settleAuctions(market: FreeMarket, gameOf: (accountId: string) =
         const sellerEco = economyOf(sellerGame)
         sellerEco.balance += net
         creditTransferSale(sellerGame, net)
+        creditSeasonTransferSale(sellerGame, net)
         const freshPlayer = untrainedPlayer(sellerPlayer)
         breakYouthLoyalty(freshPlayer)
         freshPlayer.contract = undefined
@@ -492,7 +528,7 @@ export function settleAuctions(market: FreeMarket, gameOf: (accountId: string) =
           ai!.sign(clubId, freshPlayer, eligible.amount, auction)
         } else {
           const buyerGame = gameOf(eligible.accountId)!
-          spendTransferFunds(buyerGame, eligible.amount)
+          payWinningBid(buyerGame, eligible.amount)
           joinRoster(buyerGame, freshPlayer, eligible.amount, false)
           const joined = buyerGame.roster.find((item) => item.id === freshPlayer.id)
           if (joined?.acquiredMeta) joined.acquiredMeta.marketListedLockUntil = now + PLAYER_LISTING_BUY_LOCK_MS
@@ -534,8 +570,7 @@ export function settleAuctions(market: FreeMarket, gameOf: (accountId: string) =
         && ai.canSign(clubId, player, auction, bid)
       const game = gameOf(bid.accountId)
       if (!game) return false
-      const settleTax = computeBuyerTransferTax({ amount: bid.amount, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })
-      return checkTransferBudget(game, settleTax.totalCost).ok
+      return canSettleBid(game, market.auctions, auction, bid)
         && (!player || (!ffpTransferRestrictionError(game, { incoming: player }) && checkWageCapForSigning(game, player).ok))
     })
     const busy = eligible && !isAIBid(eligible.accountId) ? gameOf(eligible.accountId)?.activeMatch : undefined
@@ -548,9 +583,7 @@ export function settleAuctions(market: FreeMarket, gameOf: (accountId: string) =
         ai!.sign(clubId, player, eligible.amount, auction)
       } else {
         const game = gameOf(eligible.accountId)!
-        const settleTax = computeBuyerTransferTax({ amount: eligible.amount, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })
-        spendTransferFunds(game, settleTax.totalCost)
-        recordSeasonTransferSpend(game, eligible.amount)
+        payWinningBid(game, eligible.amount)
         joinRoster(game, player, eligible.amount, false)
         const joined = game.roster.find((item) => item.id === player.id)
         if (joined?.acquiredMeta) joined.acquiredMeta.marketListedLockUntil = now + PLAYER_LISTING_BUY_LOCK_MS

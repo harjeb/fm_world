@@ -3519,6 +3519,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return pool
   }
 
+  function reservedAuctionFunds(account: Account): number {
+    return committedFunds(market.auctions, account.id, undefined, account.game)
+  }
+
   function bidFor(account: Account, playerId: unknown, amount: unknown): BidResult {
     if (typeof playerId !== 'string' || !playerId) return { ok: false, error: '无效的球员 ID' }
     if (account.game.activeMatch && !account.game.activeMatch.context.isLeague) return { ok: false, error: '比赛进行中不能出价' }
@@ -6779,7 +6783,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         transferGame: () => transferSnapshot(agentAccount),
         scoutGame: () => scoutingSnapshot(agentAccount),
         resolveScoutPlayer: resolveSharedPlayer,
-        committedAuctions: () => committedFunds(market.auctions, agentAccount.id),
+        committedAuctions: () => reservedAuctionFunds(agentAccount),
         clubId: () => ownedClubId(agentAccount),
         accountId: agentAccount.id,
         teamsById: () => sharedWorld.teams,
@@ -7161,7 +7165,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           const t = now()
           const expConfig = SCOUT_EXPEDITION_LEVELS.find((item) => item.level === body.level)
           const expFee = expConfig ? effectiveScoutFee(agentAccount.game, expConfig.fee) : undefined
-          const committedFromBalance = Math.max(0, committedFunds(market.auctions, agentAccount.id) - transferBudgetAvailable(agentAccount.game))
+          const committedFromBalance = Math.max(0, reservedAuctionFunds(agentAccount) - transferBudgetAvailable(agentAccount.game))
           if (expFee !== undefined && economyOf(agentAccount.game).balance - committedFromBalance < expFee) {
             await sendJson(400, { ok: false, error: '可用余额不足，其他领先的竞拍已占用部分资金', revision: agentAccount.revision, game: agentState() }, true)
             return
@@ -8486,7 +8490,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!player || account.game.roster.some(p => p.id === playerId)) return json(res, 400, { error: '球员不在指定的球探目标中' })
       const baseFee = SCOUT_LEVELS.find(item => item.level === level)?.fee
       const fee = baseFee !== undefined ? effectiveScoutFee(account.game, baseFee) : undefined
-      const committedFromBalance = Math.max(0, committedFunds(market.auctions, account.id) - transferBudgetAvailable(account.game))
+      const committedFromBalance = Math.max(0, reservedAuctionFunds(account) - transferBudgetAvailable(account.game))
       if (fee !== undefined && economyOf(account.game).balance - committedFromBalance < fee) {
         return json(res, 400, { error: '可用余额不足，其他领先的竞拍已占用部分资金' })
       }
@@ -8551,7 +8555,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       const expConfig = SCOUT_EXPEDITION_LEVELS.find((item) => item.level === level)!
       const expFee = effectiveScoutFee(account.game, expConfig.fee)
-      const committedFromBalance = Math.max(0, committedFunds(market.auctions, account.id) - transferBudgetAvailable(account.game))
+      const committedFromBalance = Math.max(0, reservedAuctionFunds(account) - transferBudgetAvailable(account.game))
       if (economyOf(account.game).balance - committedFromBalance < expFee) {
         return json(res, 400, { error: '可用余额不足，其他领先的竞拍已占用部分资金' })
       }
@@ -9023,7 +9027,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             ...(tier ? { tier } : {}),
             ...(focus ? { focus } : {}),
             ...(body.lock === true ? { lock: true } : {}),
-            committedAuctions: committedFunds(market.auctions, account.id),
+            committedAuctions: reservedAuctionFunds(account),
             clubId: ownedClubId(account),
             teamsById: sharedWorld.teams,
             ratingsById: boardRatingsByClubId(),
@@ -9039,7 +9043,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
       } else if (url.pathname === '/api/board/slider') {
         if (typeof body.transferDelta !== 'number' || !Number.isSafeInteger(body.transferDelta)) return json(res, 400, { error: '预算调整额度必须是整数' })
-        outcome = adjustBoardBudgetSlider(game, body.transferDelta, committedFunds(market.auctions, account.id))
+        outcome = adjustBoardBudgetSlider(game, body.transferDelta, reservedAuctionFunds(account))
       } else if (url.pathname === '/api/club/position-complex/upgrade') {
         const wing = typeof body.wing === 'string' ? body.wing : ''
         if (!isPositionFacilityId(wing)) return json(res, 400, { error: '无效的专项训练场馆' })
