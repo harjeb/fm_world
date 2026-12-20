@@ -850,8 +850,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     upgradeNamedKeeper(player)
   }
   // Clients cache the free-player pool by market version.
-  if (sharedWorld.positionProfilesVersion !== 4 || sharedWorld.keeperProfilesVersion !== 1) {
-    sharedWorld.positionProfilesVersion = 4
+  if (sharedWorld.positionProfilesVersion !== 5 || sharedWorld.keeperProfilesVersion !== 1) {
+    sharedWorld.positionProfilesVersion = 5
     sharedWorld.keeperProfilesVersion = 1
     sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
   }
