@@ -237,12 +237,36 @@ it('S6 绿茵牌局天梯排行接口返回全服所有真实玩家排名（含�
       body: JSON.stringify({ action: 'pitch_cards_start', mode: 'ranked', baseRevision: g1.revision }),
     })
     expect(start1.status).toBe(200)
-    const started1 = await start1.json() as { revision: number }
+    const started1 = await start1.json() as { revision: number; game: GameState }
+    // 进行中的牌局不允许关闭结算画面
+    const earlyDismiss = await fetch(`${base}/api/season-events/action`, {
+      method: 'POST', headers: u1.headers,
+      body: JSON.stringify({ action: 'pitch_cards_dismiss_match', baseRevision: started1.revision }),
+    })
+    expect(earlyDismiss.status).toBe(400)
+
     const forfeit1 = await fetch(`${base}/api/season-events/action`, {
       method: 'POST', headers: u1.headers,
       body: JSON.stringify({ action: 'pitch_cards_forfeit', baseRevision: started1.revision }),
     })
     expect(forfeit1.status).toBe(200)
+    const forfeited1 = await forfeit1.json() as { revision: number; game: GameState }
+    expect(forfeited1.game.seasonEvents?.pitchCards?.activeMatch?.ended).toBe(true)
+    expect(forfeited1.game.seasonEvents?.pitchCards?.lastSummary).toBeTruthy()
+
+    // 关闭结算画面后服务端永久清理 activeMatch，但保留 lastSummary
+    const dismiss1 = await fetch(`${base}/api/season-events/action`, {
+      method: 'POST', headers: u1.headers,
+      body: JSON.stringify({ action: 'pitch_cards_dismiss_match', baseRevision: forfeited1.revision }),
+    })
+    expect(dismiss1.status).toBe(200)
+    const dismissed1 = await dismiss1.json() as { dismissed?: boolean; game: GameState }
+    expect(dismissed1.dismissed).toBe(true)
+    expect(dismissed1.game.seasonEvents?.pitchCards?.activeMatch).toBeUndefined()
+    expect(dismissed1.game.seasonEvents?.pitchCards?.lastSummary).toBeTruthy()
+    const reloaded1 = await (await fetch(`${base}/api/game`, { headers: u1.headers })).json() as { game: GameState }
+    expect(reloaded1.game.seasonEvents?.pitchCards?.activeMatch).toBeUndefined()
+    expect(reloaded1.game.seasonEvents?.pitchCards?.lastSummary).toBeTruthy()
 
     // u2 和 u3 从未进入过绿茵牌局，排行榜仍必须完整包含全部 3 名玩家
     const res = await fetch(`${base}/api/season-events/pitch-cards/leaderboard`, { headers: u2.headers })
@@ -266,6 +290,47 @@ it('S6 绿茵牌局天梯排行接口返回全服所有真实玩家排名（含�
     expect(body.leaderboard.entries.some((e) => e.accountId === u2.id && e.isSelf === true)).toBe(true)
     expect(body.leaderboard.entries.some((e) => e.accountId === u3.id)).toBe(true)
     expect(body.leaderboard.myRank).toBe(body.leaderboard.entries.find((e) => e.accountId === u2.id)?.rank)
+
+    // 验证 Agent API 活动接口（排行榜、图鉴、开局、手牌与三路战力、认输、清理结算）
+    const tokenRes = await fetch(`${base}/api/agent/token`, { method: 'POST', headers: u2.headers })
+    expect(tokenRes.status).toBe(200)
+    const { token: agentToken } = await tokenRes.json() as { token: string }
+    const agentHeaders = { Authorization: `Bearer ${agentToken}`, 'Content-Type': 'application/json' }
+    const agentPost = (payload: object) => fetch(`${base}/api/agent/action`, { method: 'POST', headers: agentHeaders, body: JSON.stringify(payload) })
+
+    const lbAgent = await (await agentPost({ action: 'get_pitch_cards_leaderboard' })).json() as { ok: boolean; result: { totalPlayers: number; myRank: number | null } }
+    expect(lbAgent.ok).toBe(true)
+    expect(lbAgent.result.totalPlayers).toBe(3)
+    expect(lbAgent.result.myRank).toBe(body.leaderboard.myRank)
+
+    const catAgent = await (await agentPost({ action: 'get_pitch_cards_catalog' })).json() as { ok: boolean; result: { cards: Array<{ id: string; cost: number; power: number }> } }
+    expect(catAgent.ok).toBe(true)
+    expect(catAgent.result.cards.length).toBeGreaterThan(50)
+
+    const agentStart = await (await agentPost({ action: 'season_event_action', event: { action: 'pitch_cards_start', mode: 'ranked' } })).json() as {
+      ok: boolean
+      game: { seasonEvents: { pitchCards: { state: { activeMatch: { laneScores: number[][]; opponentMmr: number | null; opponentIsHuman: boolean; player: { handCards: Array<{ id: string; cost: number }> } } | null } } } }
+    }
+    expect(agentStart.ok).toBe(true)
+    const am = agentStart.game.seasonEvents.pitchCards.state.activeMatch!
+    expect(am.laneScores).toHaveLength(3)
+    expect(typeof am.opponentIsHuman).toBe('boolean')
+    expect(am.player.handCards.length).toBeGreaterThan(0)
+
+    const agentForfeit = await (await agentPost({ action: 'season_event_action', event: { action: 'pitch_cards_forfeit' } })).json() as {
+      ok: boolean
+      game: { seasonEvents: { pitchCards: { state: { lastSummary: { mode: string } | null } } } }
+    }
+    expect(agentForfeit.ok).toBe(true)
+    expect(agentForfeit.game.seasonEvents.pitchCards.state.lastSummary?.mode).toBe('ranked')
+
+    const agentDismiss = await (await agentPost({ action: 'season_event_action', event: { action: 'pitch_cards_dismiss_match' } })).json() as {
+      ok: boolean
+      game: { seasonEvents: { pitchCards: { state: { activeMatch: unknown; lastSummary: unknown } } } }
+    }
+    expect(agentDismiss.ok).toBe(true)
+    expect(agentDismiss.game.seasonEvents.pitchCards.state.activeMatch).toBeNull()
+    expect(agentDismiss.game.seasonEvents.pitchCards.state.lastSummary).toBeTruthy()
   } finally {
     await app.shutdown()
     rmSync(dir, { recursive: true, force: true })

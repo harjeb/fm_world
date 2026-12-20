@@ -72,17 +72,24 @@ import {
   seasonTransferSpendOf,
 } from '../src/game/transfer-rules.ts'
 import {
+  COACH_STYLE_LABELS,
   PITCH_CARDS,
   PITCH_CARDS_DECK_SIZE,
+  PITCH_CARDS_INITIAL_MMR,
   PITCH_CARDS_MATCH_PACK_DAILY_LIMIT,
   PITCH_CARDS_MIN_SEASON,
   PITCH_CARDS_REWARD_BOOKS,
   PITCH_CARDS_TIERS,
   PITCH_CARD_DUST_CRAFT_COST,
+  PITCH_CARD_DUST_REFUND,
+  PITCH_CARD_PACK_RATES,
+  buildPitchCardLeaderboard,
   canClaimDailyPitchCardPacks,
   currentPitchCardTier,
   getDailyMatchPacksEarned,
   isPitchCardBookUnlocked,
+  laneScores,
+  maxCopiesForCard,
   pitchCardRankLabel,
 } from '../src/game/events/pitch-cards/index.ts'
 import { isRetiringThisSeason } from '../src/game/retirement.ts'
@@ -1165,6 +1172,8 @@ function seasonEventsView(game: GameState, now: number) {
           bookUnlocked: isPitchCardBookUnlocked(pc),
           bookChosen: pc.bookChosen ?? null,
           defenseReport: pc.defenseReport ?? { wins: 0, losses: 0, recentLogs: [] },
+          lastSummary: pc.lastSummary ?? null,
+          lastPackPulls: pc.lastPackPulls ?? [],
           activeMatch: active ? {
             matchId: active.matchId,
             mode: active.mode,
@@ -1173,6 +1182,9 @@ function seasonEventsView(game: GameState, now: number) {
             winner: active.winner ?? null,
             winReason: active.winReason ?? null,
             opponentGhostId: active.opponentGhostId,
+            opponentMmr: active.opponentMmr ?? null,
+            opponentIsHuman: active.opponentIsHuman ?? active.opponentGhostId.startsWith('ghost:'),
+            laneScores: laneScores(active, active.pending).map(([mine, opp]) => [mine, opp]),
             pending: active.pending.map((p) => ({ ...p })),
             reveals: active.reveals,
             // 防作弊：只公开己方手牌，对手未亮出的手牌与牌库仅返回张数。
@@ -1181,6 +1193,20 @@ function seasonEventsView(game: GameState, now: number) {
               deckName: active.sides[0].deckName,
               coachStyle: active.sides[0].coachStyle,
               hand: [...active.sides[0].hand],
+              handCards: active.sides[0].hand.map((id, index) => {
+                const c = PITCH_CARDS[id]
+                return {
+                  index,
+                  id,
+                  name: c.name,
+                  type: c.type,
+                  ...(c.pos ? { pos: c.pos } : {}),
+                  rarity: c.rarity,
+                  cost: c.cost,
+                  power: c.power,
+                  effect: c.effect,
+                }
+              }),
               deckCount: active.sides[0].deck.length,
               zones: active.sides[0].zones.map((z) => [...z]),
               score: active.sides[0].score,
@@ -2537,6 +2563,61 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
         : undefined
       const result = applySeasonEventAction(game, payload, now)
       return result.ok ? { ok: true, result } : result
+    }
+    case 'get_pitch_cards_catalog': {
+      return {
+        ok: true,
+        result: {
+          deckSize: PITCH_CARDS_DECK_SIZE,
+          packRates: PITCH_CARD_PACK_RATES,
+          craftCost: PITCH_CARD_DUST_CRAFT_COST,
+          dustRefund: PITCH_CARD_DUST_REFUND,
+          coachStyles: COACH_STYLE_LABELS,
+          cards: Object.values(PITCH_CARDS).map((c) => ({
+            id: c.id,
+            name: c.name,
+            type: c.type,
+            ...(c.pos ? { pos: c.pos } : {}),
+            rarity: c.rarity,
+            cost: c.cost,
+            power: c.power,
+            effect: c.effect,
+            desc: c.desc,
+            collectible: c.collectible !== false,
+            maxCopies: maxCopiesForCard(c),
+            craftCost: PITCH_CARD_DUST_CRAFT_COST[c.rarity],
+            dustRefund: PITCH_CARD_DUST_REFUND[c.rarity],
+          })),
+        },
+      }
+    }
+    case 'get_pitch_cards_leaderboard': {
+      const pc = game.seasonEvents?.seasonIndex === game.season.index ? game.seasonEvents.pitchCards : undefined
+      return {
+        ok: true,
+        result: buildPitchCardLeaderboard({
+          seasonIndex: game.season.index,
+          updatedAt: now,
+          rows: [{
+            accountId: options.accountId ?? 'local',
+            ...(options.clubId?.() ? { clubId: options.clubId() } : {}),
+            clubName: game.clubName || '我的俱乐部',
+            ...(game.season.tier ? { clubTier: game.season.tier } : {}),
+            mmr: pc && Number.isFinite(pc.mmr) ? Math.round(pc.mmr) : PITCH_CARDS_INITIAL_MMR,
+            peakMmr: pc && Number.isFinite(pc.peakMmr) ? Math.round(pc.peakMmr) : PITCH_CARDS_INITIAL_MMR,
+            ...(pc && currentPitchCardTier(pc) ? { ladderTier: currentPitchCardTier(pc) } : {}),
+            wins: pc ? Math.max(0, Math.floor(pc.wins ?? 0)) : 0,
+            losses: pc ? Math.max(0, Math.floor(pc.losses ?? 0)) : 0,
+            rankedGames: pc ? Math.max(0, Math.floor(pc.rankedGames ?? 0)) : 0,
+            streak: pc ? Math.floor(pc.streak ?? 0) : 0,
+            defenseWins: pc ? Math.max(0, Math.floor(pc.defenseReport?.wins ?? 0)) : 0,
+            defenseLosses: pc ? Math.max(0, Math.floor(pc.defenseReport?.losses ?? 0)) : 0,
+            ...(pc?.deckName ? { deckName: pc.deckName } : {}),
+            ...(pc?.coachStyle ? { coachStyle: pc.coachStyle } : {}),
+            isSelf: true,
+          }],
+        }),
+      }
     }
     case 'claim_achievement': {
       const id = text(body.id)

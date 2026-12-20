@@ -246,7 +246,8 @@ function showPitchCardRules(): void {
   dialog.showModal()
 }
 
-let dismissedMatchId: string | undefined
+let justFinishedMatchId: string | undefined
+let dismissingMatchId: string | undefined
 
 function renderLobby(ladder: PitchCardLadderState, isRankedOpen: boolean, now: number): string {
   const tier = currentPitchCardTier(ladder)
@@ -858,7 +859,7 @@ export function renderPitchCardsScreen(opts?: { showBackToEvents?: boolean }): s
           ? renderDeckBuilder(ladder)
           : pitchCardsUi.tab === 'rewards'
             ? renderRewardsTab(ladder, isRankedOpen)
-            : ladder.activeMatch && (!ladder.activeMatch.ended || dismissedMatchId !== ladder.activeMatch.matchId)
+            : ladder.activeMatch && (!ladder.activeMatch.ended || justFinishedMatchId === ladder.activeMatch.matchId)
               ? renderPitchArena(ladder.activeMatch, pitchCardsUi.selectedHandIndex)
               : renderLobby(ladder, isRankedOpen, now)
 
@@ -906,6 +907,30 @@ async function dispatchPitchCardsAction(
   return { ok: true }
 }
 
+async function dismissEndedPitchCardMatch(commitOffline: OfflineCommitFn): Promise<void> {
+  const active = game.seasonEvents?.pitchCards?.activeMatch
+  if (!active?.ended) return
+  if (dismissingMatchId === active.matchId) return
+  dismissingMatchId = active.matchId
+  try {
+    await dispatchPitchCardsAction({ action: 'pitch_cards_dismiss_match' }, commitOffline)
+  } catch {
+    // 网络抖动时不影响退出结算画面，下次开局会自动覆盖旧终局。
+  } finally {
+    if (dismissingMatchId === active.matchId) dismissingMatchId = undefined
+  }
+}
+
+export function leavePitchCardsScreen(commitOffline: OfflineCommitFn): void {
+  const active = game.seasonEvents?.pitchCards?.activeMatch
+  const hadJustFinished = Boolean(justFinishedMatchId && active?.ended && active.matchId === justFinishedMatchId)
+  justFinishedMatchId = undefined
+  resetPlaySelection()
+  if (hadJustFinished) {
+    void dismissEndedPitchCardMatch(commitOffline)
+  }
+}
+
 export async function handlePitchCardsUiAction(
   action: string,
   el: HTMLElement,
@@ -936,9 +961,10 @@ export async function handlePitchCardsUiAction(
     return true
   }
   if (action === 'pc-lobby') {
-    dismissedMatchId = game.seasonEvents?.pitchCards?.activeMatch?.matchId
+    justFinishedMatchId = undefined
     resetPlaySelection()
     leaderboardFetchedAt = 0
+    await dismissEndedPitchCardMatch(commitOffline)
     if (isOnlineMode()) void refreshPitchCardsLeaderboard(true)
     return true
   }
@@ -948,8 +974,13 @@ export async function handlePitchCardsUiAction(
   if (action === 'pc-switch-tab') {
     const tab = el.dataset.tab as PitchCardsTab | undefined
     if (tab === 'play' || tab === 'leaderboard' || tab === 'packs' || tab === 'deck' || tab === 'rewards') {
+      const leavingEndedArena = tab !== 'play' && Boolean(game.seasonEvents?.pitchCards?.activeMatch?.ended)
       pitchCardsUi.tab = tab
       resetPlaySelection()
+      if (leavingEndedArena) {
+        justFinishedMatchId = undefined
+        void dismissEndedPitchCardMatch(commitOffline)
+      }
       if (tab === 'leaderboard' && isOnlineMode()) {
         await refreshPitchCardsLeaderboard(true)
       }
@@ -967,7 +998,11 @@ export async function handlePitchCardsUiAction(
   }
   if (action === 'pc-close-practice') {
     ui.pitchCardsPracticeOpen = false
+    justFinishedMatchId = undefined
     resetPlaySelection()
+    if (game.seasonEvents?.pitchCards?.activeMatch?.ended) {
+      void dismissEndedPitchCardMatch(commitOffline)
+    }
     return true
   }
   if (action === 'pc-cancel-select') {
@@ -1115,7 +1150,7 @@ export async function handlePitchCardsUiAction(
       else {
         resetPlaySelection()
         pitchCardsUi.tab = 'play'
-        dismissedMatchId = undefined
+        justFinishedMatchId = undefined
       }
     } catch (err) {
       ui.notice = err instanceof Error ? err.message : '开局失败'
@@ -1124,10 +1159,17 @@ export async function handlePitchCardsUiAction(
   }
   if (action === 'pc-forfeit') {
     try {
+      const prevMatchId = ladder.activeMatch && !ladder.activeMatch.ended ? ladder.activeMatch.matchId : undefined
       const res = await dispatchPitchCardsAction({ action: 'pitch_cards_forfeit' }, commitOffline)
+      if (res.ok) {
+        const after = game.seasonEvents?.pitchCards?.activeMatch
+        if (prevMatchId && after?.ended && after.matchId === prevMatchId) {
+          justFinishedMatchId = after.matchId
+        }
+        leaderboardFetchedAt = 0
+      }
       ui.notice = res.ok ? '已认输并结算本局。' : (res.error ?? '操作失败')
       resetPlaySelection()
-      if (res.ok) leaderboardFetchedAt = 0
     } catch (err) {
       ui.notice = err instanceof Error ? err.message : '操作失败'
     }
@@ -1148,11 +1190,14 @@ export async function handlePitchCardsUiAction(
   if (!match || match.ended) return true
   const send = async (move: PitchCardMove) => {
     try {
+      const prevMatchId = !lesson && !match.ended ? match.matchId : undefined
       const res = lesson ? applyPitchCardMove(lesson, 0, move)
         : await dispatchPitchCardsAction({ action: 'pitch_cards_move', move }, commitOffline)
       if (res.ok) {
         resetPlaySelection()
-        if (!lesson && game.seasonEvents?.pitchCards?.activeMatch?.ended) {
+        const after = !lesson ? game.seasonEvents?.pitchCards?.activeMatch : undefined
+        if (prevMatchId && after?.ended && after.matchId === prevMatchId) {
+          justFinishedMatchId = after.matchId
           leaderboardFetchedAt = 0
         }
       } else ui.notice = res.error ?? '操作失败'

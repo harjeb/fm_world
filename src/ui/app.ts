@@ -182,7 +182,7 @@ import { applyYouthAction, YOUTH_NAME_MAX, type YouthAction } from '../game/yout
 import { applyLoadedCupSeason, applyLoadedMatchRecords, inductHallOfFameOnline, loadCupSeasonOnline, loadMatchRecordOnline, refreshMatchSnapshotOnline, refreshPublicClub, retireShirtNumberOnline, seasonEventActionOnline, selectStyleImprintOnline, setShirtNumbersOnline, unretireShirtNumberOnline, youthActionOnline } from '../online.ts'
 import { renderChallenge } from './screens/challenge.ts'
 import { renderSeasonEvents } from './screens/events.ts'
-import { handlePitchCardsUiAction, refreshPitchCardsLeaderboard, shouldPollPitchCardsLeaderboard } from './screens/pitch-cards.ts'
+import { handlePitchCardsUiAction, leavePitchCardsScreen, refreshPitchCardsLeaderboard, shouldPollPitchCardsLeaderboard } from './screens/pitch-cards.ts'
 import { createRevealTimer } from './pitch-card-countdown.ts'
 import { installCardTilt } from './pitch-card-art.ts'
 import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, selectClassicSlot, setClassicPreview, shouldPollClassicView } from './screens/classic-cup.ts'
@@ -471,6 +471,9 @@ function go(screen: Screen): void {
   ui.mobileNavOpen = false
   ui.detailPlayerId = null
   ui.lineupSlot = null
+  if (ui.screen === 'events' && screen !== 'events') {
+    leavePitchCardsScreen(commitOfflineTransaction)
+  }
   ui.screen = screen
   if ((screen === 'youth' || screen === 'shop') && !isOnlineMode() && !sharedActionUnavailable()) settleYouth(game, Date.now())
   if (screen === 'home') ui.newsDivision = null

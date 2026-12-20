@@ -404,15 +404,19 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 ### 赛季活动（S6 绿茵牌局 / S5 02 经典国家队杯 / S4 星秀轮抽杯 / S3 十二码之夜）
 
 第 3 赛季起开放赛季活动，状态在 `state.seasonEvents` 返回：
-- **S6 起开放「绿茵牌局」（`featuredMode: "pitch_cards"`，`seasonEvents.pitchCards`）**：异步 6 回合三路（左 0 / 中 1 / 右 2）同时翻牌卡牌天梯，与俱乐部体力伤停完全隔离。`seasonEvents.pitchCards.state` 返回卡组、收藏、卡包、牌尘、MMR/段位（D–S）、每日免费包与胜场包进度、防守战报及当前对局 `activeMatch`（**防作弊原则：`activeMatch.opponent` 仅返回手牌/牌库张数与已翻开牌，绝不泄露对手未亮出手牌**）。
-  - 全部通过 `season_event_action`（参数放在 `event` 对象内）操作：
+- **S6 起开放「绿茵牌局」（`featuredMode: "pitch_cards"`，`seasonEvents.pitchCards`）**：异步 6 回合三路（左 0 / 中 1 / 右 2）同时翻牌卡牌天梯，与俱乐部体力伤停完全隔离。`seasonEvents.pitchCards.state` 返回卡组、收藏、卡包、牌尘、MMR/段位（D–S）、每日免费包与胜场包进度、防守战报、上局战报 `lastSummary` 及当前对局 `activeMatch`（含三路实时战力 `laneScores`、己方手牌明细 `player.handCards`、对手分段 `opponentMmr` 与是否真人牌组 `opponentIsHuman`；**防作弊原则：`activeMatch.opponent` 仅返回手牌/牌库张数与已翻开牌，绝不泄露对手未亮出手牌**）。
+  - 只读查询：
+    - `get_pitch_cards_leaderboard` — 返回当前赛季全服所有真实玩家的实时天梯排名（`totalPlayers`、`activePlayers`、`myRank`、`entries[]`）。
+    - `get_pitch_cards_catalog` — 返回全部卡牌的 `id / name / type / pos / rarity / cost / power / effect / desc / maxCopies / craftCost / dustRefund` 与抽卡概率。
+  - 操作全部通过 `season_event_action`（参数放在 `event` 对象内）：
     - `pitch_cards_claim_daily_packs` — 领取每日 1 包免费卡包。
-    - `pitch_cards_open_pack` — 开包（可选 `count`，默认 1；溢出重复卡自动转牌尘）。
+    - `pitch_cards_open_pack` — 开包（可选 `count`，1–10，默认 1；溢出重复卡自动转牌尘）。
     - `pitch_cards_craft_card` — 消耗牌尘定向合成指定 `cardId`。
-    - `pitch_cards_save_deck` — 保存 20 张卡组（`cards: string[20]`，可选 `deckName`、`coachStyle: "high_press" | "park_bus" | "balanced"`；史诗卡同名上限 2 张）。
-    - `pitch_cards_start` — 开启一局对决（`mode: "ranked" | "practice"`，可选 `preferredOpponentId`；联机自动从全服玩家卡组幽灵池匹配，赛后自动回写防守战报且绝不扣防守方 MMR）。
+    - `pitch_cards_save_deck` — 保存 20 张卡组（`cards: string[20]`，可选 `deckName`、`coachStyle: "high_press" | "park_bus" | "balanced"`；同名上限 2 张）。
+    - `pitch_cards_start` — 开启一局对决（`mode: "ranked" | "practice"`；`ranked` 模式严格按天梯分自动随机匹配并优先全服真人牌组、`preferredOpponentId` 仅 `practice` 模式生效；赛后自动回写防守战报且绝不扣防守方 MMR）。
     - `pitch_cards_move` — 出牌/撤回/结束本回合翻牌：`move: { type: "play_card" | "undo" | "end_turn", matchId, round, pendingCount, handIndex?, zone?: 0 | 1 | 2 }`。
     - `pitch_cards_forfeit` — 认输结束当前对局。
+    - `pitch_cards_dismiss_match` — 清理已结束对局的结算画面（保留 `lastSummary`；进行中的对局不可清理）。
     - `pitch_cards_claim_book` — 达到条件后领取自选赛季彩书（`bookId` 来自 `seasonEvents.pitchCards.rewardBooks[].id`）。
 - **S5 起开放「02 经典国家队杯」（`seasonEvents.classic`）**：8 支 2002 经典国家队模板（`bra / ita / chn / esp / por / arg / eng / ger`）公平纯战术 32 队分桌赛（3 轮小组赛 + 16 强至决赛共 7 轮，含固定球场环境 `environments` 与六档名次奖励）：
   - `get_classic_cup` — 只读。返回当前赛季经典国家队杯的报名窗口 `canEnroll`、是否可调阵 `canEdit`、各轮开球时间 `kickoffs` 与环境 `environments`、己方球队/体能/伤停 `own`、小组积分榜 `standings`、赛程 `table` 及下场对手公开阵容 `opponent`。

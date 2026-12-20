@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.5.5'
+export const APP_VERSION = 'v1.5.6'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,32 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.5.6',
+    date: '2026-12-20',
+    headline: '修复绿茵牌局赛后重复停留在上局结算页，优化转会谈判含税金额展示与活动接口',
+    summary: '修复活动对局结束后重新进入页面仍停留在上一场结算画面的问题；转会谈判窗口补齐买方转会税明细与含税总支出展示，并同步完善活动 Agent / MCP 接口。',
+    items: [
+      {
+        badge: '绿茵牌局',
+        tone: 'good',
+        title: '修复对局结束后每次打开仍停留在上一场结算画面',
+        desc: '点击「返回大厅 · 查看结算」、切换页签或离开并重新打开活动页后，不再反复回到上一局已结束的结算界面，而是直接进入牌局大厅并保留上局战报提示；进行中的对局仍可随时续打。',
+      },
+      {
+        badge: '转会谈判',
+        tone: 'gold',
+        title: '谈判窗口新增买方转会税明细与含税总金额提示',
+        desc: '向俱乐部报价与一键签约时，实时展示预计买方转会税、含税首付及含签字费总现金需求；资金不足时同步标明含税所需金额与当前可用资金，避免误以为余额充足。',
+      },
+      {
+        badge: '活动接口',
+        tone: '',
+        title: '完善绿茵牌局 Agent / MCP 查询与对局状态接口',
+        desc: 'Agent 与 MCP 现支持直接查询全服天梯排行榜与全卡牌图鉴，状态接口同步补充三路实时战力、手牌信息、对手来源分段及上局战报。',
+      },
+    ],
+  },
   {
     version: 'v1.5.5',
     date: '2026-12-20',

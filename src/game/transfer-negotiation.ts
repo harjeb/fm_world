@@ -519,7 +519,12 @@ export function submitClubNegotiationRound(input: {
     spentBefore: seasonTransferSpendOf(game),
   })
   const budgetCheck = checkTransferBudget(game, upfrontTax.totalCost)
-  if (!budgetCheck.ok) return fail(budgetCheck.error)
+  if (!budgetCheck.ok) {
+    const taxNote = upfrontTax.totalTax > 0
+      ? `（首付 ${evaluated.upfront.toLocaleString()} + 买方转会税 ${upfrontTax.totalTax.toLocaleString()} = ${upfrontTax.totalCost.toLocaleString()}）`
+      : ''
+    return fail(`${budgetCheck.error}${taxNote}`)
+  }
 
   const { asking, terms } = reservationPriceWithSwap(game, team, player, evaluated.swapWaivesDepthShortage, now)
   if (asking === null) return fail(`${player.name} 暂不可谈：${terms.reasons[0]}`)
@@ -631,7 +636,12 @@ export function submitPlayerContractStage(input: {
     : null
   const totalUpfrontNeeded = offerCash + signingFee + (buyerTax?.totalTax ?? 0)
   const budgetCheck = checkTransferBudget(game, totalUpfrontNeeded)
-  if (!budgetCheck.ok) return { ok: false, error: budgetCheck.error, session }
+  if (!budgetCheck.ok) {
+    const taxNote = (buyerTax?.totalTax ?? 0) > 0
+      ? `（首付 ${offerCash.toLocaleString()} + 签字费 ${signingFee.toLocaleString()} + 买方转会税 ${buyerTax!.totalTax.toLocaleString()} = ${totalUpfrontNeeded.toLocaleString()}）`
+      : ''
+    return { ok: false, error: `${budgetCheck.error}${taxNote}`, session }
+  }
 
   const evaluated = team && session.direction === 'buy'
     ? evaluateStructuredOffer({ game, targetTeam: team, targetPlayer: player, offer: session.currentOffer, wantedPositions: session.wantedPositions })

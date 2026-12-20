@@ -28,6 +28,7 @@ import {
   claimPitchCardBookReward,
   craftPitchCard,
   createInitialPitchCardLadder,
+  dismissFinishedPitchCardMatch,
   ensurePitchCardCollection,
   forfeitPitchCardMatch,
   openPitchCardPacks,
@@ -692,6 +693,7 @@ export type SeasonEventActionBody =
     }
   | { action: 'pitch_cards_move'; move: PitchCardMove }
   | { action: 'pitch_cards_forfeit' }
+  | { action: 'pitch_cards_dismiss_match' }
   | { action: 'pitch_cards_claim_book'; bookId?: SkillBookId }
 
 function seasonModeClosedError(seasonIndex: number): string {
@@ -724,7 +726,8 @@ export function applySeasonEventAction(
     body.action === 'pitch_cards_craft_card' ||
     (body.action === 'pitch_cards_start' && body.mode === 'practice') ||
     body.action === 'pitch_cards_move' ||
-    body.action === 'pitch_cards_forfeit'
+    body.action === 'pitch_cards_forfeit' ||
+    body.action === 'pitch_cards_dismiss_match'
   if (!isPitchCardsPracticeAllowed && !isSeasonEventsOpen(game)) {
     return { ok: false, error: `赛季活动将于第 ${SEASON_EVENTS_MIN_SEASON} 赛季（S3）开放` }
   }
@@ -848,6 +851,10 @@ export function applySeasonEventAction(
     case 'pitch_cards_forfeit': {
       const ladder = ensurePitchCards(game, now)
       return forfeitPitchCardMatch(game, ladder, now)
+    }
+    case 'pitch_cards_dismiss_match': {
+      const ladder = ensurePitchCards(game, now)
+      return dismissFinishedPitchCardMatch(ladder)
     }
     case 'pitch_cards_claim_book': {
       if (!isSeasonEventModeEnabled('pitch_cards', seasonIndex)) {

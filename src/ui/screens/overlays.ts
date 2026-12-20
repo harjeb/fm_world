@@ -16,7 +16,7 @@ import { currentEnergy } from '../../game/energy.ts'
 import { AUCTION_EXTEND_MS, auctionRaiseFee, bidFunding } from '../../game/auction.ts'
 import { checkWageCapForAmount, checkWageCapForSigning, transferBudgetAvailable } from '../../game/board.ts'
 import { previewClubSigning } from '../../game/market.ts'
-import { releaseChance, sellerSquadError, SQUAD_STATUS_LABELS } from '../../game/transfer-rules.ts'
+import { computeBuyerTransferTax, releaseChance, seasonTransferSpendOf, sellerSquadError, SQUAD_STATUS_LABELS } from '../../game/transfer-rules.ts'
 import { isPlayerNotForSale } from '../../game/transfers.ts'
 import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 import { isRetiringThisSeason } from '../../game/retirement.ts'
@@ -648,14 +648,19 @@ export function renderNegotiationOverlay(): string {
   const boardTransfer = transferBudgetAvailable(game)
   const bid = draft.kind === 'bid' ? bidFunding(game, marketState.auctions, onlineState.user?.id ?? '', draft.playerId, draft.offer) : undefined
   const committed = bid?.committed ?? 0
+  const buyerTax = (draft.kind === 'club' || draft.kind === 'free') && upfront > 0
+    ? computeBuyerTransferTax({ amount: upfront, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })
+    : null
+  const taxAmount = buyerTax?.totalTax ?? 0
   const cashCost = bid
     ? bid.cost
     : stage === 'club'
-      ? upfront
-      : (draft.kind === 'pre-contract' ? offeredSigningFee : upfront + offeredSigningFee)
-  const quickCashTotal = upfront + offeredSigningFee
-  const canPay = boardTransfer + balance - committed >= cashCost
-  const canPayQuick = boardTransfer + balance - committed >= quickCashTotal
+      ? upfront + taxAmount
+      : (draft.kind === 'pre-contract' ? offeredSigningFee : upfront + offeredSigningFee + taxAmount)
+  const quickCashTotal = upfront + offeredSigningFee + taxAmount
+  const availableFunds = boardTransfer + balance - committed
+  const canPay = availableFunds >= cashCost
+  const canPayQuick = availableFunds >= quickCashTotal
   const wageCheck = quote?.wage !== undefined
     ? checkWageCapForAmount(game, quote.wage, !!quote.player.youthOrigin)
     : fullPlayer
@@ -682,7 +687,7 @@ export function renderNegotiationOverlay(): string {
   const clubAccepted = clubPreview ? (!clubPreview.club.blocked && clubPreview.club.chance >= 0.99) : false
   const canQuickSign = stage === 'club' && draft.kind === 'club' && canPayQuick && wageCheck.ok && (evaluated ? evaluated.valid : true) && clubAccepted && terms.chance >= 0.99
   const quickDisabledReason = !canPayQuick
-    ? '可用资金不足（含签字费）'
+    ? `可用资金不足（含税与签字费需 ${quickCashTotal.toLocaleString()}，当前可用 ${availableFunds.toLocaleString()}）`
     : !wageCheck.ok
       ? (wageCheck.error ?? '工资超帽')
       : evaluated && !evaluated.valid
@@ -720,6 +725,7 @@ export function renderNegotiationOverlay(): string {
           <label for="nego-upfront">全现金出价（${fundingLabel}）</label>
           <input id="nego-upfront" type="number" min="0" step="1000" value="${upfront}" data-nego-field="upfront">
         </div>
+        ${buyerTax && buyerTax.totalTax > 0 ? `<p class="hint">预计买方转会税 <b>${buyerTax.totalTax.toLocaleString()}</b>（印花税 ${buyerTax.stampTax.toLocaleString()}${buyerTax.seasonalSurtax > 0 ? ` + 赛季超额奢侈税 ${buyerTax.seasonalSurtax.toLocaleString()}` : ''}）· 含税首付 <b>${(upfront + buyerTax.totalTax).toLocaleString()}</b>${offeredSigningFee > 0 ? ` · 含签字费总现金 <b>${quickCashTotal.toLocaleString()}</b>` : ''}</p>` : ''}
         <div class="nego-preset-summary">
           <span>默认个人条款${terms.chance >= 0.99 ? tag('已自动达标', 'good') : tag(`满足度 ${Math.round(terms.chance * 100)}%`, 'warn')}：<b>${SQUAD_ROLE_LABELS[draft.role]}</b> · <b>${SEASON_GOAL_LABELS[draft.goal]}</b> · 周薪 <b>${offeredWage.toLocaleString()}/轮</b>${offeredSigningFee > 0 ? ` + 签字费 <b>${offeredSigningFee.toLocaleString()}</b>` : ''}${offeredClause ? ` · 解约金 <b>${offeredClause.toLocaleString()}</b>` : ''}</span>
         </div>
@@ -778,7 +784,7 @@ export function renderNegotiationOverlay(): string {
         ${draft.kind !== 'bid' ? `<div class="nego-chance ${chance >= 99 ? 'good' : chance >= 50 ? 'warn' : 'bad'}"><span>${stage === 'club' ? '俱乐部接受度' : '球员条款满足度'}</span><b>${chance.toFixed(0)}%</b><span class="nego-bar"><i style="width:${Math.min(100, chance)}%"></i></span></div>` : ''}
         ${stage === 'player' && draft.kind !== 'bid' && terms.chance < 0.99 ? `<ul class="nego-reasons">${reasons}</ul>` : ''}
         ${draft.message ? `<p class="warn-text">${esc(draft.message)}</p>` : ''}
-        ${!canPay ? `<p class="warn-text small">${boardTransfer > 0 ? '转会预算与余额合计' : '余额'}${bid ? '不足以覆盖含税出价。' : '不够本次首付/签字费现金。'}</p>` : ''}
+        ${!canPay ? `<p class="warn-text small">${boardTransfer > 0 ? '转会预算与余额合计' : '余额'}${bid ? `不足以覆盖含税出价（需 ${cashCost.toLocaleString()}）。` : `不足以覆盖本次含税现金支出（需 ${cashCost.toLocaleString()}，当前可用 ${availableFunds.toLocaleString()}）。`}</p>` : ''}
         ${!wageCheck.ok ? `<p class="warn-text small">${esc(wageCheck.error)}</p>` : ''}
         <div class="btn-row">
           ${stage === 'club' && draft.kind === 'club'

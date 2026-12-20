@@ -618,7 +618,7 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
       coachStyle: z.enum(['high_press', 'park_bus', 'balanced']).optional(),
       cards: z.array(z.string().min(1)).length(20),
     }),
-    z.object({ action: z.literal('pitch_cards_open_pack'), count: z.number().int().min(1).max(20).optional() }),
+    z.object({ action: z.literal('pitch_cards_open_pack'), count: z.number().int().min(1).max(10).optional() }),
     z.object({ action: z.literal('pitch_cards_claim_daily_packs') }),
     z.object({ action: z.literal('pitch_cards_craft_card'), cardId: z.string().min(1) }),
     z.object({
@@ -628,6 +628,7 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     }),
     z.object({ action: z.literal('pitch_cards_move'), move: pitchCardMoveSchema }),
     z.object({ action: z.literal('pitch_cards_forfeit') }),
+    z.object({ action: z.literal('pitch_cards_dismiss_match') }),
     z.object({ action: z.literal('pitch_cards_claim_book'), bookId: z.string().min(1).optional() }),
     z.object({ action: z.literal('draft_start'), themeId: z.enum(['all_star', 'u20_storm', 'veteran_masters', 'specialists']).optional() }),
     z.object({ action: z.literal('draft_pick'), cardId: z.string().min(1) }),
@@ -647,13 +648,21 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     z.object({ action: z.literal('claim_book'), mode: z.literal('penalty'), bookId: z.string().min(1).optional() }),
   ])
 
-  register('season_event_action', '参与赛季活动（S6 绿茵牌局 / S5 经典杯领奖 / S4 星秀轮抽杯 / S3 十二码之夜）', '读取 get_state.seasonEvents 后操作赛季活动。S6 开放「绿茵牌局」（pitch_cards_claim_daily_packs / pitch_cards_open_pack / pitch_cards_craft_card / pitch_cards_save_deck / pitch_cards_start / pitch_cards_move / pitch_cards_forfeit / pitch_cards_claim_book）；S5 经典国家队杯报名与调阵请使用 get_classic_cup / classic_cup_action，完赛后用 classic_claim_reward 领奖；S4 开放「星秀轮抽杯」。', {
+  register('season_event_action', '参与赛季活动（S6 绿茵牌局 / S5 经典杯领奖 / S4 星秀轮抽杯 / S3 十二码之夜）', '读取 get_state.seasonEvents 后操作赛季活动。S6 开放「绿茵牌局」（pitch_cards_claim_daily_packs / pitch_cards_open_pack / pitch_cards_craft_card / pitch_cards_save_deck / pitch_cards_start / pitch_cards_move / pitch_cards_forfeit / pitch_cards_dismiss_match / pitch_cards_claim_book）；排行榜与全卡牌图鉴请使用 get_pitch_cards_leaderboard / get_pitch_cards_catalog；S5 经典国家队杯报名与调阵请使用 get_classic_cup / classic_cup_action，完赛后用 classic_claim_reward 领奖；S4 开放「星秀轮抽杯」。', {
     event: seasonEventSchema,
   }, (args) => action('season_event_action', args))
 
-  register('upgrade_position_complex', '扩建 S6 绿茵专项训练综合体', 'S6 起开启一座位置专项馆（st 锋线 / cb 防线 / cm 中场 / w 两翼 / gk 门将，最高 20 级）施工扩建。全俱乐部同一时间仅有一支施工队，直接消耗俱乐部现金（不占普通设施预算与 FFP 工资帽），进度与费用见 get_state.economy.positionComplex。', {
+  register('get_pitch_cards_leaderboard', '查看 S6 绿茵牌局全服天梯排行榜', '只读。返回当前赛季全服所有真实玩家的绿茵牌局天梯排名（含总人数、已参战人数、己方排名 myRank 与全员 entries）。', {}, () => action('get_pitch_cards_leaderboard'))
+
+  register('get_pitch_cards_catalog', '查看 S6 绿茵牌局全卡牌图鉴与规则', '只读。返回全部卡牌的费用、基础战力、效果标签、稀有度、携带上限、合成/分解牌尘与抽卡概率，便于构筑卡组与决策出牌。', {}, () => action('get_pitch_cards_catalog'))
+
+  register('upgrade_position_complex', '扩建 S6 绿茵专项训练综合体', 'S6 起开启一座位置专项馆（st 锋线 / cb 防线 / cm 中场 / w 两翼 / gk 门将，最高 20 级）施工扩建。并发上限取决于已解锁施工队数（默认 1 支，最多 3 支），直接消耗俱乐部现金（不占普通设施预算与 FFP 工资帽），进度与费用见 get_state.economy.positionComplex。', {
     wing: z.enum(['st', 'cb', 'cm', 'w', 'gk']).describe('专项馆 ID：st 锋线 / cb 防线 / cm 中场 / w 两翼 / gk 门将'),
   }, (args) => action('upgrade_position_complex', args))
+
+  register('unlock_position_builder', '解锁额外综合体施工队', '消耗俱乐部现金永久解锁第 2 支（300 万）或第 3 支（500 万）绿茵专项训练综合体施工队，可同时扩建多座专项馆。', {}, () => action('unlock_position_builder'))
+
+  register('pay_transfer_debt_arrears', '立即结清转会分期逾期欠款', '使用当前俱乐部余额立即结清已产生的转会分期逾期欠款（解除引援限制）。', {}, () => action('pay_transfer_debt_arrears'))
 
   register('set_chemistry_locks', '手动锁定或解锁球员默契搭档', 'S6 默契重做：为指定球员手动锁定最多 3 位核心默契搭档，使其同场时优先激活对应职责实战配合技。支持传 partnerIds 整组覆盖，或传 partnerId (+ 可选 locked) 单独切换。', {
     playerId: z.string().min(1).describe('本队球员 ID'),

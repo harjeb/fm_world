@@ -6527,6 +6527,58 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return pool
   }
 
+  function pitchCardLeaderboardFor(viewerAccountId: string, t: number) {
+    const currentSeason = serverSeason()
+    const clubById = new Map(sharedWorld.world.clubs.map((c) => [c.id, c]))
+    const rows: PitchCardLeaderboardSeed[] = []
+    for (const acct of db.accounts) {
+      if (isVacantSeat(acct.id) || !acct.game) continue
+      const clubId = ownedClubId(acct)
+      const worldClub = clubId ? clubById.get(clubId) : undefined
+      const clubName = accountClubName(acct) || worldClub?.name || acct.username || '匿名俱乐部'
+      const clubColor = sanitizeChatColor(worldClub?.color ?? acct.game.world?.clubs.find((c) => c.id === 'player')?.color)
+      const cosmetics = worldClub ? publicClubCosmetics(worldClub) : undefined
+      const pc = acct.game.seasonEvents?.seasonIndex === currentSeason
+        ? acct.game.seasonEvents.pitchCards
+        : undefined
+      const mmr = pc && Number.isFinite(pc.mmr) ? Math.round(pc.mmr) : PITCH_CARDS_INITIAL_MMR
+      const peakMmr = pc && Number.isFinite(pc.peakMmr) ? Math.round(pc.peakMmr) : PITCH_CARDS_INITIAL_MMR
+      const wins = pc ? Math.max(0, Math.floor(pc.wins ?? 0)) : 0
+      const losses = pc ? Math.max(0, Math.floor(pc.losses ?? 0)) : 0
+      const rankedGames = pc ? Math.max(0, Math.floor(pc.rankedGames ?? 0)) : 0
+      const streak = pc ? Math.floor(pc.streak ?? 0) : 0
+      const defenseWins = pc ? Math.max(0, Math.floor(pc.defenseReport?.wins ?? 0)) : 0
+      const defenseLosses = pc ? Math.max(0, Math.floor(pc.defenseReport?.losses ?? 0)) : 0
+      const ladderTier = pc ? currentPitchCardTier(pc) : undefined
+      rows.push({
+        accountId: acct.id,
+        ...(clubId ? { clubId } : {}),
+        clubName,
+        ...(clubColor ? { clubColor } : {}),
+        ...(cosmetics ? { cosmetics } : {}),
+        ...(worldClub?.tier ? { clubTier: worldClub.tier } : {}),
+        mmr,
+        peakMmr,
+        ...(ladderTier ? { ladderTier } : {}),
+        wins,
+        losses,
+        rankedGames,
+        streak,
+        defenseWins,
+        defenseLosses,
+        ...(pc?.deckName ? { deckName: pc.deckName } : {}),
+        ...(pc?.coachStyle ? { coachStyle: pc.coachStyle } : {}),
+        ...(acct.id === viewerAccountId ? { isSelf: true } : {}),
+        ...(isAccountAITakeover(acct, t) ? { aiTakeover: true } : {}),
+      })
+    }
+    return buildPitchCardLeaderboard({
+      seasonIndex: currentSeason,
+      updatedAt: t,
+      rows,
+    })
+  }
+
   function aliveAccountIds() { return db.accounts.filter(account => !isVacantSeat(account.id)).map(account => account.id) }
   /** 空位统计（owners 里指向已删除账号的条目视为空位）。 */
   function slotInfo() {
@@ -7059,6 +7111,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           await sendJson(200, { ok: true, result: projectClassicCupFor(cup, agentAccount.id), revision: agentAccount.revision, game: agentState() }, true)
           return
         }
+        if (body.action === 'get_pitch_cards_leaderboard') {
+          await sendJson(200, { ok: true, result: pitchCardLeaderboardFor(agentAccount.id, now()), revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
         if (body.action === 'classic_cup_action') {
           const cup = classicCupForSeason()
           if (!cup || agentAccount.game.season.index !== cup.seasonIndex) {
@@ -7497,7 +7553,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             ) {
               const defenderId = finishedPitchMatch.opponentGhostId.slice('ghost:'.length)
               const defender = db.accounts.find((other) => other.id === defenderId)
-              if (defender?.game.seasonEvents?.pitchCards) {
+              if (defender?.game.seasonEvents?.seasonIndex === game.season.index && defender.game.seasonEvents.pitchCards) {
                 recordPitchCardDefenseResult(
                   defender.game.seasonEvents.pitchCards,
                   game.clubName || '挑战者',
@@ -7608,7 +7664,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           outcome = applyAgentAction(body.action === 'preview_signing' ? transferSnapshot(agentAccount) : agentAccount.game, body, now(), agentOptions)
         }
         if (outcome.ok) commitAiSignings(previousRoster, previousTeams, agentAccount.game)
-        if (outcome.ok && !['get_player', 'get_match', 'get_pve', 'preview_training', 'preview_signing', 'get_scout_reports', 'get_player_satisfaction', 'get_world_club', 'get_classic_cup'].includes(String(body.action))) {
+        if (outcome.ok && !['get_player', 'get_match', 'get_pve', 'preview_training', 'preview_signing', 'get_scout_reports', 'get_player_satisfaction', 'get_world_club', 'get_classic_cup', 'get_pitch_cards_leaderboard', 'get_pitch_cards_catalog'].includes(String(body.action))) {
           publishClub(agentAccount)
           agentAccount.revision++
           const leagueOnly = agentAccount.game.activeMatch?.context.isLeague && ['start_league', 'set_match_tactics', 'set_match_auto_subs', 'substitute'].includes(String(body.action))
@@ -9047,55 +9103,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
     if (url.pathname === '/api/season-events/pitch-cards/leaderboard' && req.method === 'GET') {
       const t = now()
-      const currentSeason = serverSeason()
-      const clubById = new Map(sharedWorld.world.clubs.map((c) => [c.id, c]))
-      const rows: PitchCardLeaderboardSeed[] = []
-      for (const acct of db.accounts) {
-        if (isVacantSeat(acct.id) || !acct.game) continue
-        const clubId = ownedClubId(acct)
-        const worldClub = clubId ? clubById.get(clubId) : undefined
-        const clubName = accountClubName(acct) || worldClub?.name || acct.username || '匿名俱乐部'
-        const clubColor = sanitizeChatColor(worldClub?.color ?? acct.game.world?.clubs.find((c) => c.id === 'player')?.color)
-        const cosmetics = worldClub ? publicClubCosmetics(worldClub) : undefined
-        const pc = acct.game.seasonEvents?.seasonIndex === currentSeason
-          ? acct.game.seasonEvents.pitchCards
-          : undefined
-        const mmr = pc && Number.isFinite(pc.mmr) ? Math.round(pc.mmr) : PITCH_CARDS_INITIAL_MMR
-        const peakMmr = pc && Number.isFinite(pc.peakMmr) ? Math.round(pc.peakMmr) : PITCH_CARDS_INITIAL_MMR
-        const wins = pc ? Math.max(0, Math.floor(pc.wins ?? 0)) : 0
-        const losses = pc ? Math.max(0, Math.floor(pc.losses ?? 0)) : 0
-        const rankedGames = pc ? Math.max(0, Math.floor(pc.rankedGames ?? 0)) : 0
-        const streak = pc ? Math.floor(pc.streak ?? 0) : 0
-        const defenseWins = pc ? Math.max(0, Math.floor(pc.defenseReport?.wins ?? 0)) : 0
-        const defenseLosses = pc ? Math.max(0, Math.floor(pc.defenseReport?.losses ?? 0)) : 0
-        const ladderTier = pc ? currentPitchCardTier(pc) : undefined
-        rows.push({
-          accountId: acct.id,
-          ...(clubId ? { clubId } : {}),
-          clubName,
-          ...(clubColor ? { clubColor } : {}),
-          ...(cosmetics ? { cosmetics } : {}),
-          ...(worldClub?.tier ? { clubTier: worldClub.tier } : {}),
-          mmr,
-          peakMmr,
-          ...(ladderTier ? { ladderTier } : {}),
-          wins,
-          losses,
-          rankedGames,
-          streak,
-          defenseWins,
-          defenseLosses,
-          ...(pc?.deckName ? { deckName: pc.deckName } : {}),
-          ...(pc?.coachStyle ? { coachStyle: pc.coachStyle } : {}),
-          ...(acct.id === account.id ? { isSelf: true } : {}),
-          ...(isAccountAITakeover(acct, t) ? { aiTakeover: true } : {}),
-        })
-      }
-      const leaderboard = buildPitchCardLeaderboard({
-        seasonIndex: currentSeason,
-        updatedAt: t,
-        rows,
-      })
+      const leaderboard = pitchCardLeaderboardFor(account.id, t)
       await sendJson(200, { leaderboard, serverTime: t }, true)
       return
     }
@@ -9110,6 +9118,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const stageAction =
         body.action === 'start_stage' ||
         body.action === 'clear_stage' ||
+        body.action === 'claim_book' ||
         body.action === 'classic_claim_reward' ||
         (typeof body.action === 'string' && (body.action.startsWith('draft_') || body.action.startsWith('pitch_cards_')))
       const onlyServerAdvanced = stageAction && baseRevision >= (account.lastUserRevision ?? account.revision) && baseRevision < account.revision
@@ -9143,7 +9152,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       ) {
         const defenderId = finishedPitchMatch.opponentGhostId.slice('ghost:'.length)
         const defender = db.accounts.find((other) => other.id === defenderId)
-        if (defender?.game.seasonEvents?.pitchCards) {
+        if (defender?.game.seasonEvents?.seasonIndex === game.season.index && defender.game.seasonEvents.pitchCards) {
           recordPitchCardDefenseResult(
             defender.game.seasonEvents.pitchCards,
             game.clubName || '挑战者',

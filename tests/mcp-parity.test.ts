@@ -372,6 +372,9 @@ describe('MCP 与 Agent API 完整同步校验', () => {
             },
           },
         },
+        { name: 'season_event_action', arguments: { event: { action: 'pitch_cards_dismiss_match' } } },
+        { name: 'get_pitch_cards_leaderboard', arguments: {} },
+        { name: 'get_pitch_cards_catalog', arguments: {} },
         { name: 'list_player_market', arguments: { playerId: 'p1', askingPrice: 500_000 } },
         { name: 'cancel_player_market_listing', arguments: { playerId: 'p1' } },
         {

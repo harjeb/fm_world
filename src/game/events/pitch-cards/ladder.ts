@@ -452,6 +452,16 @@ export function forfeitPitchCardMatch(
   return { ok: true, ...payout }
 }
 
+/** 关闭已结束的对局结算画面，清理 activeMatch（保留 lastSummary 供大厅展示）。 */
+export function dismissFinishedPitchCardMatch(
+  ladder: PitchCardLadderState,
+): { ok: true; dismissed: boolean } | { ok: false; error: string } {
+  if (!ladder.activeMatch) return { ok: true, dismissed: false }
+  if (!ladder.activeMatch.ended) return { ok: false, error: '当前牌局尚未结束，无法关闭结算画面' }
+  delete ladder.activeMatch
+  return { ok: true, dismissed: true }
+}
+
 export function getDailyMatchPacksEarned(ladder: PitchCardLadderState, now = Date.now()): number {
   const day = beijingDayIndex(now)
   if (ladder.matchPackDay === day) return ladder.matchPacksToday ?? 0
