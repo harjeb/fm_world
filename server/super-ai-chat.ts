@@ -53,7 +53,6 @@ import { playerTransferStatusOf } from '../src/game/transfer-selling.ts'
 import { youthTransferBlocked } from '../src/game/youth.ts'
 import {
   isClubInOfferCooldown,
-  isPlayerInOfferCooldown,
   offerPositionOf,
   pendingOffers,
   type MarketClub,
@@ -235,7 +234,6 @@ function evaluateOfferForSpeakerPlayer(input: {
     }
   } else {
     if (pending.length >= MAX_PENDING_OFFERS) return fail('对方转会收件箱待处理报价已满')
-    if (isPlayerInOfferCooldown(speaker.game, player.id, at)) return fail('该球员近期刚拒过报价，仍在冷却期')
     if (isClubInOfferCooldown(speaker.game, clubId, player.id, season)) return fail('本赛季已向该球员报价被拒')
   }
 

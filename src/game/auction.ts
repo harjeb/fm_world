@@ -204,6 +204,7 @@ export function createPlayerListing(
   const snapshot = untrainedPlayer(player)
   delete snapshot.equippedCardId
   snapshot.contract = undefined
+  if (game.offerCooldowns?.byPlayer) delete game.offerCooldowns.byPlayer[playerId]
   const auction: Auction = {
     playerId: player.id,
     playerName: player.name,

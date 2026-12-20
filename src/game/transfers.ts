@@ -42,7 +42,6 @@ import {
   HIGH_OFFER_RATIO,
   MAX_OFFERS_PER_ROUND,
   MAX_PENDING_OFFERS,
-  OFFER_PLAYER_COOLDOWN_MS,
   OFFER_RESPONSE_MS,
   STARTER_HIGH_OFFER_RATIO,
   UNHAPPY_ENERGY_RATE,
@@ -421,11 +420,10 @@ export function isClubInOfferCooldown(game: Pick<GameState, 'offerCooldowns'>, c
   return game.offerCooldowns?.byClubSeason?.[clubCooldownKey(clubId, playerId)] === season
 }
 
-function recordOfferCooldown(game: GameState, offer: Pick<TransferOffer, 'clubId' | 'playerId'>, at: number): void {
+function recordOfferCooldown(game: GameState, offer: Pick<TransferOffer, 'clubId' | 'playerId'>, _at: number): void {
   const season = game.season?.index ?? 1
   const store = (game.offerCooldowns ??= {})
-  const byPlayer = (store.byPlayer ??= {})
-  byPlayer[offer.playerId] = Math.max(byPlayer[offer.playerId] ?? 0, at + OFFER_PLAYER_COOLDOWN_MS)
+  // 仅屏蔽本赛季已遭拒绝/过期的该家 AI 俱乐部，不再全局封锁其他 AI 俱乐部或超级 AI 对该球员报价。
   const byClubSeason = (store.byClubSeason ??= {})
   byClubSeason[clubCooldownKey(offer.clubId, offer.playerId)] = season
 }
@@ -530,7 +528,6 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
         && !notForSale.has(player.id)
         && status !== 'not-for-sale'
         && status !== 'loan-listed'
-        && !isPlayerInOfferCooldown(game, player.id, now)
         && !(player.unhappy && player.unhappy.until > now)
     })
     .map(player => {
