@@ -1054,4 +1054,138 @@ describe('超级AI 3赛季执教、SQLite 持久化记忆与聊天真实交易�
     expect(persistedMems.some((m) => m.summary.includes(eligibleTarget!.name))).toBe(true)
     expect(persistedMems.some((m) => m.summary.includes('折价可售名单'))).toBe(true)
   })
+
+  it('每支超级AI 走独立单对话长上下文（严格前缀不变以命中缓存），持久化到 SQLite 并在逼近上下文上限或溢出时自动压缩', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-super-ai-thread-'))
+    dirs.push(dir)
+    const startedAt = Date.UTC(2026, 11, 20, 6)
+    let clock = startedAt + 30 * 60_000
+    const { world, freeStars, reserveStars } = createOwnerlessWorld(777, startedAt)
+    world.seasonIndex = 6
+    for (const d of world.divisions) d.index = 6
+    fs.writeFileSync(path.join(dir, 'world.json'), JSON.stringify({
+      seed: 777, startedAt, owners: {}, world, freeStars, reserveStars,
+      teams: buildOwnerlessTeams(world, 777), aiRolloverRecoveryVersion: 2,
+    }))
+
+    type CapturedCall = { clubHint: string; messages: Array<{ role: string; content: string }> }
+    const calls: CapturedCall[] = []
+    let simulateOverflowOnce = false
+    let reportedPromptTokens = 1_200
+
+    const makeCompleter = () => {
+      const fn: import('../server/super-ai-llm.ts').SuperAiCompleter = async () => undefined
+      fn.maxContextTokens = 100_000
+      fn.completeMessages = async (messages) => {
+        const last = messages.at(-1)?.content ?? ''
+        const parsed = JSON.parse(last) as { clubName?: string; club?: { name?: string }; task?: string }
+        const clubHint = parsed.clubName ?? parsed.club?.name ?? 'unknown'
+        calls.push({ clubHint, messages: messages.map((m) => ({ role: m.role, content: m.content })) })
+        if (simulateOverflowOnce) {
+          simulateOverflowOnce = false
+          return { contextOverflow: true }
+        }
+        const reply = JSON.stringify({
+          reply: `${clubHint} 收到第 ${calls.length} 条消息。`,
+          action: null,
+          memory: `与玩家的第 ${calls.length} 轮交流记录`,
+          memoryImportance: 2,
+        })
+        reportedPromptTokens += 500
+        return {
+          text: reply,
+          usage: {
+            promptTokens: reportedPromptTokens,
+            cachedTokens: messages.length > 2 ? reportedPromptTokens - 400 : 0,
+            completionTokens: 40,
+            totalTokens: reportedPromptTokens + 40,
+          },
+        }
+      }
+      return fn
+    }
+
+    const startServer = () => createAppServer({
+      dataDir: dir,
+      now: () => clock,
+      tickMs: 0,
+      matchQueue: { intervalMs: 0 },
+      superAiCount: 2,
+      superAiCompleter: makeCompleter(),
+    })
+
+    const app = startServer()
+    servers.push(app)
+    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+
+    const reg = await fetch(`${base}/api/register`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'thread_tester', password: 'secret123' }),
+    })
+    const { token } = await reg.json() as { token: string }
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+    const worldRes = await (await fetch(`${base}/api/world/teams`, {
+      headers: { ...headers, 'X-FM-World-Summary': '1' },
+    })).json() as {
+      clubs: Array<{ id: string; name: string; superAi?: boolean }>
+    }
+    const superClubs = worldRes.clubs.filter((c) => c.superAi)
+    expect(superClubs.length).toBe(2)
+    const [clubA, clubB] = superClubs
+
+    const sendChat = async (text: string) => {
+      clock += 6_000
+      const r = await fetch(`${base}/api/chat`, { method: 'POST', headers, body: JSON.stringify({ text }) })
+      expect(r.status).toBe(200)
+    }
+
+    // 第 1 次对话 clubA：2 条消息 [system, u1]
+    await sendChat(`@${clubA.name} 第一轮打个招呼`)
+    // 第 1 次对话 clubB：独立线程，也应只有 2 条消息 [system, u1]
+    await sendChat(`@${clubB.name} 另一边也打个招呼`)
+    // 第 2 次对话 clubA：4 条消息 [system, u1, a1, u2]，且前 3 条与上次完全逐字一致（命中 KV 缓存）
+    await sendChat(`@${clubA.name} 第二轮继续聊战术`)
+
+    const callsA = calls.filter((c) => c.clubHint === clubA.name)
+    const callsB = calls.filter((c) => c.clubHint === clubB.name)
+    expect(callsA).toHaveLength(2)
+    expect(callsB).toHaveLength(1)
+    expect(callsA[0].messages).toHaveLength(2)
+    expect(callsB[0].messages).toHaveLength(2)
+    expect(callsA[1].messages).toHaveLength(4)
+    expect(callsA[1].messages[0]).toEqual(callsA[0].messages[0])
+    expect(callsA[1].messages[1]).toEqual(callsA[0].messages[1])
+    expect(callsA[1].messages[2].role).toBe('assistant')
+
+    // 重启服务器后，clubA 第 3 次对话从 SQLite 恢复前 2 轮，共 6 条消息 [system, u1, a1, u2, a2, u3]
+    await app.shutdown()
+    servers.pop()
+    const app2 = startServer()
+    servers.push(app2)
+    await new Promise<void>((resolve) => app2.server.listen(0, '127.0.0.1', resolve))
+    const base2 = `http://127.0.0.1:${(app2.server.address() as AddressInfo).port}`
+    const login2 = await fetch(`${base2}/api/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'thread_tester', password: 'secret123' }),
+    })
+    const { token: token2 } = await login2.json() as { token: string }
+    const headers2 = { Authorization: `Bearer ${token2}`, 'Content-Type': 'application/json' }
+    clock += 6_000
+    await fetch(`${base2}/api/chat`, { method: 'POST', headers: headers2, body: JSON.stringify({ text: `@${clubA.name} 重启后还记得前面聊过什么吗` }) })
+
+    const callsA2 = calls.filter((c) => c.clubHint === clubA.name)
+    expect(callsA2).toHaveLength(3)
+    expect(callsA2[2].messages).toHaveLength(6)
+    expect(callsA2[2].messages.slice(0, 4)).toEqual(callsA2[1].messages)
+
+    // 模拟上下文溢出：自动压缩并带记忆种子重试成功
+    simulateOverflowOnce = true
+    clock += 6_000
+    await fetch(`${base2}/api/chat`, { method: 'POST', headers: headers2, body: JSON.stringify({ text: `@${clubA.name} 触发溢出压缩测试` }) })
+    const callsA3 = calls.filter((c) => c.clubHint === clubA.name)
+    // 溢出 1 次 + 压缩重试 1 次
+    expect(callsA3).toHaveLength(5)
+    expect(callsA3[4].messages[1].content).toContain('session_recap')
+  })
 })

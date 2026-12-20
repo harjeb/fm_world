@@ -1949,6 +1949,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       add: (entry) => accountStore.addSuperAiMemory(entry),
       list: (clubId, opts) => accountStore.listSuperAiMemories(clubId, opts),
     },
+    threadStore: {
+      list: (clubId) => accountStore.listSuperAiThreadMessages(clubId),
+      appendTurn: (clubId, turn) => accountStore.appendSuperAiThreadTurn(clubId, turn),
+      replace: (clubId, messages) => accountStore.replaceSuperAiThread(clubId, messages),
+      clear: (clubId) => accountStore.clearSuperAiThread(clubId),
+    },
     getSpeaker: (accountId) => {
       if (!accountId || isVacantSeat(accountId)) return undefined
       const account = db.accounts.find((item) => item.id === accountId)
