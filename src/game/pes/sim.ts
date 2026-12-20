@@ -3290,7 +3290,7 @@ export class PesMatch {
             supportLx = K * (3 + 2.5 * t.tactics.direct)
           } else if (is532Wb) {
             const buildUp = clamp01((18 * K - bxt) / (40 * K))
-            supportLx = K * lerp(1.5, -5.5, buildUp)
+            supportLx = K * lerp(4.0, -3.5, buildUp)
           } else if (p.line > 0.35) {
             if (this.v2 && this.rules.rebalanceV2 && this.pref(p, 'screen') <= 0 && this.pref(p, 'dropDeep') <= 0) {
               // 球越靠后场，中前卫越积极站到球前 3~6m 提供向前出球三角；进入对方 30m 后回落弧顶附近接应二点。
@@ -3369,8 +3369,15 @@ export class PesMatch {
           tgt.x = Math.min(tgt.x * t.dir, onsideLx) * t.dir
         }
         const advanceGap = (tgt.x - p.pos.x) * t.dir
+        const isWideMidAdv = (p.role === 'LW' || p.role === 'RW') && p.line >= 0.52 && p.hn.x >= 0.48
         p.urgency = advanceGap > 6 * K
-          ? (p.line >= 0.6 ? (this.v2 ? 0.72 : 0.68) : (this.v2 ? 0.60 : 0.55))
+          ? (p.line >= 0.6
+            ? (this.v2 ? 0.72 : 0.68)
+            : isWideMidAdv
+              ? (this.v2 ? 0.68 : 0.62)
+              : is532Wb
+                ? (this.v2 ? 0.64 : 0.58)
+                : (this.v2 ? 0.60 : 0.55))
           : (dBall < 32 * K ? (this.v2 ? 0.50 : 0.46) : (this.v2 ? 0.38 : 0.34))
         p.mode = dBall < 32 * K || advanceGap > 6 * K ? 'support' : 'idle'
       }
@@ -3450,7 +3457,7 @@ export class PesMatch {
         if (ownThird) {
           targetLx = Math.min(targetLx, Math.max(-P.HL + 2, o.pos.x * t.dir - 0.95 * K * effDef))
         }
-        if (p.line <= 0.35 && b.x * t.dir > -24 * K) {
+        if (p.line <= 0.25 && b.x * t.dir > -24 * K) {
           targetLx = Math.max(targetLx, -P.HL + lerp(16, 22, effDef) * K)
         }
         p.target = this.defensiveWidthTarget(p, { x: targetLx * t.dir, y: targetY })
@@ -3644,7 +3651,7 @@ export class PesMatch {
     for (let i = 0; i < t.players.length; i++) {
       const q = t.players[i]
       if (q === self || q.slot === 0 || q.stun > 0) continue
-      if (q.line > 0.35 || Math.abs(q.hn.y - 0.5) >= 0.24) continue
+      if (q.line > 0.25 || Math.abs(q.hn.y - 0.5) >= 0.24) continue
       if (q.pid === t.presser || q.pid === t.presser2 || q.pos.x * dir > lineX + 2.5 * K) return true
     }
     return false
@@ -3736,13 +3743,15 @@ export class PesMatch {
         lx = Math.min(lx, lineX + (10 - 3 * screen) * K)
         ly *= 1 - 0.35 * screen
       }
-      if (p.line <= 0.35) lx = Math.min(lx, lineX)
+      // 仅真正后卫线（CB/LB/RB，line <= 0.25）钉齐防线高度；后腰（DMF，line = 0.35）停在防线身前做屏障，不压平进五后卫/六后卫。
+      if (p.line <= 0.25) lx = Math.min(lx, lineX)
+      else if (p.line <= 0.38) lx = Math.min(lx, lineX + 6.5 * K)
       if (p.line <= 0.55) lx = Math.min(lx, bxt - 2.0)
       // 拖后补位 / 上抢中卫：拖后中卫略深清理身后，上抢中卫略前顶形成前后层次。
       const sweep = this.pref(p, 'sweepCover')
-      if (sweep !== 0 && p.line <= 0.35 && bxt > 0) lx -= K * sweep * 2.5 * clamp01(bxt / (12 * K))
+      if (sweep !== 0 && p.line <= 0.25 && bxt > 0) lx -= K * sweep * 2.5 * clamp01(bxt / (12 * K))
       const stepUp = this.pref(p, 'stepUp')
-      if (stepUp > 0 && p.line <= 0.35 && bxt > -12 * K) lx += K * stepUp * 1.5
+      if (stepUp > 0 && p.line <= 0.25 && bxt > -12 * K) lx += K * stepUp * 1.5
       // 逼抢前锋：无球时顶在更高位置并向球侧靠拢，方便就地反抢对手出球。
       const pressForward = this.pref(p, 'pressForward')
       if (pressForward > 0 && p.line >= 0.7) {
@@ -3770,10 +3779,10 @@ export class PesMatch {
         if (depthFactor > 0 && weakFactor > 0) {
           ly = lerp(ly, fbSide * 7.5 * K, 0.50 * depthFactor * weakFactor)
         }
-        // 三中卫阵型翼卫（如 3-5-2 / 3-4-3 / 3-4-2-1 的 lwb/rwb，hn.x ≤ 0.48、line = 0.55）在本方后场落位时退回防线高度，与三中卫连成五后卫
-        if (p.line > 0.35 && bxt < -16 * K) {
-          const wbDrop = clamp01((-16 * K - bxt) / (24 * K))
-          lx = Math.min(lx, lerp(lx, lineX + 2.5 * K, 0.72 * wbDrop))
+        // 三中卫阵型翼卫（如 3-5-2 / 3-4-3 / 3-4-2-1 的 lwb/rwb，hn.x ≤ 0.48、line = 0.55）在对手推进过中线后及早回收，与三中卫连成五后卫保护肋部。
+        if (p.line > 0.35 && bxt < 4 * K) {
+          const wbDrop = clamp01((4 * K - bxt) / (28 * K))
+          lx = Math.min(lx, lerp(lx, lineX + 2.0 * K, 0.85 * wbDrop))
         }
         const opp = this.other(t)
         const boxDepth = clamp01((-22 * K - bxt) / (20 * K))
@@ -3847,18 +3856,29 @@ export class PesMatch {
       const capLx = (p.line >= 0.85 ? P.HL - 9 * K : P.HL - 13 * K) - holdPull
       lx = Math.min(lx, capLx)
       if (p.line >= 0.85) lx = Math.max(lx, Math.min(bxt + 3 * K - holdPull, P.HL - 9 * K - holdPull))
-      else if (p.line >= 0.6) lx = Math.max(lx, Math.min(bxt + 3 * K - holdPull, P.HL - 16 * K - holdPull))
+      else if (p.line >= 0.6) {
+        lx = Math.max(lx, Math.min(bxt + 3 * K - holdPull, P.HL - 16 * K - holdPull))
+        // 居中影锋（4-4-1-1 的 ss，hn.y = 0.50）控球时主动向球侧肋部错位接应，避免与同在 y=0.50 的中锋叠成一条竖线。
+        if (p.role === 'ST' && Math.abs(p.hn.y - 0.5) < 0.05) {
+          const roamSide = byt >= 0 ? 1 : -1
+          ly = clamp(ly + roamSide * 7.5 * K, -14 * K, 14 * K)
+        }
+      }
       else if (p.line >= 0.52) {
         // 区分高位边前卫（4-4-2 / 4-4-1-1 / 4-2-3-1 / 4-1-4-1，hn.x >= 0.48）与三中卫翼卫（hn.x < 0.48）的控球纵深：
         // 边前卫控球时压到球前/前场肋部提供进攻支援，翼卫保持中前场攻防平衡纵深。
         const wideMid = p.hn.x >= 0.48
         lx = Math.max(lx, Math.min(bxt + (wideMid ? 2.5 : -3.5) * K - holdPull, P.HL - (wideMid ? 15 : 19) * K - holdPull))
-      } else if (p.line > 0.35) lx = Math.max(lx, Math.min(bxt - 8 * K - holdPull, P.HL - 22 * K - holdPull))
+      } else if (p.line > 0.35) {
+        // 高位 #8（如 4-1-4-1 的 cml/cmr，hn.x >= 0.47）在控球阶段更积极推进到肋部支援单中锋。
+        const advMid = p.hn.x >= 0.47
+        lx = Math.max(lx, Math.min(bxt - (advMid ? 3 : 8) * K - holdPull, P.HL - (advMid ? 18 : 22) * K - holdPull))
+      }
       else if (p.line > 0.22) lx = Math.max(lx, Math.min(bxt - 18 * K - holdPull, P.HL - 30 * K - holdPull))
       else if (p.role === 'LB' || p.role === 'RB') {
         // 5-3-2 翼卫（hn.x >= 0.25）与四后卫边卫控球时不再和中卫一起被压在球后 32m，能够套上支援进攻。
         const wb = p.hn.x >= 0.25
-        lx = Math.max(lx, Math.min(bxt - (wb ? 9 : 21) * K - holdPull, P.HL - (wb ? 19 : 32) * K - holdPull))
+        lx = Math.max(lx, Math.min(bxt - (wb ? 3 : 21) * K - holdPull, P.HL - (wb ? 15 : 32) * K - holdPull))
       } else lx = Math.max(lx, Math.min(bxt - 32 * K - holdPull, P.HL - 40 * K - holdPull))
       const shifted = this.signatureShape(p, lx, ly, lx0, ly0, bxt, byt)
       lx = shifted.lx
@@ -4933,8 +4953,13 @@ export class PesMatch {
       const offBallEcon = this.rules.rebalanceV2 && this.ball.owner !== p.pid
         ? clamp(1.0 - 0.14 * ((p.ab.offBall ?? 0.65) - 0.65), 0.92, 1.06)
         : 1
-      const roleDrain = this.rules.rebalanceV2 && p.line >= 0.65 && this.ball.owner !== p.pid
-        ? (spd < 6.0 ? 0.76 : 0.86)
+      const isWideAttMid = (p.role === 'LW' || p.role === 'RW') && p.line >= 0.52
+      const roleDrain = this.rules.rebalanceV2 && this.ball.owner !== p.pid
+        ? (isWideAttMid
+          ? (spd < 6.0 ? 0.86 : 0.92)
+          : p.line >= 0.65
+            ? (spd < 6.0 ? 0.76 : 0.86)
+            : 1)
         : 1
       const wide = p.role === 'LB' || p.role === 'RB' || p.role === 'LW' || p.role === 'RW' || p.role === 'W'
       const complexStam = wide ? wingStaminaScale(this.teams[p.ti].positionComplex?.w ?? 0) : 1
@@ -5574,8 +5599,10 @@ export class PesMatch {
       // 角色分工护栏：中卫不被拉去对方半场盯回撤球员，前锋不参与我方深度防区盯人以保留反击点。
       const canMark = (d: PesPlayer, o: PesPlayer) => {
         const oLx = o.pos.x * dir
-        if (d.line >= 0.72 && oLx < -10 * K) return false
-        if (d.line <= 0.32 && Math.abs(d.hn.y - 0.5) < 0.24 && oLx > 4 * K) return false
+        // 中锋/影锋保留前场反击出口；边锋（LWF/RWF，line = 0.80）在中后场需回防跟人，仅在深度禁区内免除盯人。
+        if (d.role === 'ST' && d.line >= 0.72 && oLx < -10 * K) return false
+        if (d.line >= 0.72 && oLx < -26 * K) return false
+        if (d.line <= 0.25 && Math.abs(d.hn.y - 0.5) < 0.24 && oLx > 4 * K) return false
         return true
       }
       if (this.v2 && prevMarks) {

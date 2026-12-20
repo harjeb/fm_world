@@ -9,9 +9,12 @@
  *    本方后场受压时实际触发 `fullbackDefTuck` 弱侧内收与回落连成五后卫，同时不误伤三中卫或 4-4-2 边前卫。
  */
 import { describe, expect, it } from 'vitest'
+import { ROLES } from '../src/game/data/roles.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import { autoFillLineup } from '../src/game/squad.ts'
+import { attackingOffBallTarget, defendingOffBallTarget } from '../src/game/match/pitch.ts'
 import { teamInputFromLineup } from '../src/game/match/setup.ts'
+import { GOAL_Y, PITCH_LENGTH, PITCH_WIDTH } from '../src/game/match/team.ts'
 import { formationRows } from '../src/game/pes/formation.ts'
 import { PesGame } from '../src/game/pes/game.ts'
 import type { PesPlayer } from '../src/game/pes/sim.ts'
@@ -127,5 +130,95 @@ describe('三中卫翼卫防守内收与五后卫落位', () => {
     m352.m.rules.fullbackDefTuck = true
     const cbOn = m352.targetOf(cbl)
     expect(cbOn).toEqual(cbOff)
+  })
+
+  it('PES 后腰（line=0.35）防守时停在四后卫防线身前做屏障，不压平进五后卫；4-4-1-1 影锋控球向肋部错位', () => {
+    const m433 = buildMatch('4-3-3')
+    const { m, team, opp, targetOf } = m433
+    const dmf = team.players.find((p) => p.line === 0.35)!
+    const cbl = team.players.find((p) => p.role === 'CB')!
+    dmf.prefs = {}
+    cbl.prefs = {}
+    Object.assign(m.ball, { x: -4 * team.dir, y: 0, owner: opp.players[9].pid, frozen: false })
+    const dmfTgt = targetOf(dmf)
+    const cbTgt = targetOf(cbl)
+    expect(dmfTgt.x * team.dir).toBeGreaterThan(cbTgt.x * team.dir + 3)
+
+    const m4411 = buildMatch('4-4-1-1')
+    const home4411 = m4411.team
+    const ss = home4411.players.find((p) => p.role === 'ST' && p.line < 0.85)!
+    const cf = home4411.players.find((p) => p.role === 'ST' && p.line >= 0.85)!
+    const cm = home4411.players.find((p) => p.role === 'CM')!
+    ss.prefs = {}
+    cf.prefs = {}
+    Object.assign(m4411.m.ball, { x: 14 * home4411.dir, y: 8 * home4411.dir, owner: cm.pid, frozen: false })
+    const ssTgt = m4411.targetOf(ss)
+    const cfTgt = m4411.targetOf(cf)
+    expect(Math.abs(ssTgt.y - cfTgt.y)).toBeGreaterThanOrEqual(4)
+  })
+})
+
+describe('FAST 阵型结构平衡回归（高位翼卫防守纵深、影锋错位与高位组织中场）', () => {
+  it('3-4-3 高位翼卫（anchor=0.42）在中场转换防守时高于 4-3-3 边卫与 5-3-2 深位翼卫，不白拿平齐五后卫', () => {
+    const ball = { x: 54, y: GOAL_Y }
+    const mk = (roleId: 'w_support' | 'w_back' | 'w_wingback', ax: number) =>
+      defendingOffBallTarget({
+        side: 'home',
+        position: 'W',
+        roleId,
+        role: ROLES[roleId],
+        anchor: { x: ax * PITCH_LENGTH, y: 0.08 * PITCH_WIDTH },
+        ball,
+        carrier: { id: 'opp', x: ball.x, y: ball.y, side: 'away' },
+        line: 'mid',
+        mentalityShift: 0,
+        defPos: 60,
+      })
+    const wb343 = mk('w_support', 0.42)
+    const fb433 = mk('w_back', 0.22)
+    const wb532 = mk('w_wingback', 0.27)
+    expect(wb343.x).toBeGreaterThan(fb433.x + 5)
+    expect(wb343.x).toBeGreaterThan(wb532.x + 3)
+  })
+
+  it('4-4-1-1 影锋槽位即使分配 st_finisher 也不与中锋重叠；高位 cm_organizer 比深位后腰更靠前衔接', () => {
+    const ball = { x: 64, y: GOAL_Y + 6 }
+    const opponents = [{ id: 'cb', x: 76, y: GOAL_Y, position: 'CB' as const }]
+    const stTarget = (ax: number) =>
+      attackingOffBallTarget({
+        side: 'home',
+        position: 'ST',
+        roleId: 'st_finisher',
+        role: ROLES.st_finisher,
+        anchor: { x: ax * PITCH_LENGTH, y: GOAL_Y },
+        ball,
+        carrier: { id: 'cm', x: ball.x, y: ball.y, side: 'home' },
+        line: 'mid',
+        mentalityShift: 0,
+        offBall: 65,
+        opponents,
+      })
+    const ss = stTarget(0.63)
+    const cf = stTarget(0.74)
+    expect(ss.x).toBeLessThan(cf.x - 4)
+    expect(Math.abs(ss.y - cf.y)).toBeGreaterThanOrEqual(2)
+
+    const cmTarget = (ax: number) =>
+      attackingOffBallTarget({
+        side: 'home',
+        position: 'CM',
+        roleId: 'cm_organizer',
+        role: ROLES.cm_organizer,
+        anchor: { x: ax * PITCH_LENGTH, y: GOAL_Y },
+        ball,
+        carrier: { id: 'c', x: ball.x, y: ball.y, side: 'home' },
+        line: 'mid',
+        mentalityShift: 0,
+      })
+    const dmOrg = cmTarget(0.37)
+    const cm8Org = cmTarget(0.49)
+    const amOrg = cmTarget(0.57)
+    expect(cm8Org.x).toBeGreaterThan(dmOrg.x + 2)
+    expect(amOrg.x).toBeGreaterThan(cm8Org.x + 1)
   })
 })
