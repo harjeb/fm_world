@@ -4943,6 +4943,14 @@ document.addEventListener('click', async (event) => {
       }
       break
     }
+    case 'open-satisfaction':
+      if (playerId) {
+        openPlayerDetail(playerId)
+        ui.playerDetailView = 'profile'
+        render()
+        document.querySelector('#profile-satisfaction-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      }
+      break
     case 'detail':
       if (playerId && ui.lineupSlot && ui.screen === 'lineup') {
         // 正在选人时点名字就是换人：和横幅上「点击下面的球员替换」一致，不再弹详情。

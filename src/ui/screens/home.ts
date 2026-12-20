@@ -21,6 +21,7 @@ import { countdownText, esc, kickoffTimeLabel, matchModeLabel, playerCA, pveMode
 import { fmRich } from '../fm-text.ts'
 import { leagueRoundEnvironment } from '../../game/match/official-environment.ts'
 import { seasonCupRoundEnvironment } from '../../game/season-cups.ts'
+import { renderPendingSatisfactionBanner } from '../satisfaction-view.ts'
 import { game, ui } from '../state.ts'
 import { worldLeagueZones } from '../league-zones.ts'
 import { kitDuel, miniJersey } from '../kit-showcase.ts'
@@ -660,6 +661,7 @@ export function renderHome(): string {
     ${ffpAlert()}
     ${retirementAlert()}
     ${offerAlert()}
+    ${renderPendingSatisfactionBanner()}
     ${boardAlert()}
     ${achievementAlert()}
     ${schedulePollCard()}

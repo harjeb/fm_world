@@ -47,7 +47,7 @@ import { STYLE_IMPRINT_SEASON } from '../../game/style-imprint.ts'
 import { PLAYER_TEAM_ID, lineupLockState } from '../../game/season.ts'
 import { renderStyleImprintPicker, styleImprintSummary } from '../style-imprint-view.ts'
 import { playerBackJersey } from '../kit-showcase.ts'
-import { renderSatisfactionPanel } from '../satisfaction-view.ts'
+import { hasPendingSatisfactionAttention, renderSatisfactionPanel } from '../satisfaction-view.ts'
 import { fmRich } from '../fm-text.ts'
 
 const HIDDEN_GRADE_TONE: Record<HiddenCeilingGrade, string> = {
@@ -312,12 +312,15 @@ export function renderDetailOverlay(): string {
     ['进取心', player.personality.ambition],
     ['适应力', player.personality.adaptability],
   ]
+  const showSatisfaction = owned && !youthMember && !isYouthTrainee(player)
+  const urgentSatisfaction = showSatisfaction && hasPendingSatisfactionAttention(player)
   return `
     <div class="overlay" data-action="close-detail">
       <div class="modal profile" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(player.name)} 球员详情">
         <button class="modal-close" data-action="close-detail" aria-label="关闭">${icon('close', 16)}</button>
         ${head}${detailNavigation(detailOwned)}
         ${!owned && ui.screen === 'transfer' && (ui.transferTab === 'free' || transferClub) ? renderScoutControls(player.id, ui.transferTab === 'free' ? 'market' : 'transfer', transferClub) : ''}
+        ${urgentSatisfaction ? renderSatisfactionPanel(player, { urgent: true }) : ''}
         ${retiringThisSeason ? `<div class="banner bad">${icon('clock', 16)}<b>告别赛季 · 本赛季末退役</b><span>该球员已宣布将于第 ${game.season.index} 赛季结束后退役，本赛季内不可交易、外租、解约或续约。</span></div>` : ''}
         ${injury ? `<div class="banner bad">${icon('cross', 16)}<span>${injury}；带伤比赛能力下降 30%，不影响精力或培养。</span>${minorInjuryHealButton(player)}</div>` : ''}
         <div class="profile-grid">
@@ -347,7 +350,7 @@ export function renderDetailOverlay(): string {
               <div><span>比赛体能</span>${meter(player.condition ?? 100)}</div>
               <div><span>训练精力</span>${meter(currentEnergy(player, serverNow()))}</div>
             </div>` : ''}
-            ${owned && !youthMember && !isYouthTrainee(player) ? renderSatisfactionPanel(player) : ''}
+            ${showSatisfaction && !urgentSatisfaction ? renderSatisfactionPanel(player) : ''}
             <h3>性格</h3>
             <div class="profile-meters">${personality.map(([label, value]) => `<div><span>${label}</span><span class="meter-wrap"><span class="meter neutral"><i style="width:${Math.max(0, Math.min(100, value))}%"></i></span><span class="meter-value">${Math.round(value)}</span></span></div>`).join('')}</div>
             ${isYouthTrainee(player) ? `<p class="hint">在营青年通过青训页面培养基础能力；正式提拔后才能培养角色卡。</p><button class="btn wide" data-nav="youth">前往青训</button>` : owned ? (session || candidate

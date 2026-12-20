@@ -7005,7 +7005,11 @@ button.nm-recent:hover { background: var(--raised); }
 
 /* 球员满意度：分项、诉求与承诺都使用可读文字，不只靠颜色区分。 */
 .profile-satisfaction{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
+.profile-satisfaction--urgent{margin:10px 0 14px;padding:12px 14px;border:1px solid rgba(251,191,36,.45);border-radius:10px;background:rgba(251,191,36,.07)}
 .profile-satisfaction h3 small{font-weight:400;color:var(--muted);margin-left:6px}
+.satisfaction-talk-tag{cursor:pointer;border:1px solid currentColor;font:inherit;line-height:inherit;vertical-align:middle;margin-left:4px}
+.satisfaction-talk-tag:hover{filter:brightness(1.15);text-decoration:underline}
+.satisfaction-alert-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center}
 .satisfaction-score{margin:6px 0 8px;max-width:260px}
 .satisfaction-concerns{display:grid;gap:8px;margin:10px 0}
 .satisfaction-concern{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel-2,rgba(255,255,255,.02))}

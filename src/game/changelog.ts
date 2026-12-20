@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.5.3'
+export const APP_VERSION = 'v1.5.4'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,32 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.5.4',
+    date: '2026-12-20',
+    headline: '绿茵牌局上线全服玩家天梯排行榜，同步优化 11 人制阵型与比赛平衡',
+    summary: '活动模式「绿茵牌局」现已开放全服所有玩家天梯排名查看；同步校准 11 人制各阵型对抗平衡、比分分布与越位判定保护。',
+    items: [
+      {
+        badge: '绿茵牌局',
+        tone: 'gold',
+        title: '新增全服所有玩家天梯排行榜',
+        desc: '绿茵牌局新增「天梯排行」标签页，完整展示全服所有玩家的实时名次、段位、天梯分、胜负与防守战绩及出战卡组；大厅同步显示个人当前全服排名，并支持一键筛选查看「全部玩家 / 仅已参战」。',
+      },
+      {
+        badge: '体验优化',
+        tone: 'good',
+        title: '优化球员「待沟通」交互入口，一键直达沟通面板',
+        desc: '点击阵容页与合同页上的「待沟通 / 转会请求」标签即可直接打开该球员的沟通面板；存在待处理诉求时，首页、合同页顶部与球员详情顶部均会直接展示沟通入口与操作按钮。',
+      },
+      {
+        badge: '比赛平衡',
+        tone: 'good',
+        title: '进一步优化 11 人制阵型平衡、比分分布与越位判定保护',
+        desc: '平衡各 11 人制阵型的攻防表现，使不同体系对抗更均衡；同步校准比赛比分分布与越位线保护逻辑，提升对局真实感。',
+      },
+    ],
+  },
   {
     version: 'v1.5.3',
     date: '2026-12-20',

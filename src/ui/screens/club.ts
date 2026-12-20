@@ -112,7 +112,7 @@ import { jerseyPreview } from '../club-kit.ts'
 import '../hall-of-fame.css'
 import { assetUrl, caHeat, clubLook, clubTitleBadge, crest, styledClubName, icon, loanBadge, meter, pageHead, panel, playerPositionBadge, staffAvatar, tag, tile, trophyImage } from '../components.ts'
 import { esc, playerCA, positionLabel } from '../format.ts'
-import { satisfactionRoleBrief, satisfactionSummaryTag } from '../satisfaction-view.ts'
+import { renderPendingSatisfactionBanner, satisfactionRoleBrief, satisfactionSummaryTag } from '../satisfaction-view.ts'
 import { tipAttrs } from '../tooltip.ts'
 import type { IconName } from '../icons.ts'
 import { game, ui, type ClubTab } from '../state.ts'
@@ -999,7 +999,7 @@ function contractsTab(): string {
     : cap !== null
       ? `<div class="banner ${headroom! >= 0 ? 'info' : 'bad'}">${icon('coin', 16)}<b>每轮工资 ${wages.toLocaleString()} / 有效工资帽 ${cap.toLocaleString()}</b><span>${headroom! >= 0 ? `剩余薪资空间 +${headroom!.toLocaleString()}/轮（含商业设施 30% 加成）` : `已超出工资帽 ${(-headroom!).toLocaleString()}/轮：不能签入高薪新援或加薪续约`}</span><button class="btn small ghost" data-action="go-club" data-tab="board">调整工资帽滑块</button></div>`
       : ''
-  return `${capBanner}${panel('合同与工资', `<div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">龄</th><th class="num">CA</th><th class="num">合同至</th><th class="num">现工资 / 轮</th><th class="num">续约要求（3–5 年）</th><th class="num">估值</th><th class="num">自动续约</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+  return `${capBanner}${renderPendingSatisfactionBanner()}${panel('合同与工资', `<div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">龄</th><th class="num">CA</th><th class="num">合同至</th><th class="num">现工资 / 轮</th><th class="num">续约要求（3–5 年）</th><th class="num">估值</th><th class="num">自动续约</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
     <p class="hint pad">球员续约要求签订 3–5 年新合同（从当前赛季起算），每次续约均会根据现工资、培养成长、年龄与年限要求加薪（30 岁及以上涨幅放缓，青训出身球员首次续约享母队 75 折优惠）；合同余 2–4 季时可随时「提前续约」（需延长到期赛季，并含少量提前锁定溢价），签满 5 年后暂无需再续。每名球员默认开启「自动续约」：赛季末合同到期时按常规要求自动续约并避免被 AI 博斯曼免签挖角；关闭开关后到期进入自由市场（阵容不足 18 人时自动保底续约）。${ffpUnified ? '加薪会增加注册球员的 FFP 计帽额。' : '第 2–4 赛季加薪续约与签约新援受董事会每轮有效工资帽限制。'}</p>`, { flush: true, aside: `<span class="muted small">每轮工资 ${wages.toLocaleString()}${cap !== null ? ` / 帽 ${cap.toLocaleString()}` : ''}</span>` })}`
 }
 
