@@ -74,6 +74,9 @@ function followUp(engine: MatchEngine | PesEngine, delivery: typeof deliveries[n
     } else {
       const [team, opp] = engine.state.teams
       for (const p of opp.players) if (p.position !== 'GK') p.x = 40
+      // 留一名边路防守队员拖在球门侧远端，让禁区内接球人处于合法不越位位置且不干扰射门线路。
+      const onsideKeeper = opp.players.find((p) => p.position !== 'GK')
+      if (onsideKeeper) Object.assign(onsideKeeper, { x: 92, y: 60 })
       const winger = team.players[5], striker = team.players[9]
       Object.assign(winger, { x: ordinary ? 82 : 96, y: ordinary ? 27 : 15 })
       Object.assign(striker, { x: 88, y: 32 })

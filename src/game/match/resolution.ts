@@ -3,7 +3,7 @@ import { ROLES } from '../data/roles.ts'
 import type { DebuffChannel } from '../data/shop-debuff-skills.ts'
 import { injuryRecoveryDaysWithSkills, injuryRiskScale, type InjuryContactKind } from './injury-skills.ts'
 import { hasShopDebuff, strongestDebuff, type DebuffContact } from './shop-debuffs.ts'
-import { PES_BALANCE, type SpreadTuning } from '../pes/balance-tuning.ts'
+import { PES_BALANCE, type SkillStackCap, type SpreadTuning } from '../pes/balance-tuning.ts'
 import type { ChemistryBondEffectId, GoalDetail, ShotChanceDetail, SkillId } from '../types.ts'
 import { injuryProneness, injuryRecoveryDays, injuryRisk } from '../injury.ts'
 import type { PCG32 } from '../rng.ts'
@@ -151,11 +151,20 @@ export interface KernelHooks {
   positionComplexOf?(side: MatchSide): Partial<Record<import('../types.ts').PositionFacilityId, number>> | undefined
 }
 
-/** 属性差软压缩：|delta| ≤ knee 逐位不变（同水平镜像零漂移），超出部分按 factor 收敛。 */
+/** 属性差软压缩：|delta| ≤ knee 逐位不变（同水平镜像零漂移），超出部分按 factor 与可选渐近尺度收敛。 */
 function softenSpread(delta: number, spread: SpreadTuning): number {
   const magnitude = Math.abs(delta)
   if (magnitude <= spread.knee) return delta
-  return (delta < 0 ? -1 : 1) * (spread.knee + (magnitude - spread.knee) * spread.factor)
+  const over = (magnitude - spread.knee) * spread.factor
+  const excess = spread.asympScale ? spread.asympScale * (1 - Math.exp(-over / spread.asympScale)) : over
+  return (delta < 0 ? -1 : 1) * (spread.knee + excess)
+}
+
+/** 多技能正向加成软上限：单技能（≤ knee）全额保留，多技能叠加平滑渐近至 max。 */
+function softCapPositive(value: number, cap: SkillStackCap): number {
+  if (value <= cap.knee) return value
+  const room = Math.max(1e-6, cap.max - cap.knee)
+  return cap.knee + room * (1 - Math.exp(-(value - cap.knee) / room))
 }
 
 export class SettlementKernel {
@@ -164,9 +173,14 @@ export class SettlementKernel {
     private readonly hooks: KernelHooks,
   ) {}
 
-  /** PES 统一平衡数值表；仅 PES (`simV2`) 启用，快算引擎不消费。 */
+  /** PES 专属平衡数值（shotSpace / shotAccuracy）；仅 PES (`simV2`) 消费，快算引擎不消费。 */
   private get balance() {
     return this.hooks.simV2 ? PES_BALANCE : undefined
+  }
+
+  /** 双引擎共享的大差距与技能叠加保护（PES 与快算 rebalanceV2 统一启用）。 */
+  private get spreadBalance() {
+    return this.hooks.simV2 || this.hooks.rebalanceV2 ? PES_BALANCE : undefined
   }
 
   private debuffPenalty(channel: DebuffChannel, contact: DebuffContact | undefined, victim: MatchPlayerState, mark: boolean, source?: MatchPlayerState | null, alternate?: MatchPlayerState | null): number {
@@ -564,7 +578,7 @@ export class SettlementKernel {
       agePassDelta = (pressure > 2.5 ? profile.pressuredPassDelta : profile.passDelta)
         + lowStaminaStabilityDelta(carrier.age, isGk, stamRatio, highInt)
     }
-    const passSpread = this.balance?.passSpread
+    const passSpread = this.spreadBalance?.passSpread
     const passDelta = passSpread ? softenSpread(a - d + c, passSpread) : a - d + c
     const p = satisfactionProbability(
       clamp(sigmoid(logit(p0) + passDelta / 30) + this.passTraitDelta(carrier, main, type, pressure, dist) + agePassDelta, 0.05, 0.97),
@@ -776,7 +790,7 @@ export class SettlementKernel {
       }
     }
     const divisor = this.hooks.simV2 ? 22 : 30
-    const duelSpread = this.balance?.duelSpread
+    const duelSpread = this.spreadBalance?.duelSpread
     const duelDelta = duelSpread ? softenSpread(a - d + c, duelSpread) : a - d + c
     const dribbleVariance = markSkills ? this.hooks.satisfactionVariance?.(carrier, 'dribble') : undefined
     const p = satisfactionProbability(
@@ -903,10 +917,10 @@ export class SettlementKernel {
     const gk = this.teamGoalkeeper(opp)
     const gkOut = !gk || distance(gk, { x: ownGoalXOf(gk.side), y: GOAL_Y }) > 10
     const outfield = opp.players.filter((player) => player.onPitch && player.position !== 'GK')
-    // 只有球门侧（或贴身到能伸脚干扰）的防守者才算真正压迫/破坏单刀；
-    // 被甩在身后的追防者即使离得近，也不应把一次干净的单刀/边路内切机会降级。
+    // 只有球门侧（或贴身 3.6m 内能伸脚/施压干扰）的防守者才算真正压迫/破坏单刀；
+    // 被明显甩在身后（>2m 且距离 >3.6m）的追防者不应把干净单刀降级。
     const dir = dirOf(shooter.side)
-    const threats = outfield.filter((player) => (player.x - point.x) * dir >= -1.5 || distance(player, point) <= 3)
+    const threats = outfield.filter((player) => (player.x - point.x) * dir >= (this.hooks.rebalanceV2 ? -2.0 : -1.5) || distance(player, point) <= (this.hooks.rebalanceV2 ? 3.6 : 3))
     const nearest = threats.length ? Math.min(...threats.map((player) => distance(player, point))) : 99
     const blockers = this.findBlockers(opp, point, target).length
     const pressure = clamp((7 - nearest) / 7, 0, 1)
@@ -933,13 +947,26 @@ export class SettlementKernel {
       return mk('open_goal', '近距空门', 0.94, 0.9, 0.99, 0.82, '近距离、角度开放、门将未覆盖')
     }
     if (dist <= 16 && angle >= 24 && nearest > 6.5 && blockers === 0) {
-      // 接近空门时把单刀参数连续抬高，避免 8 米边界跳变。
+      // 接近空门时把单刀参数连续抬高，避免 8 米边界跳变；rebalanceV2 下对齐真实足球单刀转化。
+      // PES 射门频次显著高于快算引擎，单刀基线取 0.42；快算取 0.48 以兼顾低/中分阵容与欧冠顶配。
       const nearOpen = clamp((10 - dist) / 2, 0, 1) * clamp((nearest - 6) / 2, 0, 1) * clamp((angle - 30) / 5, 0, 1)
-      return mk('clear_chance', '干净单刀', 0.85 + 0.09 * nearOpen, 0.78 + 0.12 * nearOpen, 0.97, this.hooks.rebalanceV2 ? 0.58 : 0.6, '距门近、角度开放、外场防守来不及干扰')
+      if (this.hooks.rebalanceV2) {
+        const goalBase = this.hooks.simV2 ? 0.42 : 0.48
+        const base = (this.hooks.simV2 ? 0.78 : 0.82) + 0.11 * nearOpen
+        const floor = (this.hooks.simV2 ? 0.70 : 0.74) + 0.15 * nearOpen
+        return mk('clear_chance', '干净单刀', base, floor, 0.95, goalBase, '距门近、角度开放、外场防守来不及干扰')
+      }
+      return mk('clear_chance', '干净单刀', 0.85 + 0.09 * nearOpen, 0.78 + 0.12 * nearOpen, 0.97, 0.6, '距门近、角度开放、外场防守来不及干扰')
     }
     if (dist <= 18 && angle >= 18 && nearest > 4.5 && blockers === 0) {
       const nearClear = clamp((18 - dist) / 2, 0, 1) * clamp((nearest - 5) / 1.5, 0, 1) * clamp((angle - 20) / 4, 0, 1)
-      return mk('box_open', '禁区空位', 0.77 + 0.08 * nearClear, 0.65 + 0.13 * nearClear, 0.95, this.hooks.rebalanceV2 ? 0.42 : 0.48, '禁区内空位，仍有门将')
+      if (this.hooks.rebalanceV2) {
+        const goalBase = this.hooks.simV2 ? 0.32 : 0.36
+        const base = (this.hooks.simV2 ? 0.72 : 0.75) + 0.07 * nearClear
+        const floor = (this.hooks.simV2 ? 0.58 : 0.62) + 0.12 * nearClear
+        return mk('box_open', '禁区空位', base, floor, 0.93, goalBase, '禁区内空位，仍有门将')
+      }
+      return mk('box_open', '禁区空位', 0.77 + 0.08 * nearClear, 0.65 + 0.13 * nearClear, 0.95, 0.48, '禁区内空位，仍有门将')
     }
     if (dist <= 26 && angle >= 12) {
       const nearBox = clamp((20 - dist) / 2, 0, 1)
@@ -963,8 +990,8 @@ export class SettlementKernel {
         const quality = closeQ * (space.spaceFloor + (1 - space.spaceFloor) * spaceQ) * blockQ
         if (quality > 0) {
           // 连续收敛到「禁区空位」档：goalBase 向 box_open 靠拢，射正 base / floor 同向小幅抬升。
-          const openGoalBase = this.hooks.rebalanceV2 ? 0.42 : 0.48
-          const openBase = 0.77
+          const openGoalBase = this.hooks.rebalanceV2 ? 0.32 : 0.48
+          const openBase = this.hooks.rebalanceV2 ? 0.72 : 0.77
           goalBase += (openGoalBase - goalBase) * quality * space.goalShare
           onTarget += (Math.max(openBase, onTarget) - onTarget) * quality * space.onTargetShare
           onTargetFloor += (openBase - onTargetFloor) * quality * space.onTargetShare
@@ -1035,15 +1062,16 @@ export class SettlementKernel {
         const gkComp = gk ? this.ratings.eff(gk, 'composure') : defTkl
         const effStr = this.ratings.eff(shooter, 'strength')
         const effDrib = this.ratings.eff(shooter, 'dribbling')
-        finishScore += ((effComp - (0.5 * defTkl + 0.5 * gkComp)) * 0.18
+        const pressDelta = ((effComp - (0.5 * defTkl + 0.5 * gkComp)) * 0.18
           + (effStr - defStr) * 0.22
           + (opts.header ? 0 : (effDrib - defTkl) * 0.16)) * chance.pressure
+        finishScore += clamp(pressDelta, -14, 14)
       }
       // 禁区内抢点跑位脱身：射手无球跑位 vs 最近防守者防守站位（零和）
       if (this.hooks.rebalanceV2 && inBoxShot && !opts.penalty && !opts.freeKick) {
         const marker = nearestDef ?? this.nearestOpponent(opp, opts.point, true)
         if (marker) {
-          const offGain = (this.ratings.eff(shooter, 'offBall', { inBox: true }) - this.ratings.eff(marker, 'defPos')) * 0.26
+          const offGain = clamp((this.ratings.eff(shooter, 'offBall', { inBox: true }) - this.ratings.eff(marker, 'defPos')) * 0.26, -10, 10)
           finishScore += offGain
           if (markSkills && shooter.skills.includes('lg_off_ball_iq')) {
             this.hooks.markSkill(shooter, 'lg_off_ball_iq', true, true)
@@ -1224,8 +1252,12 @@ export class SettlementKernel {
       gkScore -= this.debuffPenalty('keeperSave', debuffContact, gk, markSkills, shooter)
     }
     const finishSlope = simV2 && opts.penalty ? 0.0055 : 0.003
-    goalGiven = clamp(goalGiven + (finishScore - gkScore) * finishSlope, 0.05, 0.95)
+    const shotSpread = !opts.penalty ? this.spreadBalance?.shotSpread : undefined
+    const finishDelta = shotSpread ? softenSpread(finishScore - gkScore, shotSpread) : finishScore - gkScore
+    goalGiven = clamp(goalGiven + finishDelta * finishSlope, 0.05, 0.95)
     if (noKeeper || chance.type === 'open_goal') goalGiven = 1
+    const preSkillOnTarget = onTarget
+    const preSkillGoalGiven = goalGiven
     onTarget += rShot.onTarget
     goalGiven += rShot.goalGiven
     if (shooter.skills.includes('box_hunter') && inBoxShot) {
@@ -1408,6 +1440,14 @@ export class SettlementKernel {
           if (markSkills) this.hooks.markSkill(shooter, 'ct_offside_trap', true, true)
         }
       }
+    }
+    // 运动战多射门技能叠加递减：单技能（≤ knee）全额保留，避免 4–5 本射门书叠加把射正/破门率推到失真上限。
+    const skillCap = this.spreadBalance?.shotSkillCap
+    if (skillCap && !this.hooks.legacyRules && !opts.penalty && !opts.freeKick && !noKeeper && chance.type !== 'open_goal') {
+      const skillOnT = onTarget - preSkillOnTarget
+      if (skillOnT > 0) onTarget = preSkillOnTarget + softCapPositive(skillOnT, skillCap.onTarget)
+      const skillGG = goalGiven - preSkillGoalGiven
+      if (skillGG > 0) goalGiven = preSkillGoalGiven + softCapPositive(skillGG, skillCap.goalGiven)
     }
     // 先调整普通射门的基础转化率，再叠加技能/专属特性的固定加成。
     if (!this.hooks.legacyRules && !noKeeper && (chance.type === 'normal' || chance.type === 'difficult')) goalGiven *= 0.75

@@ -186,14 +186,14 @@ export function attackingOffBallTarget(ctx: OffBallContext): { x: number; y: num
     let lateralY: number
 
     if (ctx.roleId === 'st_runner') {
-      // 冲击身后：越过最后防线要空间，从肋部通道斜插禁区。
-      const behind = offsideLineM !== null ? offsideLineM + 8 + 6 * runRamp : 0
+      // 冲击身后：贴着最后防线身后要空间，从肋部通道斜插禁区（避免越线 10+ 米造成无人盯防刷单刀）。
+      const behind = offsideLineM !== null ? offsideLineM + 3.5 + 2.5 * runRamp : 0
       depthM = Math.max(
         anchorDepthM + 3 + push * 0.72,
-        ballDepthM + 12 + role.forwardRun * 12 + offBall / 25,
+        ballDepthM + 10 + role.forwardRun * 10 + offBall / 30,
         behind,
       )
-      depthM = clamp(depthM, 30, 95)
+      depthM = clamp(depthM, 30, 91.5)
       const channelOffset = 7 + role.widthBias * 8
       const channelY = GOAL_Y + (anchor.y - GOAL_Y) * 0.4 + channelSign * channelOffset
       const cutY = GOAL_Y + (anchor.y - GOAL_Y) * 0.2 + channelSign * 2.5
@@ -435,8 +435,8 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
           ? runner
             ? 0.5
             : progress > 0.4
-              ? 4.5
-              : 2.4
+              ? 4.0
+              : 2.0
           : roleId === 'cb_ball'
             ? 0
             : 0
@@ -455,11 +455,13 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
       x = x * (1 - blend) + (ctx.marked.x + goalSide) * blend
       y = y * (1 - blend) + ctx.marked.y * blend
     }
-    if (runner && (!ctx.marked || roleId === 'cb_cover')) {
+    if (runner) {
       const coverX = runner.x - dir * 2.5
-      const behind = (lineX - coverX) * dir > 0
-      const coverBlend = roleId === 'cb_cover' ? 0.85 : roleId === 'cb_ball' ? 0.5 : 0.35
-      if (behind) x = lerp(x, coverX, runnerThreat * coverBlend)
+      const behind = (x - coverX) * dir > 0
+      const coverBlend = roleId === 'cb_cover' ? 0.88 : roleId === 'cb_ball' ? 0.58 : 0.35
+      if (behind && (!ctx.marked || roleId === 'cb_cover' || runnerThreat > 0.55)) {
+        x = lerp(x, coverX, runnerThreat * coverBlend)
+      }
     }
     return clampTarget(x + dir * mentalityShift, y)
   }

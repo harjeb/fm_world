@@ -1588,6 +1588,10 @@ export class MatchEngine {
       const forward = (receiver.x - carrier.x) * dir
       const receiverInBox = inBox(carrier.side, receiver)
       let type: ActionChoice['type'] = this.passTypeFor(carrier, receiver, opp)
+      // 真实越位意识：开启越位规则时，不会把普通短/长传直接传给明显越位站桩（>4m）的队友。
+      if (this.offside && this.usesCalibratedFlow && type !== 'through' && this.isOffside(receiver, opp, carrier.side, carrier.x, 4.0)) {
+        continue
+      }
       const intended = this.estimatedReceptionPoint(carrier, receiver, type)
       const lineRisk = this.countLineRisk(opp, carrier, intended)
       const safe = forward <= 4 || (type === 'short' && lineRisk <= 1)
@@ -1909,11 +1913,11 @@ export class MatchEngine {
       const lineDepth = this.attackingLineDepth(carrier.side, opp)
       const receiverDepth = this.depthFromOwnGoal(carrier.side, receiver.x)
       // 直塞落点在接球人身前、防线身后，但不直接送出底线/门将。
-      const desired = Math.max(receiverDepth + (receiver.role === 'st_runner' ? 10 : 7), lineDepth + 3)
+      const desired = Math.max(receiverDepth + (receiver.role === 'st_runner' ? 8 : 6), lineDepth + 2.5)
       const depth = clamp(
-        Math.min(desired, receiver.role === 'st_runner' ? 93 : 92, receiverDepth + (receiver.role === 'st_runner' ? 18 : 15)),
+        Math.min(desired, receiver.role === 'st_runner' ? 91 : 90, receiverDepth + (receiver.role === 'st_runner' ? 14 : 12)),
         receiverDepth + 4,
-        94,
+        92,
       )
       return { x: this.xFromDepth(carrier.side, depth), y: clamp(receiver.y + (receiver.y - GOAL_Y) * 0.05, 5, PITCH_WIDTH - 5) }
     }
@@ -2060,10 +2064,12 @@ export class MatchEngine {
             )
           : 0
       const accel = this.eff(player, 'acceleration', { wide: wideZone(player) })+((id==='overlap-outside' || id==='chase-behind')?bonus:0)
-      // 和展示层的物理上限对齐（5.4–8.6 m/s）：引擎里一脚长传不该让球员
-      // 以 12 m/s 滑过去，否则动画层只能靠瞬移追。速度决定续航，爆发补一点启动。
-      let maxSpeed = 5.4 + 3.2 * (speed / 100) + 0.3 * (accel / 100)
-      if (player.role === 'st_runner' || player.role === 'w_winger') maxSpeed += 0.3
+      // 和展示层的物理上限对齐（5.4–8.6 m/s）：高评分（>75）软收敛到物理极速上限，
+      // 防止 S4–S6 高养成球员（speed/accel 110–130）在快算里以 10+ m/s 拉穿整条防线。
+      const capSpeed = speed <= 75 ? speed : 75 + 25 * (1 - Math.exp(-(speed - 75) / 25))
+      const capAccel = accel <= 75 ? accel : 75 + 25 * (1 - Math.exp(-(accel - 75) / 25))
+      let maxSpeed = 5.4 + 3.2 * (capSpeed / 100) + 0.3 * (capAccel / 100)
+      if (player.role === 'st_runner' || player.role === 'w_winger') maxSpeed += 0.25
       // 场地（泥/沙/雪）让起步更吃力，场地适应技能按档位减免。
       maxSpeed *= this.environmentStartScale(player)
       // A well-controlled release can catch a slow reader of play a step late.
@@ -2393,7 +2399,17 @@ export class MatchEngine {
       if (possWidth === 'wide') target = { x: target.x, y: GOAL_Y + (target.y - GOAL_Y) * 1.10 }
       else if (possWidth === 'narrow') target = { x: target.x, y: GOAL_Y + (target.y - GOAL_Y) * 0.88 }
       const spaced = this.spacingAdjust(player, target, team)
-      return { x: clamp(spaced.x, 4, PITCH_LENGTH - 4), y: clamp(spaced.y, 3, PITCH_WIDTH - 3) }
+      let outX = clamp(spaced.x, 4, PITCH_LENGTH - 4)
+      // 开启越位规则时，无球中锋贴防线肩线伺机前插，避免在高位防线身后 10+ 米处越位站桩白嫖单刀，
+      // 同时保留边锋下底与禁区内正常抢点纵深。
+      if (this.offside && this.usesCalibratedFlow && player.position === 'ST') {
+        const oppLineDepth = this.attackingLineDepth(player.side, opp)
+        const ballDepth = this.depthFromOwnGoal(player.side, ball.x)
+        const onsideCap = Math.max(50, oppLineDepth + 2.8, ballDepth + 1.5)
+        const targetDepth = this.depthFromOwnGoal(player.side, outX)
+        if (targetDepth > onsideCap) outX = clamp(this.xFromDepth(player.side, onsideCap), 4, PITCH_LENGTH - 4)
+      }
+      return { x: outX, y: clamp(spaced.y, 3, PITCH_WIDTH - 3) }
     }
 
     if (player.id === presser) {
@@ -2421,16 +2437,25 @@ export class MatchEngine {
     if (defWidth === 'narrow') defendingTarget = { x: defendingTarget.x, y: GOAL_Y + (defendingTarget.y - GOAL_Y) * 0.88 }
     else if (defWidth === 'wide') defendingTarget = { x: defendingTarget.x, y: GOAL_Y + (defendingTarget.y - GOAL_Y) * 1.08 }
     const target = this.roleOffBallAdjustment(player, defendingTarget, false, ball, progress, anchorY)
-    if (this.usesCalibratedFlow && player.position === 'CB' && progress < 0.55) {
+    if (this.usesCalibratedFlow && player.position === 'CB') {
       // Keep the free centre-backs goal-side without discarding their marking width.
-      const danger = clamp((0.55 - progress) / 0.28, 0, 1)
-      let coverX = carrier.x - dir * 3
-      if (choice.kind === 'dribble') coverX += (choice.point.x - carrier.x) * 0.85
-      if (choice.kind === 'pass' && choice.type === 'through') coverX = choice.point.x - dir * 1.5
-      if ((target.x - coverX) * dir > 0) {
-        target.x += this.readRun(player, carrier) * danger * (coverX - target.x)
+      // 直塞/长传/向防守三区输送的传球按落点深度计算危险度，避免中场发直塞时中卫因球还在中线不回撤。
+      const passIntoHalf = choice.kind === 'pass'
+        && (choice.type === 'through' || choice.type === 'long' || progressOf(player.side, choice.point.x) < 0.42)
+      const effectiveProgress = passIntoHalf ? Math.min(progress, progressOf(player.side, choice.point.x)) : progress
+      if (effectiveProgress < 0.58) {
+        const danger = clamp((0.58 - effectiveProgress) / 0.28, 0, 1)
+        let coverX = carrier.x - dir * 3
+        if (choice.kind === 'dribble') coverX += (choice.point.x - carrier.x) * 0.85
+        if (passIntoHalf) {
+          const destCover = choice.point.x - dir * (choice.type === 'through' ? 1.5 : 2.2)
+          if ((coverX - destCover) * dir > 0) coverX = destCover
+        }
+        if ((target.x - coverX) * dir > 0) {
+          target.x += this.readRun(player, carrier) * danger * (coverX - target.x)
+        }
+        target.x = clamp(target.x, 3, PITCH_LENGTH - 3)
       }
-      target.x = clamp(target.x, 3, PITCH_LENGTH - 3)
     }
     return target
   }
@@ -2583,13 +2608,15 @@ export class MatchEngine {
     return value
   }
 
-  private isOffside(receiver: MatchPlayerState, opp: MatchTeamState, side: MatchSide): boolean {
+  private isOffside(receiver: MatchPlayerState, opp: MatchTeamState, side: MatchSide, passFromX?: number, margin = 0.6): boolean {
+    if (progressOf(side, receiver.x) <= 0.5) return false
     const dir = dirOf(side)
     const defenders = opp.players.filter((player) => player.onPitch && player.position !== 'GK')
     if (defenders.length === 0) return false
     const line = side === 'home' ? Math.max(...defenders.map((player) => player.x)) : Math.min(...defenders.map((player) => player.x))
-    const beyond = side === 'home' ? receiver.x > line + 0.6 : receiver.x < line - 0.6
-    return beyond && (receiver.x - this.state.ball.x) * dir > -0.2
+    const beyond = side === 'home' ? receiver.x > line + margin : receiver.x < line - margin
+    const refX = passFromX ?? this.state.ball.x
+    return beyond && (receiver.x - refX) * dir > (passFromX !== undefined ? 0.2 : -0.2)
   }
 
   private imprintTime(clock=this.state.clock){return clock*LOGIC_MATCH_SECONDS/this.durationSeconds}
@@ -2677,7 +2704,8 @@ export class MatchEngine {
       this.state.possession = carrier.side
       const runner = starTraitOf(receiver.traitId)
       const beatsTheLine = runner?.kind === 'onside' && this.traitRoll(receiver, 'onside', runner.chance)
-      if (this.offside && choice.type === 'through' && this.isOffside(receiver, opp, carrier.side) && !beatsTheLine) {
+      const checkOffside = choice.type === 'through' || (!!live && this.usesCalibratedFlow)
+      if (this.offside && checkOffside && this.isOffside(receiver, opp, carrier.side, choice.type === 'through' ? undefined : from.x, choice.type === 'through' ? 0.6 : 4.0) && !beatsTheLine) {
         const entry = this.log('out', carrier.side, `${receiver.name} 越位，进攻被吹停。`, {
           playerId: receiver.id,
           probabilities,
@@ -3274,8 +3302,10 @@ export class MatchEngine {
     const ratio = player.stamina / Math.max(1, player.maxStamina)
     const speed = this.eff(player, 'speed')
     const accel = this.eff(player, 'acceleration')
-    let maxSpeed = 5.4 + 3.2 * (speed / 100) + 0.3 * (accel / 100)
-    if (player.role === 'st_runner' || player.role === 'w_winger') maxSpeed += 0.3
+    const capSpeed = speed <= 75 ? speed : 75 + 25 * (1 - Math.exp(-(speed - 75) / 25))
+    const capAccel = accel <= 75 ? accel : 75 + 25 * (1 - Math.exp(-(accel - 75) / 25))
+    let maxSpeed = 5.4 + 3.2 * (capSpeed / 100) + 0.3 * (capAccel / 100)
+    if (player.role === 'st_runner' || player.role === 'w_winger') maxSpeed += 0.25
     maxSpeed *= this.environmentStartScale(player) * this.temperatureMoveScales(player).pace
     const cap = maxSpeed * time * (0.75 + 0.25 * ratio)
     const dx = x - player.x

@@ -86,12 +86,14 @@ describe('运动能力高分段软上限（默认启用）', () => {
     const passing = (rating: number) => skillOf('passing', rating)
     const linear = (rating: number) => skillOf('passing', rating, uncapped)
     expect(linear(65)).toBeCloseTo(0.8903, 6)
-    expect(passing(65)).toBeCloseTo(0.7941, 3)
-    expect(passing(65)).toBeLessThan(linear(65) - 0.09)
+    expect(passing(65)).toBeCloseTo(0.7684, 3)
+    expect(passing(65)).toBeLessThan(linear(65) - 0.11)
     expect(passing(75)).toBeGreaterThan(passing(65))
     expect(passing(85)).toBeGreaterThan(passing(75))
-    expect(passing(85)).toBeLessThan(0.87)
-    expect(passing(100)).toBeLessThan(0.89)
+    expect(passing(85)).toBeLessThan(0.84)
+    expect(passing(100)).toBeLessThan(0.86)
+    expect(passing(120)).toBeGreaterThan(passing(100))
+    expect(passing(120)).toBeLessThan(0.89)
     expect(passing(45)).toBe(linear(45))
     expect(passing(46)).toBeGreaterThan(passing(45))
   })
@@ -140,8 +142,8 @@ describe('近距禁区机会连续化与射正重居中（PES 默认启用、快
     expect(clear.chance.type).toBe('clear_chance')
     const tight = setupPes(PITCH_LENGTH - 12, { x: PITCH_LENGTH - 12, y: GOAL_Y + 3 })
     expect(tight.chance.type).toBe('normal')
-    expect(tight.chance.goalBase).toBeGreaterThan(GAME_RULES.normalShotGoalBase! + 0.02)
-    expect(tight.chance.goalBase).toBeLessThan(0.42)
+    expect(tight.chance.goalBase).toBeGreaterThan(GAME_RULES.normalShotGoalBase! + 0.01)
+    expect(tight.chance.goalBase).toBeLessThan(0.32)
   })
 
   it('禁区外远射保持基础 normalShotGoalBase，不抬高远射转化', () => {
@@ -189,6 +191,74 @@ describe('近距禁区机会连续化与射正重居中（PES 默认启用、快
     )
     expect(chance.type).toBe('normal')
     expect(chance.goalBase).toBeCloseTo(0.28, 10)
+  })
+  it('运动战多射门技能叠加递减：单技能全额生效，4 本射门书叠加平滑收敛不压垮门将', () => {
+    const evalShot = (skills: typeof mirror.home.starters[0]['player']['skills']) => {
+      const game = new PesGame({
+        seed: SEED,
+        home: structuredClone(mirror.home),
+        away: structuredClone(mirror.away),
+        offside: true,
+        noInjuries: true,
+        durationSeconds: TEST_DURATION,
+      })
+      const [own, opp] = game.settlement.game.teams
+      for (const q of opp.players) {
+        if (q.position === 'GK') Object.assign(q, { x: PITCH_LENGTH - 2.5, y: GOAL_Y })
+      }
+      placeRow(opp.players, -30, 4)
+      placeRow(own.players, 20, 10, 1)
+      const shooter = own.players.find((p) => p.onPitch && p.position !== 'GK')!
+      shooter.skills = [...skills]
+      shooter.skillTiers = Object.fromEntries(skills.map((s) => [s, 'gold']))
+      const point = { x: PITCH_LENGTH - 12, y: GOAL_Y }
+      return game.settlement.settlementKernel.shotModel(
+        shooter, own, opp, { point, header: false, penalty: false, freeKick: false },
+      )
+    }
+    const base = evalShot([])
+    const one = evalShot(['box_hunter'])
+    const four = evalShot(['box_hunter', 'lg_low_drive', 'sh_clinical_1v1', 'lg_opportunist'])
+    const gainOne = one.goalGivenOnTarget - base.goalGivenOnTarget
+    const gainFour = four.goalGivenOnTarget - base.goalGivenOnTarget
+    expect(gainOne).toBeGreaterThan(0.02)
+    expect(gainFour).toBeGreaterThan(gainOne)
+    // 4 本金书原始叠加 >0.18，经 shotSkillCap 收敛后应严格低于 0.08
+    expect(gainFour).toBeLessThan(0.08)
+  })
+
+  it('快算引擎运动战传球禁止越位站桩白嫖单刀', () => {
+    const engine = new MatchEngine({
+      seed: SEED,
+      home: structuredClone(mirror.home),
+      away: structuredClone(mirror.away),
+      knockout: false,
+      durationSeconds: LOGIC_MATCH_SECONDS,
+      offside: true,
+      noInjuries: true,
+      recordPlayback: false,
+      keeperOnTargetXg: true,
+      homeAtmosphereScale: 0.5,
+      rebalanceV2: true,
+      normalShotGoalBase: 0.28,
+      rulesVersion: 2,
+    })
+    const [own, opp] = engine.state.teams
+    for (const q of opp.players) {
+      if (q.position === 'GK') Object.assign(q, { x: PITCH_LENGTH - 2.5, y: GOAL_Y })
+      else Object.assign(q, { x: 65, y: GOAL_Y })
+    }
+    const passer = own.players.find((p) => p.onPitch && p.position === 'CM')!
+    const striker = own.players.find((p) => p.onPitch && p.position === 'ST')!
+    Object.assign(passer, { x: 55, y: GOAL_Y })
+    Object.assign(striker, { x: 85, y: GOAL_Y }) // 越位 20 米
+    engine.state.ball = { x: passer.x, y: passer.y, ownerId: passer.id, justReceived: false }
+    const entry = engine['resolvePass'](
+      own, opp, passer,
+      { kind: 'pass', type: 'short', targetId: striker.id, point: striker, label: '', estimatedP: 1, successValue: 0, failureValue: 0, estimatedTime: 1 },
+      { receiveAt: 1 },
+    )
+    expect(entry?.offside).toBe(true)
   })
 })
 
