@@ -10,6 +10,7 @@ import {
   applyPitchCardMove,
   moveStamp,
   buildOwnedDeckFromCollection,
+  buildPitchCardLeaderboard,
   canClaimDailyPitchCardPacks,
   COACH_STYLE_LABELS,
   COLLECTIBLE_PITCH_CARDS,
@@ -37,6 +38,8 @@ import {
   type PitchCardCoachStyle,
   type PitchCardId,
   type PitchCardLadderState,
+  type PitchCardLeaderboardEntry,
+  type PitchCardLeaderboardView,
   type PitchCardMatchState,
   type PitchCardMove,
   type PitchCardRarity,
@@ -49,18 +52,19 @@ import {
   featuredEventForSeason,
   type SeasonEventActionBody,
 } from '../../game/events/season-events.ts'
-import { isOnlineMode, seasonEventActionOnline, serverNow } from '../../online.ts'
-import { bookTitle, panel, tag } from '../components.ts'
+import { isOnlineMode, onlineState, pitchCardLeaderboardOnline, seasonEventActionOnline, serverNow } from '../../online.ts'
+import { bookTitle, panel, styledClubName, tag } from '../components.ts'
 import { esc } from '../format.ts'
 import { game, ui } from '../state.ts'
 
-export type PitchCardsTab = 'play' | 'packs' | 'deck' | 'rewards'
+export type PitchCardsTab = 'play' | 'leaderboard' | 'packs' | 'deck' | 'rewards'
 
 export const pitchCardsUi: {
   tab: PitchCardsTab
   selectedHandIndex: number | null
   deckFilter: 'all' | PitchCardType
   rarityFilter: 'all' | PitchCardRarity
+  leaderboardFilter: 'all' | 'active'
   deckDraft: PitchCardId[] | null
   deckNameDraft: string | null
   coachStyleDraft: PitchCardCoachStyle | null
@@ -70,10 +74,75 @@ export const pitchCardsUi: {
   selectedHandIndex: null,
   deckFilter: 'all',
   rarityFilter: 'all',
+  leaderboardFilter: 'all',
   deckDraft: null,
   deckNameDraft: null,
   coachStyleDraft: null,
   practiceOpponentId: '',
+}
+
+const LEADERBOARD_TTL_MS = 15_000
+const CLUB_TIER_SHORT: Record<string, string> = {
+  champions: '冠军',
+  division1: '甲级',
+  division2: '乙级',
+}
+let leaderboardCache: PitchCardLeaderboardView | null = null
+let leaderboardOwnerId: string | null = null
+let leaderboardFetchedAt = 0
+let leaderboardLoading = false
+let leaderboardError: string | null = null
+let leaderboardPending: Promise<PitchCardLeaderboardView | null> | null = null
+
+function currentOnlineLeaderboard(): PitchCardLeaderboardView | null {
+  if (!isOnlineMode()) return null
+  const ownerId = onlineState.user?.id ?? null
+  if (leaderboardOwnerId !== ownerId) return null
+  if (leaderboardCache && leaderboardCache.seasonIndex !== game.season.index) return null
+  return leaderboardCache
+}
+
+export function resetPitchCardsLeaderboardCache(): void {
+  leaderboardCache = null
+  leaderboardOwnerId = null
+  leaderboardFetchedAt = 0
+  leaderboardError = null
+}
+
+export async function refreshPitchCardsLeaderboard(force = false): Promise<PitchCardLeaderboardView | null> {
+  if (!isOnlineMode()) return null
+  const ownerId = onlineState.user?.id ?? null
+  const now = Date.now()
+  if (
+    !force
+    && leaderboardCache
+    && leaderboardOwnerId === ownerId
+    && leaderboardCache.seasonIndex === game.season.index
+    && now - leaderboardFetchedAt < LEADERBOARD_TTL_MS
+  ) {
+    return leaderboardCache
+  }
+  if (leaderboardPending && !force) return leaderboardPending
+  leaderboardLoading = true
+  leaderboardError = null
+  const req = pitchCardLeaderboardOnline()
+    .then((view) => {
+      leaderboardCache = view
+      leaderboardOwnerId = ownerId
+      leaderboardFetchedAt = Date.now()
+      leaderboardError = null
+      return view
+    })
+    .catch((err) => {
+      leaderboardError = err instanceof Error ? err.message : '天梯榜加载失败'
+      return leaderboardCache
+    })
+    .finally(() => {
+      leaderboardLoading = false
+      if (leaderboardPending === req) leaderboardPending = null
+    })
+  leaderboardPending = req
+  return req
 }
 
 const RARITY_ORDER: Record<PitchCardRarity, number> = { epic: 3, rare: 2, common: 1 }
@@ -180,6 +249,7 @@ function renderLobby(ladder: PitchCardLadderState, isRankedOpen: boolean, now: n
   const summary = ladder.lastSummary
   const stats = computeCollectionStats(ladder)
   const dailyReady = canClaimDailyPitchCardPacks(ladder, now)
+  const lb = currentOnlineLeaderboard()
 
   const summaryHtml = summary
     ? `<div class="pc-prompt" style="margin-bottom:10px">
@@ -204,6 +274,7 @@ function renderLobby(ladder: PitchCardLadderState, isRankedOpen: boolean, now: n
       `<div class="pad">
         <div class="pc-chips" style="margin-bottom:12px">
           ${tag(`当前段位 · ${pitchCardRankLabel(ladder.mmr)}`, 'gold')}
+          ${lb && lb.myRank ? `<span class="pc-chip">全服排名 <b>#${lb.myRank} / ${lb.totalPlayers}</b></span>` : ''}
           <span class="pc-chip">天梯分 <b>${ladder.mmr}</b>（最高 ${ladder.peakMmr}）</span>
           <span class="pc-chip">战绩 <b>${ladder.wins}胜 ${ladder.losses}负</b></span>
           <span class="pc-chip">评级 <b>${tier ?? '未定级'}</b></span>
@@ -229,6 +300,7 @@ function renderLobby(ladder: PitchCardLadderState, isRankedOpen: boolean, now: n
                 `<option value="${g.id}" ${pitchCardsUi.practiceOpponentId === g.id ? 'selected' : ''}>${esc(g.ownerName)} · ${esc(g.deckName)} (${g.mmr})</option>`,
             ).join('')}
           </select>
+          <button class="btn" data-action="pc-switch-tab" data-tab="leaderboard">天梯排行${lb ? ` (${lb.totalPlayers}人)` : ''}</button>
           <button class="btn" data-action="pc-switch-tab" data-tab="packs">卡包抽卡${ladder.packs > 0 ? ` (${ladder.packs}包)` : dailyReady ? ' (免费可领)' : ''}</button>
           <button class="btn" data-action="pc-switch-tab" data-tab="deck">编辑 ${PITCH_CARDS_DECK_SIZE} 张卡组</button>
         </div>
@@ -534,26 +606,187 @@ function renderRewardsTab(ladder: PitchCardLadderState, isRankedOpen: boolean): 
   `
 }
 
+function offlineLeaderboardView(ladder: PitchCardLadderState, now: number): PitchCardLeaderboardView {
+  const rows = [
+    {
+      accountId: 'local-player',
+      clubName: game.clubName || '我的俱乐部',
+      clubColor: game.world?.clubs.find((c) => c.id === 'player')?.color,
+      mmr: ladder.mmr,
+      peakMmr: ladder.peakMmr,
+      ladderTier: currentPitchCardTier(ladder),
+      wins: ladder.wins,
+      losses: ladder.losses,
+      rankedGames: ladder.rankedGames,
+      streak: ladder.streak,
+      defenseWins: ladder.defenseReport.wins,
+      defenseLosses: ladder.defenseReport.losses,
+      deckName: ladder.deckName,
+      coachStyle: ladder.coachStyle,
+      isSelf: true,
+    },
+    ...MASTER_GHOST_SNAPSHOTS.map((g) => ({
+      accountId: g.id,
+      clubName: g.ownerName,
+      clubColor: g.clubColor,
+      mmr: g.mmr,
+      peakMmr: g.mmr,
+      wins: 0,
+      losses: 0,
+      rankedGames: 1,
+      streak: 0,
+      defenseWins: g.defenseWins ?? 0,
+      defenseLosses: g.defenseLosses ?? 0,
+      deckName: g.deckName,
+      coachStyle: g.coachStyle,
+    })),
+  ]
+  return buildPitchCardLeaderboard({
+    seasonIndex: game.season.index,
+    updatedAt: now,
+    rows,
+  })
+}
+
+function renderLeaderboardEntryRow(entry: PitchCardLeaderboardEntry): string {
+  const rankClass = entry.rank <= 3 ? ` pc-lb-rank--${entry.rank}` : ''
+  const defTotal = entry.defenseWins + entry.defenseLosses
+  const recordText = entry.rankedGames > 0
+    ? (() => {
+        const winPct = Math.round((entry.wins / entry.rankedGames) * 100)
+        return `<b>${entry.wins}胜 ${entry.losses}负</b> <span class="muted">(${winPct}%)</span>`
+      })()
+    : '<span class="muted">未参战</span>'
+  const defText = defTotal > 0
+    ? `${entry.defenseWins}胜/${defTotal}场`
+    : '<span class="muted">-</span>'
+  const deckText = entry.deckName
+    ? `${esc(entry.deckName)}${entry.coachStyle ? ` <span class="muted">· ${COACH_STYLE_LABELS[entry.coachStyle]}</span>` : ''}`
+    : '<span class="muted">初始默认</span>'
+  const tierBadge = entry.clubTier && CLUB_TIER_SHORT[entry.clubTier]
+    ? `<span class="pc-lb-league">${CLUB_TIER_SHORT[entry.clubTier]}</span>`
+    : ''
+  const dotStyle = entry.clubColor ? `style="background:${esc(entry.clubColor)}"` : ''
+  const clubHtml = styledClubName(entry.clubId, entry.clubName, Boolean(entry.isSelf), entry.cosmetics)
+  return `<tr class="pc-lb-row${entry.isSelf ? ' is-self' : ''}${entry.rankedGames === 0 ? ' is-idle' : ''}">
+    <td><span class="pc-lb-rank${rankClass}">#${entry.rank}</span></td>
+    <td>
+      <div class="pc-lb-club">
+        <span class="pc-lb-dot" ${dotStyle}></span>
+        <span class="pc-lb-name">${clubHtml}</span>
+        ${tierBadge}
+        ${entry.isSelf ? tag('我', 'good') : ''}
+        ${entry.aiTakeover ? tag('AI托管', '') : ''}
+      </div>
+    </td>
+    <td>${tag(entry.rankLabel, entry.mmr >= 1450 ? 'gold' : entry.mmr >= 1100 ? 'good' : '')}</td>
+    <td class="num"><b>${entry.mmr}</b> <span class="muted">/ 最高 ${entry.peakMmr}</span></td>
+    <td>${recordText}</td>
+    <td>${defText}</td>
+    <td class="pc-lb-deck">${deckText}</td>
+  </tr>`
+}
+
+function renderLeaderboardTab(ladder: PitchCardLadderState, isRankedOpen: boolean, now: number): string {
+  const online = isOnlineMode()
+  const view = online ? currentOnlineLeaderboard() : offlineLeaderboardView(ladder, now)
+
+  if (online && !view) {
+    return panel(
+      `S${game.season.index} 绿茵牌局 · 全服天梯榜`,
+      `<div class="pad">
+        ${leaderboardError
+          ? `<p class="hint" style="margin-bottom:10px">加载失败：${esc(leaderboardError)}</p><button class="btn small" data-action="pc-leaderboard-refresh">重新加载</button>`
+          : '<p class="hint">正在拉取全服所有玩家的天梯排名…</p>'}
+      </div>`,
+      { flush: true },
+    )
+  }
+
+  const lb = view!
+  const myEntry = lb.entries.find((e) => e.isSelf)
+  const filtered = pitchCardsUi.leaderboardFilter === 'active'
+    ? lb.entries.filter((e) => e.rankedGames > 0)
+    : lb.entries
+
+  const summaryHtml = `
+    <div class="pc-lb-summary">
+      <div class="pc-chips">
+        ${tag(myEntry ? `我的排名 · 第 ${myEntry.rank} / ${lb.totalPlayers} 名` : `共 ${lb.totalPlayers} 名玩家`, 'gold')}
+        <span class="pc-chip">当前段位 <b>${pitchCardRankLabel(myEntry?.mmr ?? ladder.mmr)}</b></span>
+        <span class="pc-chip">天梯分 <b>${myEntry?.mmr ?? ladder.mmr}</b>（最高 ${myEntry?.peakMmr ?? ladder.peakMmr}）</span>
+        <span class="pc-chip">已参战 <b>${lb.activePlayers}</b> / ${lb.totalPlayers} 人</span>
+      </div>
+      <div class="pc-lb-controls">
+        <div class="seg">
+          <button class="${pitchCardsUi.leaderboardFilter === 'all' ? 'active' : ''}" data-action="pc-leaderboard-filter" data-filter="all">全部玩家 (${lb.totalPlayers})</button>
+          <button class="${pitchCardsUi.leaderboardFilter === 'active' ? 'active' : ''}" data-action="pc-leaderboard-filter" data-filter="active">仅已参战 (${lb.activePlayers})</button>
+        </div>
+        ${online ? `<button class="btn small" data-action="pc-leaderboard-refresh" ${leaderboardLoading ? 'disabled' : ''}>${leaderboardLoading ? '刷新中…' : '刷新排行'}</button>` : ''}
+      </div>
+    </div>
+  `
+
+  const rowsHtml = filtered.length
+    ? filtered.map(renderLeaderboardEntryRow).join('')
+    : `<tr><td colspan="7" class="muted" style="text-align:center;padding:18px">当前筛选下暂无玩家记录，先打一局正式天梯吧！</td></tr>`
+
+  const subtitle = online
+    ? `S${lb.seasonIndex} 全服所有玩家实时天梯排名（共 ${lb.totalPlayers} 人 · 按天梯分、已参战、最高分、胜场排序）${isRankedOpen ? '' : ' · 练习桌预览模式'}`
+    : '单机离线预览榜（联机模式将展示全服所有真实玩家排名）'
+
+  return `
+    ${summaryHtml}
+    ${panel(
+      `全服天梯排行榜 · 全部 ${lb.totalPlayers} 名玩家`,
+      `<div class="pad">
+        <p class="hint" style="margin-bottom:10px">${subtitle}${leaderboardError ? ` · 上次刷新失败：${esc(leaderboardError)}` : ''}</p>
+        <div class="pc-lb-table-wrap">
+          <table class="tbl pc-lb-table">
+            <thead>
+              <tr>
+                <th>排名</th>
+                <th>俱乐部</th>
+                <th>段位</th>
+                <th class="num">天梯分</th>
+                <th>战绩</th>
+                <th>防守</th>
+                <th>出战卡组</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>`,
+      { flush: true },
+    )}
+  `
+}
+
 export function renderPitchCardsScreen(opts?: { showBackToEvents?: boolean }): string {
   if (lesson) return `<div class="pc-shell">${rulesButton}${renderPitchArena(lesson, pitchCardsUi.selectedHandIndex, true)}</div>`
   const now = isOnlineMode() ? serverNow() : Date.now()
   const ladder = ensurePitchCards(game, now)
   const isRankedOpen = featuredEventForSeason(game.season.index) === 'pitch_cards'
   const dailyReady = canClaimDailyPitchCardPacks(ladder, now)
+  const lb = currentOnlineLeaderboard()
 
   const body =
-    pitchCardsUi.tab === 'packs'
-      ? renderPacksTab(ladder, now)
-      : pitchCardsUi.tab === 'deck'
-        ? renderDeckBuilder(ladder)
-        : pitchCardsUi.tab === 'rewards'
-          ? renderRewardsTab(ladder, isRankedOpen)
-          : ladder.activeMatch && (!ladder.activeMatch.ended || dismissedMatchId !== ladder.activeMatch.matchId)
-            ? renderPitchArena(ladder.activeMatch, pitchCardsUi.selectedHandIndex)
-            : renderLobby(ladder, isRankedOpen, now)
+    pitchCardsUi.tab === 'leaderboard'
+      ? renderLeaderboardTab(ladder, isRankedOpen, now)
+      : pitchCardsUi.tab === 'packs'
+        ? renderPacksTab(ladder, now)
+        : pitchCardsUi.tab === 'deck'
+          ? renderDeckBuilder(ladder)
+          : pitchCardsUi.tab === 'rewards'
+            ? renderRewardsTab(ladder, isRankedOpen)
+            : ladder.activeMatch && (!ladder.activeMatch.ended || dismissedMatchId !== ladder.activeMatch.matchId)
+              ? renderPitchArena(ladder.activeMatch, pitchCardsUi.selectedHandIndex)
+              : renderLobby(ladder, isRankedOpen, now)
 
   const packsTabLabel =
     ladder.packs > 0 ? `卡包抽卡 (${ladder.packs})` : dailyReady ? '卡包抽卡 · 免费' : '卡包抽卡'
+  const lbTabLabel = lb ? `天梯排行 (${lb.totalPlayers})` : '天梯排行'
 
   return `
     <div class="pc-shell">
@@ -562,11 +795,12 @@ export function renderPitchCardsScreen(opts?: { showBackToEvents?: boolean }): s
           ${tag(isRankedOpen ? `S${game.season.index} 正式天梯` : 'TCG 练习桌预览', isRankedOpen ? 'gold' : 'good')}
           <span class="pc-hero-title">绿茵牌局 · 三路争夺</span>
           ${rulesButton}
-          <span class="muted" style="font-size:12px">段位 <b>${pitchCardRankLabel(ladder.mmr)}</b> (${ladder.mmr}) · 卡包 <b>${ladder.packs}</b> · 牌尘 <b>${ladder.dust}</b></span>
+          <span class="muted" style="font-size:12px">段位 <b>${pitchCardRankLabel(ladder.mmr)}</b> (${ladder.mmr})${lb?.myRank ? ` · 排名 <b>#${lb.myRank}/${lb.totalPlayers}</b>` : ''} · 卡包 <b>${ladder.packs}</b> · 牌尘 <b>${ladder.dust}</b></span>
         </div>
         <div class="pc-event-tabs">
           <div class="seg">
             <button class="${pitchCardsUi.tab === 'play' ? 'active' : ''}" data-action="pc-switch-tab" data-tab="play">对战牌桌</button>
+            <button class="${pitchCardsUi.tab === 'leaderboard' ? 'active' : ''}" data-action="pc-switch-tab" data-tab="leaderboard">${lbTabLabel}</button>
             <button class="${pitchCardsUi.tab === 'packs' ? 'active' : ''}" data-action="pc-switch-tab" data-tab="packs">${packsTabLabel}</button>
             <button class="${pitchCardsUi.tab === 'deck' ? 'active' : ''}" data-action="pc-switch-tab" data-tab="deck">卡组构筑</button>
             <button class="${pitchCardsUi.tab === 'rewards' ? 'active' : ''}" data-action="pc-switch-tab" data-tab="rewards">段位奖励</button>
@@ -626,6 +860,8 @@ export async function handlePitchCardsUiAction(
   if (action === 'pc-lobby') {
     dismissedMatchId = game.seasonEvents?.pitchCards?.activeMatch?.matchId
     resetPlaySelection()
+    leaderboardFetchedAt = 0
+    if (isOnlineMode()) void refreshPitchCardsLeaderboard(true)
     return true
   }
   const now = isOnlineMode() ? serverNow() : Date.now()
@@ -633,10 +869,22 @@ export async function handlePitchCardsUiAction(
 
   if (action === 'pc-switch-tab') {
     const tab = el.dataset.tab as PitchCardsTab | undefined
-    if (tab === 'play' || tab === 'packs' || tab === 'deck' || tab === 'rewards') {
+    if (tab === 'play' || tab === 'leaderboard' || tab === 'packs' || tab === 'deck' || tab === 'rewards') {
       pitchCardsUi.tab = tab
       resetPlaySelection()
+      if (tab === 'leaderboard' && isOnlineMode()) {
+        await refreshPitchCardsLeaderboard(true)
+      }
     }
+    return true
+  }
+  if (action === 'pc-leaderboard-filter') {
+    const filter = el.dataset.filter
+    if (filter === 'all' || filter === 'active') pitchCardsUi.leaderboardFilter = filter
+    return true
+  }
+  if (action === 'pc-leaderboard-refresh') {
+    if (isOnlineMode()) await refreshPitchCardsLeaderboard(true)
     return true
   }
   if (action === 'pc-close-practice') {
@@ -801,6 +1049,7 @@ export async function handlePitchCardsUiAction(
       const res = await dispatchPitchCardsAction({ action: 'pitch_cards_forfeit' }, commitOffline)
       ui.notice = res.ok ? '已认输并结算本局。' : (res.error ?? '操作失败')
       resetPlaySelection()
+      if (res.ok) leaderboardFetchedAt = 0
     } catch (err) {
       ui.notice = err instanceof Error ? err.message : '操作失败'
     }
@@ -823,8 +1072,12 @@ export async function handlePitchCardsUiAction(
     try {
       const res = lesson ? applyPitchCardMove(lesson, 0, move)
         : await dispatchPitchCardsAction({ action: 'pitch_cards_move', move }, commitOffline)
-      if (res.ok) resetPlaySelection()
-      else ui.notice = res.error ?? '操作失败'
+      if (res.ok) {
+        resetPlaySelection()
+        if (!lesson && game.seasonEvents?.pitchCards?.activeMatch?.ended) {
+          leaderboardFetchedAt = 0
+        }
+      } else ui.notice = res.error ?? '操作失败'
     } catch (err) {
       ui.notice = err instanceof Error ? err.message : '操作失败'
     }

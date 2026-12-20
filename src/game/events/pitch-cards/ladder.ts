@@ -25,6 +25,8 @@ import type {
   PitchCardGhostSnapshot,
   PitchCardId,
   PitchCardLadderState,
+  PitchCardLeaderboardEntry,
+  PitchCardLeaderboardView,
   PitchCardMove,
   PitchCardPackPull,
   PitchCardRarity,
@@ -580,4 +582,47 @@ export function recordPitchCardDefenseResult(
   else ladder.defenseReport.losses++
   ladder.defenseReport.recentLogs.unshift({ at: now, challengerName, won: defenderWon, scoreText })
   if (ladder.defenseReport.recentLogs.length > 10) ladder.defenseReport.recentLogs.length = 10
+}
+
+export type PitchCardLeaderboardSeed = Omit<PitchCardLeaderboardEntry, 'rank' | 'rankLabel'>
+
+/** 按天梯分 → 已参战优先 → 最高分 → 胜场 → 负场少 → 防守胜场 → 队名 排序并生成全服所有玩家排名。 */
+export function buildPitchCardLeaderboard(input: {
+  seasonIndex: number
+  updatedAt: number
+  rows: readonly PitchCardLeaderboardSeed[]
+}): PitchCardLeaderboardView {
+  const sorted = [...input.rows].sort((a, b) => {
+    if (b.mmr !== a.mmr) return b.mmr - a.mmr
+    const aActive = a.rankedGames > 0 ? 1 : 0
+    const bActive = b.rankedGames > 0 ? 1 : 0
+    if (bActive !== aActive) return bActive - aActive
+    if (b.peakMmr !== a.peakMmr) return b.peakMmr - a.peakMmr
+    if (b.wins !== a.wins) return b.wins - a.wins
+    if (a.losses !== b.losses) return a.losses - b.losses
+    if (b.defenseWins !== a.defenseWins) return b.defenseWins - a.defenseWins
+    const byName = a.clubName.localeCompare(b.clubName, 'zh-CN')
+    if (byName !== 0) return byName
+    return a.accountId.localeCompare(b.accountId)
+  })
+  let myRank: number | null = null
+  let activePlayers = 0
+  const entries: PitchCardLeaderboardEntry[] = sorted.map((row, idx) => {
+    const rank = idx + 1
+    if (row.rankedGames > 0) activePlayers++
+    if (row.isSelf) myRank = rank
+    return {
+      ...row,
+      rank,
+      rankLabel: pitchCardRankLabel(row.mmr),
+    }
+  })
+  return {
+    seasonIndex: input.seasonIndex,
+    totalPlayers: entries.length,
+    activePlayers,
+    myRank,
+    updatedAt: input.updatedAt,
+    entries,
+  }
 }

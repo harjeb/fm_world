@@ -6,7 +6,15 @@ import crypto from 'node:crypto'
 import zlib from 'node:zlib'
 import { discardHealedInjuries, preserveRewardAuthority } from './reward-authority.ts'
 import { PUBLIC_CLUB_COSMETIC_FIELDS, equipClubCosmetics, publicClubCosmetics } from '../src/game/club-cosmetics.ts'
-import { PITCH_CARDS_DECK_SIZE, recordPitchCardDefenseResult, type PitchCardGhostSnapshot } from '../src/game/events/pitch-cards/index.ts'
+import {
+  PITCH_CARDS_DECK_SIZE,
+  PITCH_CARDS_INITIAL_MMR,
+  buildPitchCardLeaderboard,
+  currentPitchCardTier,
+  recordPitchCardDefenseResult,
+  type PitchCardGhostSnapshot,
+  type PitchCardLeaderboardSeed,
+} from '../src/game/events/pitch-cards/index.ts'
 import { healMinorInjury, personKey, useProMedicalTeam } from '../src/game/injury.ts'
 import {
   buildGameDelta,
@@ -9027,6 +9035,61 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/season-events/pitch-cards/leaderboard' && req.method === 'GET') {
+      const t = now()
+      const currentSeason = serverSeason()
+      const clubById = new Map(sharedWorld.world.clubs.map((c) => [c.id, c]))
+      const rows: PitchCardLeaderboardSeed[] = []
+      for (const acct of db.accounts) {
+        if (isVacantSeat(acct.id) || !acct.game) continue
+        const clubId = ownedClubId(acct)
+        const worldClub = clubId ? clubById.get(clubId) : undefined
+        const clubName = accountClubName(acct) || worldClub?.name || acct.username || '匿名俱乐部'
+        const clubColor = sanitizeChatColor(worldClub?.color ?? acct.game.world?.clubs.find((c) => c.id === 'player')?.color)
+        const cosmetics = worldClub ? publicClubCosmetics(worldClub) : undefined
+        const pc = acct.game.seasonEvents?.seasonIndex === currentSeason
+          ? acct.game.seasonEvents.pitchCards
+          : undefined
+        const mmr = pc && Number.isFinite(pc.mmr) ? Math.round(pc.mmr) : PITCH_CARDS_INITIAL_MMR
+        const peakMmr = pc && Number.isFinite(pc.peakMmr) ? Math.round(pc.peakMmr) : PITCH_CARDS_INITIAL_MMR
+        const wins = pc ? Math.max(0, Math.floor(pc.wins ?? 0)) : 0
+        const losses = pc ? Math.max(0, Math.floor(pc.losses ?? 0)) : 0
+        const rankedGames = pc ? Math.max(0, Math.floor(pc.rankedGames ?? 0)) : 0
+        const streak = pc ? Math.floor(pc.streak ?? 0) : 0
+        const defenseWins = pc ? Math.max(0, Math.floor(pc.defenseReport?.wins ?? 0)) : 0
+        const defenseLosses = pc ? Math.max(0, Math.floor(pc.defenseReport?.losses ?? 0)) : 0
+        const ladderTier = pc ? currentPitchCardTier(pc) : undefined
+        rows.push({
+          accountId: acct.id,
+          ...(clubId ? { clubId } : {}),
+          clubName,
+          ...(clubColor ? { clubColor } : {}),
+          ...(cosmetics ? { cosmetics } : {}),
+          ...(worldClub?.tier ? { clubTier: worldClub.tier } : {}),
+          mmr,
+          peakMmr,
+          ...(ladderTier ? { ladderTier } : {}),
+          wins,
+          losses,
+          rankedGames,
+          streak,
+          defenseWins,
+          defenseLosses,
+          ...(pc?.deckName ? { deckName: pc.deckName } : {}),
+          ...(pc?.coachStyle ? { coachStyle: pc.coachStyle } : {}),
+          ...(acct.id === account.id ? { isSelf: true } : {}),
+          ...(isAccountAITakeover(acct, t) ? { aiTakeover: true } : {}),
+        })
+      }
+      const leaderboard = buildPitchCardLeaderboard({
+        seasonIndex: currentSeason,
+        updatedAt: t,
+        rows,
+      })
+      await sendJson(200, { leaderboard, serverTime: t }, true)
+      return
+    }
+
     if (url.pathname === '/api/season-events/action' && req.method === 'POST') {
       const body = await readJsonBody(req)
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
@@ -10742,6 +10805,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     clients.clear()
     stopped = new Promise<void>((resolve) => server.close(() => resolve()))
+    server.closeIdleConnections?.()
     return stopped
   }
 

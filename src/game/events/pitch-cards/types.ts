@@ -1,4 +1,5 @@
-import type { SkillBookId } from '../../types.ts'
+import type { PublicClubCosmetics } from '../../club-cosmetics.ts'
+import type { SkillBookId, TierId } from '../../types.ts'
 
 export type PitchCardZone = 0 | 1 | 2 // left, center, right
 export type PitchCardSide = 0 | 1 // 0 = 玩家, 1 = 异步幽灵对手
@@ -176,4 +177,37 @@ export interface PitchCardLadderState {
     opponentDeckName: string
     at: number
   }
+}
+
+export interface PitchCardLeaderboardEntry {
+  rank: number
+  accountId: string
+  clubId?: string
+  clubName: string
+  clubColor?: string
+  cosmetics?: PublicClubCosmetics
+  clubTier?: TierId
+  mmr: number
+  peakMmr: number
+  rankLabel: string
+  ladderTier?: PitchCardTier
+  wins: number
+  losses: number
+  rankedGames: number
+  streak: number
+  defenseWins: number
+  defenseLosses: number
+  deckName?: string
+  coachStyle?: PitchCardCoachStyle
+  isSelf?: boolean
+  aiTakeover?: boolean
+}
+
+export interface PitchCardLeaderboardView {
+  seasonIndex: number
+  totalPlayers: number
+  activePlayers: number
+  myRank: number | null
+  updatedAt: number
+  entries: PitchCardLeaderboardEntry[]
 }

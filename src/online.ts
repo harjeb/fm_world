@@ -2271,6 +2271,15 @@ export async function classicCupOnline(action?: import('./game/events/classic-cu
   return data.cup
 }
 
+export async function pitchCardLeaderboardOnline(): Promise<import('./game/events/pitch-cards/index.ts').PitchCardLeaderboardView> {
+  const data = await requestJson<{ leaderboard: import('./game/events/pitch-cards/index.ts').PitchCardLeaderboardView; serverTime: number }>(
+    '/api/season-events/pitch-cards/leaderboard',
+    { cache: 'no-store' },
+  )
+  syncServerClock(data.serverTime)
+  return data.leaderboard
+}
+
 export async function seasonEventActionOnline(
   body: import('./game/events/season-events.ts').SeasonEventActionBody,
   onOutcome?: (outcome: import('./game/events/season-events.ts').SeasonEventActionResult) => void,

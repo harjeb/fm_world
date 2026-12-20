@@ -182,7 +182,7 @@ import { applyYouthAction, YOUTH_NAME_MAX, type YouthAction } from '../game/yout
 import { applyLoadedCupSeason, applyLoadedMatchRecords, inductHallOfFameOnline, loadCupSeasonOnline, loadMatchRecordOnline, refreshMatchSnapshotOnline, refreshPublicClub, retireShirtNumberOnline, seasonEventActionOnline, selectStyleImprintOnline, setShirtNumbersOnline, unretireShirtNumberOnline, youthActionOnline } from '../online.ts'
 import { renderChallenge } from './screens/challenge.ts'
 import { renderSeasonEvents } from './screens/events.ts'
-import { handlePitchCardsUiAction } from './screens/pitch-cards.ts'
+import { handlePitchCardsUiAction, refreshPitchCardsLeaderboard } from './screens/pitch-cards.ts'
 import { createRevealTimer } from './pitch-card-countdown.ts'
 import { installCardTilt } from './pitch-card-art.ts'
 import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, selectClassicSlot, setClassicPreview, shouldPollClassicView } from './screens/classic-cup.ts'
@@ -483,8 +483,13 @@ function go(screen: Screen): void {
   if (screen === 'cups') ensureSpectateList(true)
   if (screen === 'world' && ui.worldClubId) loadClubRoster(ui.worldClubId)
   if (screen === 'challenge') void loadChallengeOpponents(true)
-  if (screen === 'events' && isSeasonEventModeEnabled('classic', game.season.index) && isOnlineMode()) {
-    void fetchClassicView().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
+  if (screen === 'events' && isOnlineMode()) {
+    if (isSeasonEventModeEnabled('classic', game.season.index)) {
+      void fetchClassicView().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
+    }
+    if (isSeasonEventModeEnabled('pitch_cards', game.season.index) || ui.pitchCardsPracticeOpen) {
+      void refreshPitchCardsLeaderboard().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
+    }
   }
   if (screen === 'transfer') {
     ui.scoutReportPage = 0
@@ -2943,6 +2948,9 @@ document.addEventListener('click', async (event) => {
   if (action === 'open-pitch-cards-practice') {
     ui.pitchCardsPracticeOpen = true
     ui.screen = 'events'
+    if (isOnlineMode()) {
+      void refreshPitchCardsLeaderboard().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
+    }
     render()
     return
   }
