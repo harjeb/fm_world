@@ -6505,6 +6505,28 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return view
   }
 
+  function pitchCardGhostPoolFor(excludeAccountId: string): PitchCardGhostSnapshot[] {
+    const currentSeason = serverSeason()
+    const pool: PitchCardGhostSnapshot[] = []
+    for (const other of db.accounts) {
+      if (other.id === excludeAccountId || isVacantSeat(other.id) || !other.game) continue
+      const ev = other.game.seasonEvents
+      if (!ev || ev.seasonIndex !== currentSeason) continue
+      const pc = ev.pitchCards
+      if (!pc || pc.deck?.length !== PITCH_CARDS_DECK_SIZE) continue
+      pool.push({
+        id: `ghost:${other.id}`,
+        ownerName: accountClubName(other) || other.username || '匿名俱乐部',
+        deckName: pc.deckName,
+        coachStyle: pc.coachStyle,
+        mmr: Number.isFinite(pc.mmr) ? Math.round(pc.mmr) : PITCH_CARDS_INITIAL_MMR,
+        cards: [...pc.deck],
+        isPreset: false,
+      })
+    }
+    return pool
+  }
+
   function aliveAccountIds() { return db.accounts.filter(account => !isVacantSeat(account.id)).map(account => account.id) }
   /** 空位统计（owners 里指向已删除账号的条目视为空位）。 */
   function slotInfo() {
@@ -7455,19 +7477,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             const prevMatchEnded = Boolean(game.seasonEvents?.pitchCards?.activeMatch?.ended)
             const ghostPool: PitchCardGhostSnapshot[] | undefined =
               evAction === 'pitch_cards_start'
-                ? db.accounts
-                    .filter((other) => other.id !== agentAccount.id && other.game.seasonEvents?.pitchCards?.deck?.length === PITCH_CARDS_DECK_SIZE)
-                    .map((other) => {
-                      const pc = other.game.seasonEvents!.pitchCards!
-                      return {
-                        id: `ghost:${other.id}`,
-                        ownerName: other.game.clubName || '匿名俱乐部',
-                        deckName: pc.deckName,
-                        coachStyle: pc.coachStyle,
-                        mmr: pc.mmr,
-                        cards: [...pc.deck],
-                      }
-                    })
+                ? pitchCardGhostPoolFor(agentAccount.id)
                 : undefined
             const evOutcome = applySeasonEventAction(game, evPayload, at, {
               ghostPool,
@@ -9111,19 +9121,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const prevMatchEnded = Boolean(game.seasonEvents?.pitchCards?.activeMatch?.ended)
       const ghostPool: PitchCardGhostSnapshot[] | undefined =
         body.action === 'pitch_cards_start'
-          ? db.accounts
-              .filter((other) => other.id !== account.id && other.game.seasonEvents?.pitchCards?.deck?.length === PITCH_CARDS_DECK_SIZE)
-              .map((other) => {
-                const pc = other.game.seasonEvents!.pitchCards!
-                return {
-                  id: `ghost:${other.id}`,
-                  ownerName: other.game.clubName || '匿名俱乐部',
-                  deckName: pc.deckName,
-                  coachStyle: pc.coachStyle,
-                  mmr: pc.mmr,
-                  cards: [...pc.deck],
-                }
-              })
+          ? pitchCardGhostPoolFor(account.id)
           : undefined
       const outcome = applySeasonEventAction(game, body, now(), {
         ghostPool,

@@ -425,6 +425,30 @@
   flex-wrap: wrap;
 }
 
+.pc-lb-lobby-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+
+.pc-practice-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.25);
+}
+
+.pc-practice-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .pc-lb-table-wrap {
   width: 100%;
   overflow-x: auto;

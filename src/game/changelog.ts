@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.5.4'
+export const APP_VERSION = 'v1.5.5'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.5.5',
+    date: '2026-12-20',
+    headline: '绿茵牌局大厅直显全服实时排名，优化天梯按分自动随机匹配真人牌组',
+    summary: '打开活动页即可直接查看当前全服天梯具体排名，正式天梯现全面按当前天梯分自动随机匹配对手，并优先匹配同分段真人玩家防守牌组。',
+    items: [
+      {
+        badge: '绿茵牌局',
+        tone: 'gold',
+        title: '活动大厅直接展示全服天梯具体排名并自动刷新',
+        desc: '进入绿茵牌局主页即可直接查看实时全服排名、积分、战绩与卡组，并可一键展开全部玩家完整排行榜，刷新页面也会自动加载最新榜单。',
+      },
+      {
+        badge: '天梯匹配',
+        tone: 'good',
+        title: '天梯自动按分随机匹配，优先匹配同分段真人牌组并标明对手来源',
+        desc: '正式天梯统一按当前天梯分自动随机选对手，优先在同分段全服真人防守牌组中随机抽取；对局顶部与结算条清晰标注「真人牌组 / 名帅幽灵」及对手天梯分，自由练习则继续支持指定对手。',
+      },
+    ],
+  },
   {
     version: 'v1.5.4',
     date: '2026-12-20',

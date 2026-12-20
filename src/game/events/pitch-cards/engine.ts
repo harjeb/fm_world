@@ -23,6 +23,8 @@ export function createPitchCardMatch(input: CreatePitchCardMatchInput): PitchCar
   }
   return {
     version: 3, matchId: input.matchId, seed: input.seed, mode: input.mode, opponentGhostId: input.opponentGhostId,
+    ...(input.opponentMmr !== undefined ? { opponentMmr: input.opponentMmr } : {}),
+    ...(input.opponentIsHuman !== undefined ? { opponentIsHuman: input.opponentIsHuman } : {}),
     round: 1, ended: false, pending: [], reveals: [],
     sides: [
       side(input.playerName, input.playerDeckName, input.playerStyle, input.playerCards),
@@ -119,6 +121,8 @@ export interface CreatePitchCardMatchInput {
   playerStyle: PitchCardCoachStyle
   playerCards: readonly PitchCardId[]
   opponentGhostId: string
+  opponentMmr?: number
+  opponentIsHuman?: boolean
   opponentName: string
   opponentDeckName: string
   opponentStyle: PitchCardCoachStyle

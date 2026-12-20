@@ -33,7 +33,9 @@ import {
   PITCH_CARDS_STARTER_PACKS,
   PITCH_CARDS_TITLE_ID,
   moveStamp,
+  pickGhostOpponent,
   planLaneTurn,
+  startPitchCardMatch,
   recordPitchCardDefenseResult,
   rollSinglePackRarity,
   savePitchCardDeck,
@@ -363,5 +365,57 @@ describe('S6+ Pitch Cards TCG', () => {
       [4, 'u_played_1000', '青铜牌手'],
       [5, 'u_idle', '青铜牌手'],
     ])
+  })
+
+  it('pickGhostOpponent 天梯永远按分数自动随机匹配且优先全服真人牌组，覆盖全部同分段候选且高分段自动切回同分名帅', () => {
+    const game = createInitialGame()
+    game.season.index = 6
+    const ladder = ensurePitchCards(game)
+    ladder.mmr = 1040
+
+    const humanPool = Array.from({ length: 8 }, (_, idx) => ({
+      id: `ghost:h${idx}`,
+      ownerName: `真人俱乐部${idx + 1}`,
+      deckName: `真人卡组${idx + 1}`,
+      coachStyle: 'balanced' as const,
+      mmr: 1000 + idx * 10,
+      cards: [...STARTER_NEWBIE_DECK],
+      isPreset: false,
+    }))
+
+    // 1. 正式天梯无视 preferredOpponentId（禁止指定软柿子刷分），且全部命中真人牌组，均匀覆盖后排候选（索引 >= 4）
+    const seen = new Set<string>()
+    for (let s = 1; s <= 60; s++) {
+      const opp = pickGhostOpponent(ladder, humanPool, 'ghost:self', s * 97, MASTER_GHOST_SNAPSHOTS[0].id, 'ranked')
+      expect(opp.isPreset).not.toBe(true)
+      expect(opp.id.startsWith('ghost:h')).toBe(true)
+      seen.add(opp.id)
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(6)
+    expect([...seen].some((id) => Number(id.slice('ghost:h'.length)) >= 4)).toBe(true)
+
+    // 2. 练习模式仍支持手动指定对手
+    const practicePick = pickGhostOpponent(ladder, humanPool, 'ghost:self', 1, MASTER_GHOST_SNAPSHOTS[0].id, 'practice')
+    expect(practicePick.id).toBe(MASTER_GHOST_SNAPSHOTS[0].id)
+
+    // 3. 高分段（1520）附近没有同分段真人时，自动匹配相近分数的名帅幽灵，而不是拉来 1000 分新手
+    ladder.mmr = 1520
+    const highOpp = pickGhostOpponent(ladder, humanPool, 'ghost:self', 42, undefined, 'ranked')
+    expect(Math.abs(highOpp.mmr - 1520)).toBeLessThanOrEqual(200)
+    expect(highOpp.isPreset).toBe(true)
+
+    // 4. startPitchCardMatch 正确记录 opponentIsHuman 与 opponentMmr
+    ladder.mmr = 1040
+    const started = startPitchCardMatch(game, ladder, {
+      mode: 'ranked',
+      ghostPool: humanPool,
+      selfGhostId: 'ghost:self',
+      preferredOpponentId: MASTER_GHOST_SNAPSHOTS[0].id,
+      now: Date.UTC(2026, 11, 20, 4, 0),
+    })
+    expect(started.ok).toBe(true)
+    expect(ladder.activeMatch?.opponentIsHuman).toBe(true)
+    expect(ladder.activeMatch?.opponentGhostId.startsWith('ghost:h')).toBe(true)
+    expect(ladder.activeMatch?.opponentMmr).toBeGreaterThanOrEqual(1000)
   })
 })

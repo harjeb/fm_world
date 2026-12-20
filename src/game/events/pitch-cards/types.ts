@@ -92,6 +92,10 @@ export interface PitchCardMatchState {
   winner?: PitchCardSide
   winReason?: PitchCardWinReason
   opponentGhostId: string
+  /** 匹配到的对手天梯分（用于界面展示）。 */
+  opponentMmr?: number
+  /** 对手是否来自全服真人玩家的防守牌组（false 表示名帅幽灵）。 */
+  opponentIsHuman?: boolean
   sides: [PitchCardSideState, PitchCardSideState]
   pending: (LanePlay & { handIndex: number })[]
   reveals: [LanePlay[], LanePlay[]][]
@@ -175,6 +179,8 @@ export interface PitchCardLadderState {
     packsAwarded: number
     opponentName: string
     opponentDeckName: string
+    opponentMmr?: number
+    opponentIsHuman?: boolean
     at: number
   }
 }

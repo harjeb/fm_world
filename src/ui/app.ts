@@ -182,7 +182,7 @@ import { applyYouthAction, YOUTH_NAME_MAX, type YouthAction } from '../game/yout
 import { applyLoadedCupSeason, applyLoadedMatchRecords, inductHallOfFameOnline, loadCupSeasonOnline, loadMatchRecordOnline, refreshMatchSnapshotOnline, refreshPublicClub, retireShirtNumberOnline, seasonEventActionOnline, selectStyleImprintOnline, setShirtNumbersOnline, unretireShirtNumberOnline, youthActionOnline } from '../online.ts'
 import { renderChallenge } from './screens/challenge.ts'
 import { renderSeasonEvents } from './screens/events.ts'
-import { handlePitchCardsUiAction, refreshPitchCardsLeaderboard } from './screens/pitch-cards.ts'
+import { handlePitchCardsUiAction, refreshPitchCardsLeaderboard, shouldPollPitchCardsLeaderboard } from './screens/pitch-cards.ts'
 import { createRevealTimer } from './pitch-card-countdown.ts'
 import { installCardTilt } from './pitch-card-art.ts'
 import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, selectClassicSlot, setClassicPreview, shouldPollClassicView } from './screens/classic-cup.ts'
@@ -8475,6 +8475,9 @@ window.setInterval(() => {
   const at = serverNow()
   if (ui.screen === 'events' && isSeasonEventModeEnabled('classic', game.season.index) && !ui.completing && shouldPollClassicView()) {
     void fetchClassicView().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
+  }
+  if (ui.screen === 'events' && (isSeasonEventModeEnabled('pitch_cards', game.season.index) || ui.pitchCardsPracticeOpen) && !ui.completing && shouldPollPitchCardsLeaderboard()) {
+    void refreshPitchCardsLeaderboard().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
   }
   if (isOnlineMode() && !scoutRefreshPending && !cardActionPending && !trainingStartPending && at - lastScoutRefreshAttempt >= 30_000 &&
       ((game.scoutReports ?? []).some(report => report.readyAt <= at && !report.estimatedAttrs) ||

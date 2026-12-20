@@ -109,6 +109,13 @@ export function resetPitchCardsLeaderboardCache(): void {
   leaderboardError = null
 }
 
+export function shouldPollPitchCardsLeaderboard(): boolean {
+  if (!isOnlineMode() || leaderboardLoading) return false
+  const ownerId = onlineState.user?.id ?? null
+  if (!leaderboardCache || leaderboardOwnerId !== ownerId || leaderboardCache.seasonIndex !== game.season.index) return true
+  return Date.now() - leaderboardFetchedAt >= LEADERBOARD_TTL_MS
+}
+
 export async function refreshPitchCardsLeaderboard(force = false): Promise<PitchCardLeaderboardView | null> {
   if (!isOnlineMode()) return null
   const ownerId = onlineState.user?.id ?? null
@@ -250,14 +257,26 @@ function renderLobby(ladder: PitchCardLadderState, isRankedOpen: boolean, now: n
   const stats = computeCollectionStats(ladder)
   const dailyReady = canClaimDailyPitchCardPacks(ladder, now)
   const lb = currentOnlineLeaderboard()
+  const humanDeckCount = lb
+    ? lb.entries.filter((e) => !e.isSelf && Boolean(e.deckName)).length
+    : 0
 
+  const summaryOppBadge = summary
+    ? (summary.opponentIsHuman === true
+        ? ` [真人牌组${summary.opponentMmr ? ` · ${summary.opponentMmr}分` : ''}]`
+        : summary.opponentIsHuman === false
+          ? ` [名帅幽灵${summary.opponentMmr ? ` · ${summary.opponentMmr}分` : ''}]`
+          : '')
+    : ''
   const summaryHtml = summary
     ? `<div class="pc-prompt" style="margin-bottom:10px">
-        <span>上局${summary.mode === 'ranked' ? '天梯' : '练习'}：<b>${summary.reason === 'draw' ? '平局' : summary.won ? '胜利' : '落败'}</b>（${summary.scoreMe}:${summary.scoreOpp} · ${summary.rounds} 回合）vs ${esc(summary.opponentName)}【${esc(summary.opponentDeckName)}】${
+        <span>上局${summary.mode === 'ranked' ? '天梯' : '练习'}：<b>${summary.reason === 'draw' ? '平局' : summary.won ? '胜利' : '落败'}</b>（${summary.scoreMe}:${summary.scoreOpp} · ${summary.rounds} 回合）vs ${esc(summary.opponentName)}${summaryOppBadge}【${esc(summary.opponentDeckName)}】${
           summary.mode === 'ranked' ? ` · 积分 ${summary.mmrDelta >= 0 ? '+' : ''}${summary.mmrDelta}` : ''
         }${summary.packsAwarded ? ` · 奖励 +${summary.packsAwarded} 卡包` : ''}</span>
       </div>`
     : ''
+
+  const lobbyRankingsHtml = renderLobbyLeaderboardSection(ladder, isRankedOpen, now)
 
   return `
     ${summaryHtml}
@@ -284,25 +303,28 @@ function renderLobby(ladder: PitchCardLadderState, isRankedOpen: boolean, now: n
         </div>
         <p class="hint" style="margin-bottom:12px">
           当前出战卡组：<b>${esc(ladder.deckName)}</b>（${COACH_STYLE_LABELS[ladder.coachStyle]} · ${ladder.deck.length}/${PITCH_CARDS_DECK_SIZE} 张）。<br/>
-          <b>只看第 6 回合结束时的领先路数。</b> 初始卡组就能玩，推荐先开自由练习，熟悉后再打天梯。
+          <b>正式天梯自动按当前分数随机匹配对手，优先匹配同分段全服真人牌组${isOnlineMode() && lb ? `（当前真人牌组池 ${humanDeckCount} 副）` : ''}</b>，高分段附近无真人时由相近分数名帅幽灵补位。
         </p>
         <div class="btn-row" style="align-items:center;flex-wrap:wrap">
           ${
             isRankedOpen
-              ? '<button class="btn primary" data-action="pc-start-match" data-mode="ranked">开始正式天梯对决</button>'
+              ? '<button class="btn primary" data-action="pc-start-match" data-mode="ranked">开始正式天梯对决（自动按分匹配）</button>'
               : `<button class="btn" disabled>正式天梯将于 S${PITCH_CARDS_MIN_SEASON} 开放</button>`
           }
-          <button class="btn ${isRankedOpen ? '' : 'primary'}" data-action="pc-start-match" data-mode="practice">开启自由练习对局</button>
+          <button class="btn" data-action="pc-switch-tab" data-tab="leaderboard">完整天梯榜${lb ? ` (${lb.totalPlayers}人)` : ''}</button>
+          <button class="btn" data-action="pc-switch-tab" data-tab="packs">卡包抽卡${ladder.packs > 0 ? ` (${ladder.packs}包)` : dailyReady ? ' (免费可领)' : ''}</button>
+          <button class="btn" data-action="pc-switch-tab" data-tab="deck">编辑 ${PITCH_CARDS_DECK_SIZE} 张卡组</button>
+        </div>
+        <div class="pc-practice-bar">
+          <button class="btn small ${isRankedOpen ? '' : 'primary'}" data-action="pc-start-match" data-mode="practice">自由练习（不计天梯分）</button>
+          <label class="pc-practice-label" for="pc-practice-opp-select">练习对手：</label>
           <select id="pc-practice-opp-select" data-action="pc-change-practice-opp">
-            <option value="">随机匹配名帅幽灵</option>
+            <option value="">自动按分随机匹配（含真人牌组）</option>
             ${MASTER_GHOST_SNAPSHOTS.map(
               (g) =>
                 `<option value="${g.id}" ${pitchCardsUi.practiceOpponentId === g.id ? 'selected' : ''}>${esc(g.ownerName)} · ${esc(g.deckName)} (${g.mmr})</option>`,
             ).join('')}
           </select>
-          <button class="btn" data-action="pc-switch-tab" data-tab="leaderboard">天梯排行${lb ? ` (${lb.totalPlayers}人)` : ''}</button>
-          <button class="btn" data-action="pc-switch-tab" data-tab="packs">卡包抽卡${ladder.packs > 0 ? ` (${ladder.packs}包)` : dailyReady ? ' (免费可领)' : ''}</button>
-          <button class="btn" data-action="pc-switch-tab" data-tab="deck">编辑 ${PITCH_CARDS_DECK_SIZE} 张卡组</button>
         </div>
       </div>`,
       { flush: true },
@@ -313,6 +335,7 @@ function renderLobby(ladder: PitchCardLadderState, isRankedOpen: boolean, now: n
         .map(c => `<div data-card-tilt>${foilCard(c)}</div>`).join('')}
     </div>
     </div>
+    ${lobbyRankingsHtml}
   `
 }
 
@@ -685,6 +708,61 @@ function renderLeaderboardEntryRow(entry: PitchCardLeaderboardEntry): string {
     <td>${defText}</td>
     <td class="pc-lb-deck">${deckText}</td>
   </tr>`
+}
+
+function renderLobbyLeaderboardSection(ladder: PitchCardLadderState, isRankedOpen: boolean, now: number): string {
+  const online = isOnlineMode()
+  const lb = online ? currentOnlineLeaderboard() : offlineLeaderboardView(ladder, now)
+  if (online && !lb) {
+    return panel(
+      `S${game.season.index} 全服天梯实时排名`,
+      `<div class="pad">${leaderboardError
+        ? `<p class="hint" style="margin-bottom:8px">加载失败：${esc(leaderboardError)}</p><button class="btn small" data-action="pc-leaderboard-refresh">重新加载</button>`
+        : '<p class="hint">正在加载全服玩家实时天梯排名…</p>'}</div>`,
+      { flush: true },
+    )
+  }
+  const view = lb!
+  const activeCount = view.activePlayers
+  const previewLimit = Math.max(12, Math.min(25, activeCount + 3))
+  const picked = view.entries.slice(0, previewLimit)
+  const myEntry = view.entries.find((e) => e.isSelf)
+  if (myEntry && !picked.some((e) => e.isSelf)) {
+    picked.push(myEntry)
+  }
+  const hasMore = view.entries.length > picked.length
+  return panel(
+    `S${view.seasonIndex} 全服天梯实时排名${myEntry ? ` · 我的名次 #${myEntry.rank} / ${view.totalPlayers}` : ` · 共 ${view.totalPlayers} 人`}`,
+    `<div class="pad">
+      <div class="pc-lb-lobby-head">
+        <p class="hint" style="margin:0">${online
+          ? `已参战 <b>${view.activePlayers}</b> 人 / 全服共 <b>${view.totalPlayers}</b> 名玩家${isRankedOpen ? '' : '（练习桌预览）'}`
+          : '单机离线预览榜（联机展示全服全部玩家排名）'}</p>
+        <div class="pc-lb-controls">
+          ${online ? `<button class="btn small" data-action="pc-leaderboard-refresh" ${leaderboardLoading ? 'disabled' : ''}>${leaderboardLoading ? '刷新中…' : '刷新'}</button>` : ''}
+          <button class="btn small primary" data-action="pc-switch-tab" data-tab="leaderboard">查看全部 ${view.totalPlayers} 名玩家排名</button>
+        </div>
+      </div>
+      <div class="pc-lb-table-wrap">
+        <table class="tbl pc-lb-table">
+          <thead>
+            <tr>
+              <th>排名</th>
+              <th>俱乐部</th>
+              <th>段位</th>
+              <th class="num">天梯分</th>
+              <th>战绩</th>
+              <th>防守</th>
+              <th>出战卡组</th>
+            </tr>
+          </thead>
+          <tbody>${picked.map(renderLeaderboardEntryRow).join('')}</tbody>
+        </table>
+      </div>
+      ${hasMore ? `<div style="margin-top:10px;text-align:center"><button class="btn small" data-action="pc-switch-tab" data-tab="leaderboard">展开剩余 ${view.entries.length - picked.length} 名玩家（查看全部 ${view.totalPlayers} 人）</button></div>` : ''}
+    </div>`,
+    { flush: true },
+  )
 }
 
 function renderLeaderboardTab(ladder: PitchCardLadderState, isRankedOpen: boolean, now: number): string {
