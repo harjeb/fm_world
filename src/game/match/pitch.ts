@@ -67,7 +67,7 @@ export function weakFoot(player: MatchPlayerState): boolean {
 /* ---------- 无球站位/跑位目标 ---------- */
 
 /** 防线高度（本方球门到防线的距离，米）。与引擎战术线的 low/mid/high 对应。 */
-export const DEFENSIVE_LINE_X = { low: 16, mid: 27, high: 39 } as const
+export const DEFENSIVE_LINE_X = { low: 19.5, mid: 27, high: 39 } as const
 
 export type OffBallRole = {
   holdBack: boolean
@@ -407,7 +407,7 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
   const linePos = side === 'home' ? DEFENSIVE_LINE_X[line] : PITCH_LENGTH - DEFENSIVE_LINE_X[line]
   const lineShift = (ball.x - linePos) * 0.18
   const lowBound = ownGoal + dir * 8
-  const highBound = ownGoal + dir * 50
+  const highBound = ownGoal + dir * (line === 'high' ? 54 : 50)
   const lineX = clamp(linePos + lineShift, Math.min(lowBound, highBound), Math.max(lowBound, highBound))
 
   const centralFactor = clamp(1 - Math.max(0, Math.abs(ball.y - GOAL_Y) - 14) / 18, 0, 1)

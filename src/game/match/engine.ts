@@ -990,7 +990,14 @@ export class MatchEngine {
         }
         const endurance = this.eff(player, 'endurance')
         const enduranceFactor = 0.7 + endurance / 180
-        const pressIntensity = 1 + (player.side === opp.side ? PRESS_LEVEL[opp.tactics.press] * 0.08 : 0) + (player.role === 'cm_destroyer' ? 0.06 : 0)
+        const pTeam = player.side === team.side ? team : opp
+        const pInst = pTeam.instructions
+        const instStam = pInst
+          ? (pInst.transition.onLoss === 'counterpress' ? 0.06 : pInst.transition.onLoss === 'regroup' ? -0.04 : 0)
+            + (pInst.defense.line === 'high' ? 0.05 : pInst.defense.line === 'low' ? -0.04 : 0)
+            + (pInst.possession.tempo === 'fast' ? 0.04 : pInst.possession.tempo === 'slow' ? -0.02 : 0)
+          : 0
+        const pressIntensity = 1 + (player.side === opp.side ? PRESS_LEVEL[opp.tactics.press] * 0.08 : 0) + (player.role === 'cm_destroyer' ? 0.06 : 0) + instStam
         let drain = (moved * 0.028 + 0.018 * (dt / 4.1)) * pressIntensity * this.staminaFactor(player) * this.temperatureStaminaScale(player) / enduranceFactor
         if (!this.legacyRules) drain *= 0.77
         if (player.skills.includes('iron_lung')) drain *= 1 - (0.05 + (skillTierMultiplier(player, 'iron_lung') - 1) * 0.25)
@@ -1528,6 +1535,27 @@ export class MatchEngine {
         if (q && play.active(q, 'chase-behind')) choice.imprintChaser = q.id
       }
     }
+    // 足球越位规则（FIFA Law 11）：直塞球及反击越顶长传的越位判定以出脚瞬间（moveAll 之前）接球人位置为准，
+    // 避免合法反越位前插在奔向落点后被误吹；普通短传/非反击长传保留原有落点越位兜底。
+    const oppStretchedHigh = (opp.instructions ? opp.instructions.defense.line === 'high' && opp.instructions.possession.tempo === 'fast' : opp.tactics.line === 'high' && opp.tactics.tempo === 'fast')
+    const teamCounterDirect = team.instructions?.transition.onGain === 'counter' || team.tactics.passing === 'direct'
+    const releaseOffsidePass =
+      decision.choice.kind === 'pass'
+      && (decision.choice.type === 'through' || (decision.choice.type === 'long' && oppStretchedHigh && teamCounterDirect))
+    const offsideAtRelease =
+      this.offside && !this.legacyRules && releaseOffsidePass && decision.choice.targetId
+        ? (() => {
+            const rec = this.playerById(decision.choice.targetId)
+            if (!rec || !rec.onPitch) return false
+            return this.isOffside(
+              rec,
+              opp,
+              carrier.side,
+              decision.choice.type === 'through' ? undefined : carrier.x,
+              decision.choice.type === 'through' ? 0.2 : 0.8,
+            )
+          })()
+        : undefined
     if (this.legacyRules) {
       this.moveAll(team, opp, carrier, decision.choice, timing.total,true)
     } else if (decision.choice.kind === 'shoot') {
@@ -1541,7 +1569,7 @@ export class MatchEngine {
     }
     this.state.ball.justReceived = false
     const foul = this.legacyRules ? null : this.maybeTacticalFoul(opp, carrier)
-    const entry = foul ?? this.resolveChoice(team, opp, carrier, decision.choice, timing)
+    const entry = foul ?? this.resolveChoice(team, opp, carrier, decision.choice, timing, offsideAtRelease)
     if (entry?.reason && decision.missed > 0 && (decision.choice.kind === 'pass' || decision.choice.kind === 'dribble')) {
       this.addFailure(carrier, 'unrecognized', `${carrier.name} 没有识别到更向前的线路`)
     }
@@ -1596,7 +1624,12 @@ export class MatchEngine {
       const lineRisk = this.countLineRisk(opp, carrier, intended)
       const safe = forward <= 4 || (type === 'short' && lineRisk <= 1)
       const vision = this.eff(carrier, 'vision', { passing: true, finalThird: progressOf(carrier.side, carrier.x) > 0.65 })
+      const oppHighLine = opp.instructions ? opp.instructions.defense.line === 'high' : opp.tactics.line === 'high'
+      const oppFastTempo = opp.instructions ? opp.instructions.possession.tempo === 'fast' : opp.tactics.tempo === 'fast'
+      const stretchedHigh = oppHighLine && oppFastTempo
+      const counterBehind = stretchedHigh && (team.instructions?.transition.onGain === 'counter' || team.tactics.passing === 'direct' || team.instructions?.advanced?.possession?.receiving === 'space')
       const difficulty = Math.max(0, forward) * 0.32 + lineRisk * 5 + (type === 'through' ? 4 : 0) + (receiverDist > 30 ? 5 : 0)
+        - (counterBehind && (type === 'through' || (type === 'long' && forward > 8)) ? 3 : 0)
       const recognitionScore = vision * 0.7 + this.eff(carrier, 'teamwork') * 0.1 + 24 - difficulty
       const canSee = safe || recognitionScore > 30
       if (!canSee) {
@@ -1621,8 +1654,11 @@ export class MatchEngine {
       if (inst) {
         if (inst.possession.width === 'wide' && (receiver.y < 16 || receiver.y > 48)) tactical += 0.010
         else if (inst.possession.width === 'narrow' && receiver.y > 20 && receiver.y < 44) tactical += 0.010
-        if (inst.transition.onGain === 'counter' && (type === 'through' || forward > 6)) tactical += 0.008
-        else if (inst.transition.onGain === 'hold') {
+        if (inst.transition.onGain === 'counter' && (type === 'through' || forward > 6)) {
+          tactical += counterBehind && (type === 'through' || (type === 'long' && forward > 8))
+            ? (type === 'through' ? 0.020 : 0.015)
+            : 0.012
+        } else if (inst.transition.onGain === 'hold') {
           if (type === 'short' && forward >= -2 && lineRisk <= 1) tactical += 0.012
           else if (type === 'long' && forward > 10) tactical -= 0.010
         }
@@ -1910,12 +1946,15 @@ export class MatchEngine {
     const dir = dirOf(carrier.side)
     if (type === 'through') {
       const opp = this.getOpponent(carrier.side)
+      const oppHighLine = opp.instructions ? opp.instructions.defense.line === 'high' : opp.tactics.line === 'high'
       const lineDepth = this.attackingLineDepth(carrier.side, opp)
       const receiverDepth = this.depthFromOwnGoal(carrier.side, receiver.x)
-      // 直塞落点在接球人身前、防线身后，但不直接送出底线/门将。
-      const desired = Math.max(receiverDepth + (receiver.role === 'st_runner' ? 8 : 6), lineDepth + 2.5)
+      // 直塞落点在接球人身前、防线身后；面对高位防线时利用更深的身后草皮纵深。
+      const behindMargin = oppHighLine ? 4.5 : 2.5
+      const maxLead = (receiver.role === 'st_runner' ? 14 : 12) + (oppHighLine ? 2 : 0)
+      const desired = Math.max(receiverDepth + (receiver.role === 'st_runner' ? 8 : 6), lineDepth + behindMargin)
       const depth = clamp(
-        Math.min(desired, receiver.role === 'st_runner' ? 91 : 90, receiverDepth + (receiver.role === 'st_runner' ? 14 : 12)),
+        Math.min(desired, receiver.role === 'st_runner' ? 91 : 90, receiverDepth + maxLead),
         receiverDepth + 4,
         92,
       )
@@ -2101,7 +2140,14 @@ export class MatchEngine {
       }
       const endurance = this.eff(player, 'endurance')
       const enduranceFactor = 0.7 + endurance / 180
-      const pressIntensity = 1 + (player.side === opp.side ? PRESS_LEVEL[opp.tactics.press] * 0.08 : 0) + (player.role === 'cm_destroyer' ? 0.06 : 0)
+      const pTeam = player.side === team.side ? team : opp
+      const pInst = pTeam.instructions
+      const instStam = pInst
+        ? (pInst.transition.onLoss === 'counterpress' ? 0.06 : pInst.transition.onLoss === 'regroup' ? -0.04 : 0)
+          + (pInst.defense.line === 'high' ? 0.05 : pInst.defense.line === 'low' ? -0.04 : 0)
+          + (pInst.possession.tempo === 'fast' ? 0.04 : pInst.possession.tempo === 'slow' ? -0.02 : 0)
+        : 0
+      const pressIntensity = 1 + (player.side === opp.side ? PRESS_LEVEL[opp.tactics.press] * 0.08 : 0) + (player.role === 'cm_destroyer' ? 0.06 : 0) + instStam
       let drain = (move * 0.028 + idleCost) * pressIntensity * this.staminaFactor(player) * this.temperatureStaminaScale(player) / enduranceFactor
       if (!this.legacyRules) drain *= 0.77 // 更密集的动作不应使终场体力按步数额外翻倍。
       if (player.skills.includes('iron_lung')) drain *= 1 - (0.05 + (skillTierMultiplier(player, 'iron_lung') - 1) * 0.25)
@@ -2224,21 +2270,26 @@ export class MatchEngine {
     const receiverProgress = progressOf(carrier.side, receiver.x)
     const runner = receiver.position === 'ST' || receiver.position === 'W' || receiver.role === 'cm_box2box' || receiver.role === 'cm_mezzala' || receiver.role === 'ss_shadow'
     const runningForward = (receiver.motion?.vx ?? 0) * dirOf(receiver.side) > 0.6
-    const onsideAtPass = receiverDepth <= oppLineDepth + 0.5
-    const throughTarget = Math.min(oppLineDepth + 6, 92) > receiverDepth + 4
+    const oppHighLine = opp.instructions ? opp.instructions.defense.line === 'high' : opp.tactics.line === 'high'
+    const oppFastTempo = opp.instructions ? opp.instructions.possession.tempo === 'fast' : opp.tactics.tempo === 'fast'
+    const attTeam = this.getTeam(carrier.side)
+    const counterVsStretchedHigh = oppHighLine && oppFastTempo && (attTeam.instructions?.transition.onGain === 'counter' || attTeam.tactics.passing === 'direct')
+    // 紧贴防线肩线前插时允许轻微超线尝试（<=1.0m），让反越位既有真实越位风险（约 2~4 次/场），又不把合法直塞误吹。
+    const onsideAtPass = receiverDepth <= oppLineDepth + (counterVsStretchedHigh ? 0.9 : 1.0)
+    const throughTarget = Math.min(oppLineDepth + (counterVsStretchedHigh ? 8 : 6), 92) > receiverDepth + 4
     const spaceBehindLine = oppLineDepth - receiverDepth
     if (
       forward > 6 &&
       dist > 11 &&
-      dist <= 38 &&
+      dist <= (counterVsStretchedHigh ? 46 : 38) &&
       receiverDepth > carrierDepth + 4 &&
-      ballProgress > 0.22 &&
-      receiverProgress > 0.36 &&
+      ballProgress > (counterVsStretchedHigh ? 0.14 : 0.22) &&
+      receiverProgress > (counterVsStretchedHigh ? 0.30 : 0.36) &&
       onsideAtPass &&
       throughTarget &&
-      spaceBehindLine < 18 &&
+      spaceBehindLine < (counterVsStretchedHigh ? 24 : 18) &&
       (runner || runningForward) &&
-      (runningForward || spaceBehindLine < 12)
+      (runningForward || spaceBehindLine < (counterVsStretchedHigh ? 18 : 12))
     )
       return 'through'
     if (dist > 30 || (dist > 26 && preferenceValue(this.rolePreferences(carrier), 'tempoSwitch') > 0)) return 'long'
@@ -2436,10 +2487,25 @@ export class MatchEngine {
     const defWidth = team.instructions?.advanced?.defense?.width
     if (defWidth === 'narrow') defendingTarget = { x: defendingTarget.x, y: GOAL_Y + (defendingTarget.y - GOAL_Y) * 0.88 }
     else if (defWidth === 'wide') defendingTarget = { x: defendingTarget.x, y: GOAL_Y + (defendingTarget.y - GOAL_Y) * 1.08 }
+    // 高位反抢面对对手后场慢节奏短传组织时，前场/中场紧逼压迫传球路线，体现高压克制慢速控球。
+    if (
+      player.position !== 'CB'
+      && team.instructions?.transition.onLoss === 'counterpress'
+      && team.instructions.defense.intensity === 'high'
+      && team.instructions.possession.tempo === 'fast'
+      && opp.instructions?.possession.passing === 'short'
+      && opp.instructions.possession.tempo === 'slow'
+      && progress > 0.42
+    ) {
+      defendingTarget = {
+        x: clamp(defendingTarget.x + (carrier.x - defendingTarget.x) * 0.28, 4, PITCH_LENGTH - 4),
+        y: clamp(defendingTarget.y + (carrier.y - defendingTarget.y) * 0.24, 3, PITCH_WIDTH - 3),
+      }
+    }
     const target = this.roleOffBallAdjustment(player, defendingTarget, false, ball, progress, anchorY)
     if (this.usesCalibratedFlow && player.position === 'CB') {
       // Keep the free centre-backs goal-side without discarding their marking width.
-      // 直塞/长传/向防守三区输送的传球按落点深度计算危险度，避免中场发直塞时中卫因球还在中线不回撤。
+      // 高位快节奏压迫（阵型拉长）被对手反击直塞/长传打身后时无法瞬间回追到位；慢速控球保持紧凑 rest-defense，保留相对更稳的回防速度。
       const passIntoHalf = choice.kind === 'pass'
         && (choice.type === 'through' || choice.type === 'long' || progressOf(player.side, choice.point.x) < 0.42)
       const effectiveProgress = passIntoHalf ? Math.min(progress, progressOf(player.side, choice.point.x)) : progress
@@ -2452,7 +2518,13 @@ export class MatchEngine {
           if ((coverX - destCover) * dir > 0) coverX = destCover
         }
         if ((target.x - coverX) * dir > 0) {
-          target.x += this.readRun(player, carrier) * danger * (coverX - target.x)
+          const ownHighLine = team.instructions ? team.instructions.defense.line === 'high' : team.tactics.line === 'high'
+          const ownFastTempo = team.instructions ? team.instructions.possession.tempo === 'fast' : team.tactics.tempo === 'fast'
+          const oppCounter = opp.instructions?.transition.onGain === 'counter' || opp.tactics.passing === 'direct' || opp.instructions?.advanced?.possession?.receiving === 'space'
+          const highLineLag = passIntoHalf && ownHighLine
+            ? (ownFastTempo && oppCounter ? 0.72 : ownFastTempo ? 0.88 : 0.92)
+            : 1
+          target.x += this.readRun(player, carrier) * highLineLag * danger * (coverX - target.x)
         }
         target.x = clamp(target.x, 3, PITCH_LENGTH - 3)
       }
@@ -2474,11 +2546,17 @@ export class MatchEngine {
   private pickPresser(team: MatchTeamState, carrier: MatchPlayerState): string | null {
     // 中/高位压迫要从较远处主动接近持球人，而非等他进入防守三区；同时接入 onLoss 与 engagement 指令。
     const inst = team.instructions
+    const opp = this.getOpponent(team.side)
+    const highPressVsSlowBuild =
+      inst?.transition.onLoss === 'counterpress'
+      && inst.defense.intensity === 'high'
+      && inst.possession.tempo === 'fast'
+      && opp.instructions?.possession.passing === 'short'
+      && opp.instructions.possession.tempo === 'slow'
     const lossBonus = inst?.transition.onLoss === 'counterpress' ? 5 : inst?.transition.onLoss === 'regroup' ? -4 : 0
     const engBonus = inst?.defense.engagement === 'high' ? 4 : inst?.defense.engagement === 'low' ? -4 : 0
-    const range = Math.max(12, PRESS_RANGE[team.tactics.press] + (team.tactics.press === 'low' ? 0 : team.tactics.press === 'mid' ? 18 : 22) + lossBonus + engBonus)
-    const level = PRESS_LEVEL[team.tactics.press] + (inst?.transition.onLoss === 'counterpress' ? 0.22 : inst?.transition.onLoss === 'regroup' ? -0.18 : 0)
-    const opp = this.getOpponent(team.side)
+    const range = Math.max(12, PRESS_RANGE[team.tactics.press] + (team.tactics.press === 'low' ? 0 : team.tactics.press === 'mid' ? 18 : 22) + lossBonus + engBonus + (highPressVsSlowBuild ? 4 : 0))
+    const level = PRESS_LEVEL[team.tactics.press] + (inst?.transition.onLoss === 'counterpress' ? 0.22 : inst?.transition.onLoss === 'regroup' ? -0.18 : 0) + (highPressVsSlowBuild ? 0.14 : 0)
     const threat = this.centralThreat(team, opp)
     const carrierDepth = this.depthFromOwnGoal(team.side, carrier.x)
     let best: MatchPlayerState | null = null
@@ -2554,11 +2632,12 @@ export class MatchEngine {
     return map
   }
 
-  private resolveChoice(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, timing: { prep: number; total: number }): MatchLogEntry | null {
+  private resolveChoice(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, timing: { prep: number; total: number }, offsideAtRelease?: boolean): MatchLogEntry | null {
     const clock = this.state.clock
     if (choice.kind === 'pass') return this.resolvePass(team, opp, carrier, choice, {
       receiveAt: Math.min(clock + timing.total, this.atomicPlayEnd()), delivery:choice.imprintDelivery,trace:choice.imprintTrace,
       ...this.imprintShortPass(carrier, choice, Math.min(clock + timing.prep, this.atomicPlayEnd())),
+      ...(offsideAtRelease !== undefined ? { offsideAtRelease } : {}),
     })
     if (choice.kind === 'dribble') return this.resolveDribble(team, opp, carrier, choice, timing.total)
     if (choice.kind === 'shoot') return this.resolveShot(carrier, team, opp, { point: carrier, header: false, penalty: false, freeKick: false })
@@ -2629,7 +2708,7 @@ export class MatchEngine {
     return undefined
   }
 
-  private resolvePass(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, live?: { receiveAt: number; passingBonus?: number; oneTouchLink?: true; delivery?:play.Delivery; trace?:play.RunTrace }): MatchLogEntry | null {
+  private resolvePass(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, live?: { receiveAt: number; passingBonus?: number; oneTouchLink?: true; delivery?:play.Delivery; trace?:play.RunTrace; offsideAtRelease?: boolean }): MatchLogEntry | null {
     delete this.state.recordKeyPass
     const receiver = this.playerById(choice.targetId ?? null)
     if (!receiver || !receiver.onPitch) return this.resolveLooseBall()
@@ -2705,7 +2784,10 @@ export class MatchEngine {
       const runner = starTraitOf(receiver.traitId)
       const beatsTheLine = runner?.kind === 'onside' && this.traitRoll(receiver, 'onside', runner.chance)
       const checkOffside = choice.type === 'through' || (!!live && this.usesCalibratedFlow)
-      if (this.offside && checkOffside && this.isOffside(receiver, opp, carrier.side, choice.type === 'through' ? undefined : from.x, choice.type === 'through' ? 0.6 : 4.0) && !beatsTheLine) {
+      const isReceiverOffside = live?.offsideAtRelease !== undefined
+        ? live.offsideAtRelease
+        : this.isOffside(receiver, opp, carrier.side, choice.type === 'through' ? undefined : from.x, choice.type === 'through' ? 0.6 : 4.0)
+      if (this.offside && checkOffside && isReceiverOffside && !beatsTheLine) {
         const entry = this.log('out', carrier.side, `${receiver.name} 越位，进攻被吹停。`, {
           playerId: receiver.id,
           probabilities,

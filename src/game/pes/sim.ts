@@ -1551,9 +1551,9 @@ export class PesMatch {
   }
 
   /** 转换窗口是模拟秒，按整场时长缩放（文档 4.1）。 */
-  private inWindow(since: number | undefined): boolean {
+  private inWindow(since: number | undefined, scale = 1): boolean {
     if (since === undefined) return false
-    return this.time - since <= this.tacticsParams.transitionWindow * (this.spec.HALF * 2) / 900
+    return this.time - since <= this.tacticsParams.transitionWindow * scale * (this.spec.HALF * 2) / 900
   }
 
   /** 球队熟练度：新指令的执行强度按全队外场均值缩放。 */
@@ -2288,6 +2288,9 @@ export class PesMatch {
       const fromFlank = Math.abs(p.pos.y) >= P.PEN_W / 2 - 2.5 && p.pos.x * t.dir > P.HL - 32 * K
       const toBox = Math.abs(mate.pos.y) < P.PEN_W / 2 && (P.HL - mate.pos.x * t.dir) < P.PEN_D + 4 * K
       if (fromFlank && toBox) return 'cross'
+      // 超过 30m 的挑传长球保留 'long' 归类（与末尾 >30m 及结算内核 30m 高弧线一致），避免把越顶反击长传误降格为贴地直塞（p0=0.60）。
+      const passMeters = dist(p.pos, mate.pos) * (100 / P.L)
+      if (passMeters > 30) return 'long'
       // 向前穿透防线或找前插冲刺队友：归为直塞
       const secondLast = this.secondLastLx(t, opp)
       if (fwd > 6 * K && (mate.pos.x * t.dir > secondLast - 4 * K || (mate.mode === 'run' && mate.pos.x * t.dir > 0))) return 'through'
@@ -2759,6 +2762,12 @@ export class PesMatch {
       : this.rules.rebalanceV2 ? (view.clear && view.distance <= 17 * K && press < 0.35) : view.clear
     if (trueClear && !this.isFinishingAssist(p, mate, opps, ownShot, laneView ?? undefined)) return -1
     const lane = this.laneClearance(p.pos, aim, opps)
+    const v2Inst = t.tactics.instructions
+    const loftedCounterLong = this.tacticalMechanics && this.rules.rebalanceV2
+      && d >= 28 * K && dir * (aim.x - p.pos.x) > 10 * K
+      && v2Inst?.defense.line === 'low'
+      && (v2Inst.possession.passing === 'direct' || v2Inst.transition.onGain === 'counter')
+    const effLane = loftedCounterLong ? this.loftedLaneClearance(p.pos, aim, opps) : lane
     const open = this.nearestOpp(aim, opps)
     const fwd = dir * (aim.x - p.pos.x)
     const isFwd = mate.line > p.line - 0.05
@@ -2769,18 +2778,18 @@ export class PesMatch {
 
     let s = 0.30 * clamp01(fwd / (32 * K))
       + 0.26 * clamp01(open / 9)
-      + 0.34 * clamp01((lane - 0.9) / 3.2)
+      + 0.34 * clamp01((effLane - 0.9) / 3.2)
       + 0.14 * clamp01(1 - d / (58 * K))
       + (isFwd ? 0.05 : 0)
     s += 0.06 * (mate.line - p.line) * (0.5 + t.tactics.direct)
 
-    if (mate.mode === 'run' && lane > 1.8) s += 0.12 + 0.18 * t.tactics.direct
+    if (mate.mode === 'run' && effLane > 1.8) s += 0.12 + 0.18 * t.tactics.direct
     // 打进禁区 / 身后：给一点冒险奖励，否则永远打不穿低位防守
     if (dir * aim.x > 20 * K && aim.x * dir > dir * p.pos.x) s += 0.10
     if (mate.mode === 'run') s += 0.06
     const offside = this.isOffside(t, mate)
     if (offside) s -= 1.2
-    if (dir * p.pos.x < -18 * K && lane < 1.5) s -= 0.18
+    if (dir * p.pos.x < -18 * K && effLane < 1.5) s -= 0.18
     if (mate.role === 'GK') s -= 0.25
     if (this.v2) {
       // 抑制无意义的原地二人转乒乓回传（boxFinishing 下延伸到进攻禁区并加大连续回传惩罚）
@@ -2802,8 +2811,9 @@ export class PesMatch {
       // 平衡短传与直传：短传奖励向前推进的短距三角配合，直传受强压迫时收敛无脑长塞
       const shortStyle = t.tactics.instructions ? t.tactics.instructions.possession.passing === 'short' : t.tactics.direct < 0.3
       const directStyle = t.tactics.instructions ? t.tactics.instructions.possession.passing === 'direct' : t.tactics.direct > 0.7
+      const oppHighForDirect = oppTeam.tactics.instructions ? oppTeam.tactics.instructions.defense.line === 'high' : oppTeam.tactics.line >= 0.75
       if (shortStyle && d < 22 * K && lane > 1.3 && fwd > -2 * K) s += fwd > 2 * K ? 0.08 : 0.04
-      if (directStyle && press > 0.55 && d > 24 * K && lane < 2.2) s -= 0.06
+      if (directStyle && press > 0.55 && d > 24 * K && lane < 2.2 && !(oppHighForDirect && mate.mode === 'run')) s -= 0.06
     }
     const passPress = boxFin && laneView && view.distance <= 22 * K
       ? Math.max(laneView.shotPress, 0.55 * laneView.tackleUrgency)
@@ -2909,7 +2919,16 @@ export class PesMatch {
         preference += (-passing) * ((0.065 + 0.065 * techSkill) * clamp01(fwd / (12 * K2)) + (aimInOppBox ? 0.075 : 0))
       }
       const gain = v2.transition.onGain
-      if (gain !== 'balanced' && this.inWindow(t.gainAt)) {
+      const oppHighLine = oppTeam.tactics.instructions
+        ? oppTeam.tactics.instructions.defense.line === 'high'
+        : oppTeam.tactics.line >= 0.75
+      const oppFastTempo = oppTeam.tactics.instructions
+        ? oppTeam.tactics.instructions.possession.tempo === 'fast'
+        : oppTeam.tactics.tempo >= 0.7
+      const ownNotHighLine = v2.defense.line !== 'high'
+      const stretchedHigh = oppHighLine && oppFastTempo
+      const inCounterGain = gain === 'counter' && this.inWindow(t.gainAt, stretchedHigh && ownNotHighLine ? 2.4 : oppHighLine && ownNotHighLine ? 1.4 : 1)
+      if (gain !== 'balanced' && (inCounterGain || this.inWindow(t.gainAt))) {
         const q = triOf(gain) * execution(fam, params, INSTRUCTION_DIFFICULTY.onGain)
         if (q > 0) {
           let transition = params.wTransition * q * clamp(fwd / (20 * K2), -1, 1)
@@ -2929,7 +2948,12 @@ export class PesMatch {
       if (!target && v2.advanced?.possession?.receiving === 'feet' && d < 18 * K2 && fwd >= -1.0 * K2) {
         preference += 0.035 * execution(mate.familiarity ?? 1, params, INSTRUCTION_DIFFICULTY.receiving)
       }
-      s += clamp(preference, -params.clipPreference, params.clipPreference) * (p.bias ?? 1)
+      const counterBehind = this.tacticalMechanics && stretchedHigh && ownNotHighLine
+        && (inCounterGain || v2.possession.passing === 'direct')
+        && fwd > 8 * K2 && effLane > 1.3 * K2 && (mate.mode === 'run' || aim.x * dir > 0)
+      const clip = counterBehind ? params.clipPreference + 0.08 : params.clipPreference
+      if (counterBehind) preference += (inCounterGain ? 0.14 : 0.07) * execution(fam, params, INSTRUCTION_DIFFICULTY.onGain)
+      s += clamp(preference, -clip, clip) * (p.bias ?? 1)
       if (target) s += Math.min(0.06, 0.04 * execution(mate.familiarity ?? 1, params))
     }
     if (boxFin && laneView && view.distance <= 16.5 * K && view.angle >= 0.20 && !isCutbackAssist) {
@@ -2998,20 +3022,29 @@ export class PesMatch {
     if (mate.role === 'GK' || mate.stun > 0 || !mate.runTarget || mate.mode !== 'run'
       || this.time >= mate.runUntil) return reject('noActiveRun')
     if (mate.vel.x * t.dir < 0.5) return reject('insufficientForwardSpeed')
+    const oppTeam = this.other(t)
+    const oppHighLine = oppTeam.tactics.instructions
+      ? oppTeam.tactics.instructions.defense.line === 'high'
+      : oppTeam.tactics.line >= 0.75
+    const oppFastTempo = oppTeam.tactics.instructions
+      ? oppTeam.tactics.instructions.possession.tempo === 'fast'
+      : oppTeam.tactics.tempo >= 0.7
+    const directCounterSpace = oppHighLine && oppFastTempo && t.tactics.instructions?.possession.passing === 'direct'
     const scale = clamp(this.tacticsParams.spaceLeadScale ?? 1, 0.5, 2)
-    const lead = clamp(dist(p.pos, mate.pos) / 15, 0.3, 1.2) * scale
+    const lead = clamp(dist(p.pos, mate.pos) / 15, 0.3, directCounterSpace ? 1.55 : 1.2) * scale
     let dx = mate.vel.x * lead
     let dy = mate.vel.y * lead
     const length = len(dx, dy)
-    if (length > 6 * P.K) { dx *= 6 * P.K / length; dy *= 6 * P.K / length }
+    const maxLeadLen = (directCounterSpace ? 9 : 6) * P.K
+    if (length > maxLeadLen) { dx *= maxLeadLen / length; dy *= maxLeadLen / length }
     const target = { x: clamp(mate.pos.x + dx, -P.HL + 1, P.HL - 1), y: clamp(mate.pos.y + dy, -P.HW + 1, P.HW - 1) }
-    const reference = Math.max(0, this.ball.x * t.dir, this.secondLastLx(t, this.other(t)))
+    const reference = Math.max(0, this.ball.x * t.dir, this.secondLastLx(t, oppTeam))
     const distance = dist(p.pos, target)
-    const maxSpaceDist = (t.tactics.instructions?.possession.passing === 'direct' ? 40 : 32) * P.K
+    const maxSpaceDist = (t.tactics.instructions?.possession.passing === 'direct' ? 44 : 32) * P.K
     if ((target.x - mate.pos.x) * t.dir < P.K) return reject('shortLead')
     if (target.x * t.dir <= reference + 0.5 * P.K) return reject('notBehindLine')
     if (distance < 3 || distance > maxSpaceDist) return reject('distance')
-    if (this.laneClearance(p.pos, target, opps) < 1.6 && distance > 17 * P.K) return reject('loftRequired')
+    if (!directCounterSpace && this.laneClearance(p.pos, target, opps) < 1.6 && distance > 17 * P.K) return reject('loftRequired')
 
     const direction = norm(target.x - p.pos.x, target.y - p.pos.y)
     const speed = clamp(8 + distance * 0.45, 9, 27)
@@ -3180,17 +3213,23 @@ export class PesMatch {
       const runners = t.players.filter((q) => q.runTarget && this.time < q.runUntil).length
       const v2 = t.tactics.instructions
       const receiving = this.tacticalMechanics ? (v2?.advanced?.possession?.receiving ?? 'mixed') : 'mixed'
-      const inCounter = !!v2 && this.inWindow(t.gainAt) && v2.transition.onGain === 'counter'
       const oppHighLine = oppTeam.tactics.instructions
         ? oppTeam.tactics.instructions.defense.line === 'high'
         : oppTeam.tactics.line >= 0.75
+      const oppFastTempo = oppTeam.tactics.instructions
+        ? oppTeam.tactics.instructions.possession.tempo === 'fast'
+        : oppTeam.tactics.tempo >= 0.7
       const ownNotHighLine = !v2 || v2.defense.line !== 'high'
+      const stretchedHigh = oppHighLine && oppFastTempo
+      const inCounter = !!v2 && v2.transition.onGain === 'counter' && this.inWindow(t.gainAt, stretchedHigh && ownNotHighLine ? 2.4 : oppHighLine && ownNotHighLine ? 1.3 : 1)
       // 熟练度同样削弱「得球后前插」的执行强度：fam 低时回到中性概率。
       let runProb = v2
-        ? lerp(0.12, this.tacticsParams.runnerProb[this.inWindow(t.gainAt) ? v2.transition.onGain : 'balanced'],
+        ? lerp(0.12, this.tacticsParams.runnerProb[inCounter || this.inWindow(t.gainAt) ? v2.transition.onGain : 'balanced'],
           execution(this.teamFamiliarity(t), this.tacticsParams, INSTRUCTION_DIFFICULTY.onGain))
         : 0.12
-      if (this.tacticalMechanics && oppHighLine && ownNotHighLine && (inCounter || v2?.possession.passing === 'direct')) {
+      if (this.tacticalMechanics && stretchedHigh && ownNotHighLine && (inCounter || v2?.possession.passing === 'direct')) {
+        runProb += inCounter ? 0.16 : 0.07
+      } else if (this.tacticalMechanics && oppHighLine && ownNotHighLine && (inCounter || v2?.possession.passing === 'direct')) {
         runProb += inCounter ? 0.04 : 0.02
       }
       if (receiving === 'space' && this.openPlay.phase === 'open') {
@@ -3209,20 +3248,26 @@ export class PesMatch {
       const runBehind = this.pref(p, 'runBehind')
       if (runBehind !== 0) runProb = clamp(runProb * (1 + 0.9 * runBehind), 0.02, 0.7)
       let sblNeed = runBehind > 0 ? 4 - 2 * runBehind : 4
-      if (this.tacticalMechanics && oppHighLine && ownNotHighLine && (inCounter || v2?.possession.passing === 'direct')) {
-        sblNeed = Math.max(2.6, sblNeed - 0.55)
+      const counterVsHigh = this.tacticalMechanics && stretchedHigh && ownNotHighLine && (inCounter || v2?.possession.passing === 'direct')
+      if (counterVsHigh) {
+        sblNeed = Math.max(2.0, sblNeed - 1.0)
+      } else if (this.tacticalMechanics && oppHighLine && ownNotHighLine && (inCounter || v2?.possession.passing === 'direct')) {
+        sblNeed = Math.max(2.5, sblNeed - 0.5)
       }
       if (this.rules.rebalanceV2) {
         const offBall = p.ab.offBall ?? 0.65
         // 高无球跑位更善于把握反越位与接应空当，但不盲目透支体力或频繁越位
         runProb = clamp(runProb * (0.90 + 0.22 * offBall), 0.02, 0.72)
-        sblNeed = Math.max(2.5, sblNeed - 0.8 * (offBall - 0.5))
+        sblNeed = Math.max(2.0, sblNeed - 0.8 * (offBall - 0.5))
       }
       const baseRunnerLine = (p.role === 'LW' || p.role === 'RW') ? 0.55 : 0.6
       const minRunnerLine = runPref > 0 ? Math.max(0.30, baseRunnerLine - runPref * 0.25) : baseRunnerLine
       const observeRunner = this.tacticalMechanics && receiving === 'space'
         && this.openPlay.phase === 'open' && p.line >= minRunnerLine
-      const minRunBallLx = this.tacticalMechanics && (receiving === 'space' || inCounter) ? -18 * K : -12 * K
+      // 低位防反断球后在本方后场即可启动冲刺打高位防线身后，不必等推进到 -18m 才起跑。
+      const minRunBallLx = counterVsHigh
+        ? -36 * K
+        : this.tacticalMechanics && (receiving === 'space' || inCounter) ? -18 * K : -12 * K
       if (p.line >= minRunnerLine && this.time > p.runUntil && runners < 2 && b.x * t.dir > minRunBallLx) {
         const sbl = this.spaceBehindLine(p, oppTeam)
         if (sbl > sblNeed) {
@@ -3231,9 +3276,9 @@ export class PesMatch {
           if (started) {
             const lineLx = Math.max(0, b.x * t.dir, this.secondLastLx(t, oppTeam))
             const runLx = this.tacticalMechanics && receiving === 'space' && this.openPlay.phase === 'open'
-              ? Math.min(lineLx + 4 * K * execution(p.familiarity ?? 1, this.tacticsParams, INSTRUCTION_DIFFICULTY.receiving), P.HL - 6 * K)
+              ? Math.min(lineLx + (counterVsHigh && inCounter ? 5.2 : 4) * K * execution(p.familiarity ?? 1, this.tacticsParams, INSTRUCTION_DIFFICULTY.receiving), P.HL - 6 * K)
               : this.tacticalMechanics
-                ? Math.min(lineLx + (inCounter ? 2.5 : 1.0) * K, P.HL - 6 * K)
+                ? Math.min(lineLx + (counterVsHigh && inCounter ? 4.5 : inCounter ? 2.5 : 1.0) * K, P.HL - 6 * K)
                 : Math.min(lineLx - 1.5, P.HL - 6 * K)
             let chanY: number
             if (this.v2) {
@@ -3477,6 +3522,14 @@ export class PesMatch {
         p.urgency = rebMidLowBlock ? (this.v2 ? 0.74 : 0.62) : (deepThird ? (this.v2 ? 0.68 : 0.55) : (this.v2 ? 0.50 : 0.36))
       }
       if (tight !== 0) p.urgency = clamp(p.urgency + 0.06 * tight, 0.2, 0.95)
+      // 高位快节奏压迫在刚丢球面对对手反击时，压上的后卫线存在转身回追延迟（慢速控球保持紧凑 rest-defense 不受影响）。
+      if (this.tacticalMechanics && v2?.defense.line === 'high' && v2.possession.tempo === 'fast'
+        && p.line <= 0.25 && p.pos.x * t.dir > -18 * K && this.inWindow(t.lossAt, 1.5)) {
+        const oppV2 = this.other(t).tactics.instructions
+        if (oppV2 && (oppV2.transition.onGain === 'counter' || oppV2.possession.passing === 'direct')) {
+          p.urgency = Math.min(p.urgency, 0.56)
+        }
+      }
       p.mode = 'mark'
       return
     }
@@ -3490,6 +3543,14 @@ export class PesMatch {
       p.urgency = 0.58
     } else {
       p.urgency = this.v2 ? 0.33 : 0.24
+    }
+    const ownV2 = t.tactics.instructions
+    if (this.tacticalMechanics && ownV2?.defense.line === 'high' && ownV2.possession.tempo === 'fast'
+      && p.line <= 0.25 && p.pos.x * t.dir > -18 * K && this.inWindow(t.lossAt, 1.5)) {
+      const oppV2 = this.other(t).tactics.instructions
+      if (oppV2 && (oppV2.transition.onGain === 'counter' || oppV2.possession.passing === 'direct')) {
+        p.urgency = Math.min(p.urgency, 0.52)
+      }
     }
     // 回防意愿：在球前方失位时全力回追；拉低则留在前场慢回。
     const trackBack = this.pref(p, 'trackBack')
@@ -3711,7 +3772,10 @@ export class PesMatch {
     const effLine = v2
       ? 0.5 + (rawLine - 0.5) * (t.lineBias ?? execution(this.teamFamiliarity(t), this.tacticsParams, INSTRUCTION_DIFFICULTY.line))
       : tac.line
-    const inPossShift = this.tacticalMechanics ? (4.5 + 5.0 * effLine) : (3 + 8 * effLine)
+    const lowCounterBreak = this.tacticalMechanics && v2?.defense.line === 'low' && v2.transition.onGain === 'counter'
+    let inPossShift = this.tacticalMechanics ? (4.5 + 5.0 * effLine) : (3 + 8 * effLine)
+    // 低位防反持球时仅后卫线与中场保持紧凑防反结构，锋线保持正常纵深等待长传反击。
+    if (lowCounterBreak && p.line >= 0.70) inPossShift = Math.max(inPossShift, 8.5)
     lx += K * (inPoss ? inPossShift : -(2 + 6 * (1 - tac.press)))
 
     // The classic line slider needs a target shift too: lineX only caps forward movement.
@@ -3720,20 +3784,24 @@ export class PesMatch {
       if (v2 && !this.tacticalMechanics) {
         lx += depth * (p.line <= 0.35 ? 1 : p.line <= 0.55 ? 0.6 : 0.15)
       } else if (depth < 0) {
-        // 低位防守优先压缩中场与后卫线之间的肋部/弧顶空当，避免后卫单独退进禁区把越位线拖深。
-        lx += depth * (p.line <= 0.35 ? 0.72 : p.line <= 0.55 ? 1.05 : 0.55)
+        // 低位防守优先压缩中场与后卫线之间的肋部/弧顶空当；快速防反保留锋线靠前做反击支点，中后场继续严密落位。
+        const counterOutlet = v2?.transition.onGain === 'counter' && v2.transition.onLoss !== 'regroup' && p.line >= 0.75
+        lx += depth * (p.line <= 0.35 ? 0.72 : p.line <= 0.55 ? 1.02 : counterOutlet ? 0.25 : 0.55)
       } else {
-        const highScale = clamp01((bxt + 18 * K) / (26 * K))
+        const highScale = clamp01((bxt + 22 * K) / (24 * K))
         lx += depth * highScale * (p.line <= 0.35 ? 0.78 : p.line <= 0.55 ? 0.65 : 0.20)
       }
     }
 
     if (!inPoss) {
-      // 防线：最高不能超过这条线；同时不能站在球的前面（球门一侧才是防守位置）
+      // 防线：最高不能超过这条线；高位防线压上时适当高出中位（留出身后真实空当但不把中场压成铁壁），中/低位仍封顶在 -10m。
       const defEffLine = this.tacticalMechanics && effLine > 0.5
-        ? lerp(0.5, effLine, clamp01((bxt + 22 * K) / (30 * K)))
+        ? lerp(0.5, effLine, clamp01((bxt + 24 * K) / (28 * K)))
         : effLine
-      const lineX = clamp(K * (-30 + defEffLine * 24) + (bxt + P.HL) * 0.16, -40 * K, -10 * K)
+      const maxLineX = this.tacticalMechanics && defEffLine > 0.55
+        ? lerp(-10 * K, -6 * K, clamp01((defEffLine - 0.55) / 0.30))
+        : -10 * K
+      const lineX = clamp(K * (-30 + defEffLine * 24) + (bxt + P.HL) * 0.16, -40 * K, maxLineX)
       // 回防意愿：中前场球员防守站位更深 / 更靠前留反击点。
       const trackBack = this.pref(p, 'trackBack')
       if (trackBack !== 0 && p.line >= 0.4) lx -= K * trackBack * 5
@@ -4039,6 +4107,22 @@ export class PesMatch {
     return min
   }
 
+  /** 高弧度长传的线路净空：与结算内核 findLineInterceptors 的 3D 越顶区间（0.26 < t < 0.74）保持一致。 */
+  private loftedLaneClearance(a: Vec2, b: Vec2, opps: PesPlayer[]): number {
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+    const lenSq = dx * dx + dy * dy
+    if (lenSq < 1e-6) return this.laneClearance(a, b, opps)
+    let min = 1e9
+    for (const o of opps) {
+      const t = ((o.pos.x - a.x) * dx + (o.pos.y - a.y) * dy) / lenSq
+      if (t > 0.26 && t < 0.74) continue
+      const d = segDist(o.pos.x, o.pos.y, a.x, a.y, b.x, b.y)
+      if (d < min) min = d
+    }
+    return min
+  }
+
   /* ---- 执行动作 ---- */
   private execPass(p: PesPlayer, mate: PesPlayer, press: number, target?: Vec2, isThrowIn = false): void {
     delete p.boxCarryCount
@@ -4059,7 +4143,8 @@ export class PesMatch {
     let verdict: PassVerdict | null = null
     let kind: PassKind = 'short'
     if (this.contact) {
-      kind = target ? 'through' : this.passKind(p, mate)
+      // 超过 26m 的长距离空当反击球采用越顶长传（'long'），避免被贴地直塞拦截模型在中场吃掉。
+      kind = target ? (d > 26 * K ? 'long' : 'through') : this.passKind(p, mate)
       // Determine the height of the successful trajectory before rating a ground pass.
       // stagePassAim leaves successful kicks alone; the later rotation preserves distance.
       const dx = tx - p.pos.x,
@@ -4068,7 +4153,7 @@ export class PesMatch {
         a = ang * 0.25
       const intended = { x: p.pos.x + dx * Math.cos(a) - dy * Math.sin(a), y: p.pos.y + dx * Math.sin(a) + dy * Math.cos(a) }
       const ground =
-        !!target ||
+        (!!target && d <= 26 * K) ||
         (span <= 32 * K &&
           (span <= 17 * K || this.laneClearance(p.pos, mate.pos, this.other(t).players) >= 1.6) &&
           (!this.v2 || span <= 5.5 || this.laneClearance(p.pos, intended, this.other(t).players) >= 1.85))
@@ -4092,7 +4177,7 @@ export class PesMatch {
       ? clamp(Math.max(12 + dd * 0.55, dd * 0.92), 14, 30)
       : clamp(8 + dd * 0.45, 9, 27)) * passCrisp
     const u = norm(tx - p.pos.x, ty - p.pos.y)
-    let loft = target ? false : dd > 32 * K || (this.laneClearance(p.pos, mate.pos, this.other(t).players) < 1.6 && dd > 17 * K)
+    let loft = target ? (dd > 26 * K && this.laneClearance(p.pos, { x: tx, y: ty }, this.other(t).players) < 1.8) : dd > 32 * K || (this.laneClearance(p.pos, mate.pos, this.other(t).players) < 1.6 && dd > 17 * K)
     if (this.v2) {
       p.facing = { x: u.x, y: u.y }
       if (isThrowIn) {
@@ -4933,10 +5018,10 @@ export class PesMatch {
     if (v2Stam) {
       if (v2Stam.defense.intensity === 'high') tacticalStamMul += 0.03
       else if (v2Stam.defense.intensity === 'low') tacticalStamMul -= 0.02
-      if (v2Stam.transition.onLoss === 'counterpress') tacticalStamMul += 0.02
-      else if (v2Stam.transition.onLoss === 'regroup') tacticalStamMul -= 0.01
-      if (v2Stam.defense.line === 'high') tacticalStamMul += 0.02
-      else if (v2Stam.defense.line === 'low') tacticalStamMul -= 0.01
+      if (v2Stam.transition.onLoss === 'counterpress') tacticalStamMul += 0.05
+      else if (v2Stam.transition.onLoss === 'regroup') tacticalStamMul -= 0.02
+      if (v2Stam.defense.line === 'high') tacticalStamMul += 0.04
+      else if (v2Stam.defense.line === 'low') tacticalStamMul -= 0.02
       if (v2Stam.possession.tempo === 'fast') tacticalStamMul += 0.03
       else if (v2Stam.possession.tempo === 'slow') tacticalStamMul -= 0.01
     }
@@ -5774,7 +5859,7 @@ export class PesMatch {
           const p2Limit = search + 3 * K
           for (let i = 0; i < outfield.length; i++) {
             const p = outfield[i]
-            if (p.pid === prevPresser2 && p.pid !== p1.pid && (counterpress || p.stamina >= (u > 0.52 ? 0.38 : 0.45)) && dist(p.pos, ip) <= p2Limit) {
+            if (p.pid === prevPresser2 && p.pid !== p1.pid && ((counterpress && p.stamina >= 0.18) || p.stamina >= (u > 0.52 ? 0.38 : 0.45)) && dist(p.pos, ip) <= p2Limit) {
               picked.push(p)
               break
             }
@@ -5791,7 +5876,7 @@ export class PesMatch {
         if (maxPress >= 2) {
           for (let i = 1; i < near.length; i++) {
             const p = near[i]
-            if (!this.tacticalMechanics || counterpress || p.stamina >= (u > 0.52 ? 0.38 : 0.45)) {
+            if (!this.tacticalMechanics || (counterpress && p.stamina >= 0.18) || p.stamina >= (u > 0.52 ? 0.38 : 0.45)) {
               picked.push(p)
               break
             }
@@ -5813,9 +5898,9 @@ export class PesMatch {
         }
         if (emergency) picked.push(emergency)
       }
-      // 禁区前沿关门协防：非高位防线在对手杀入本方禁区前沿时允许第 2 名近身防守人协助封堵射门线路（低位 u <= 0.25，中位 u <= 0.22）。
+      // 禁区前沿关门协防：低位防线在 u <= 0.28 提前派第 2 名防守人封堵弧顶起脚，中位在 u <= 0.22。
       const isLowBlock = v2.defense.line === 'low' || v2.defense.intensity === 'low'
-      const boxCloseU = isLowBlock ? 0.25 : 0.22
+      const boxCloseU = isLowBlock ? 0.28 : 0.22
       if (
         this.tacticalMechanics
         && u <= boxCloseU

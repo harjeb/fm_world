@@ -39,6 +39,44 @@ import {
   matchEnvironmentPhysics,
 } from './environment.ts'
 
+type TeamInstructions = MatchTeamState['instructions']
+
+/**
+ * 战术体系克制判定（仅基于指令属性，不写死风格/阵型 ID；中性指令全为 false）：
+ * 1) 低位防反打高位快节奏压迫身后，且低位紧凑防线阻滞高位快攻；
+ * 2) 高位快节奏反抢克慢速短传控球；
+ * 3) 耐心短传控球破低位防线（纯中路窄攻遇窄低位受拥堵衰减）；
+ * 4) 两翼拉宽攻窄防，而快节奏中路压迫穿插拉开宽度的中位防线。
+ */
+function tacticalCounterFlags(atk?: TeamInstructions, def?: TeamInstructions) {
+  if (!atk || !def) return null
+  const atkLowCounter = (atk.transition.onGain === 'counter' || atk.possession.passing === 'direct') && atk.defense.line === 'low'
+  const defStretchedHigh = def.defense.line === 'high' && def.possession.tempo === 'fast'
+  const atkStretchedHigh = atk.defense.line === 'high' && atk.possession.tempo === 'fast'
+  const defLowBlock = def.defense.line === 'low'
+  const atkSlowShort = atk.possession.passing === 'short' && atk.possession.tempo === 'slow'
+  const defSlowShort = def.possession.passing === 'short' && def.possession.tempo === 'slow'
+  const atkHighCounterpress = atk.transition.onLoss === 'counterpress' && atk.defense.intensity === 'high' && atk.possession.tempo === 'fast'
+  const defHighCounterpress = def.transition.onLoss === 'counterpress' && def.defense.intensity === 'high' && def.possession.tempo === 'fast'
+  const atkNarrowMiddle = atk.possession.focus === 'middle' || atk.possession.width === 'narrow'
+  const defNarrowLow = defLowBlock && def.advanced?.defense?.width === 'narrow'
+  const patientUnlockScale = atkSlowShort && defLowBlock ? (atkNarrowMiddle && defNarrowLow ? 0.35 : 1.0) : 0
+  const atkWide = atk.possession.focus === 'wing' || atk.possession.width === 'wide'
+  const defNarrow = def.advanced?.defense?.width === 'narrow' || (def.possession.width === 'narrow' && def.possession.focus === 'middle')
+  const atkNarrowFast = atk.possession.width === 'narrow' && atk.possession.tempo === 'fast'
+  const defWideNonLow = def.possession.width === 'wide' && def.defense.line !== 'low'
+  return {
+    counterVsHigh: atkLowCounter && defStretchedHigh,
+    highVsLow: atkStretchedHigh && defLowBlock,
+    slowShortVsPress: atkSlowShort && defHighCounterpress,
+    pressVsSlowShort: atkHighCounterpress && defSlowShort,
+    patientUnlockScale,
+    counterVsSlowShort: atkLowCounter && defSlowShort,
+    wideVsNarrow: atkWide && defNarrow,
+    narrowFastVsWide: atkNarrowFast && defWideNonLow,
+  }
+}
+
 /**
  * 结算内核：球场上每个“接触点”的成败概率与解释（传球、过人、射门、争顶、犯规、牌、伤病）。
  *
@@ -247,7 +285,7 @@ export class SettlementKernel {
     const debuffContact: DebuffContact | undefined = !this.hooks.legacyRules && (hasShopDebuff(pressureDist) || hasShopDebuff(carrier))
       ? { kind: 'pass', type, from } : undefined
     const dist = distance(from, to)
-    const interceptors = this.findLineInterceptors(opp, from, to)
+    const interceptors = this.findLineInterceptors(opp, from, to, type)
     const main = interceptors[0]?.player ?? null
     const reb = !!this.hooks.rebalanceV2
     const carrierFinalThird = progressOf(carrier.side, from.x) > 0.65
@@ -502,6 +540,38 @@ export class SettlementKernel {
       const rPass = reservePassAdjustments(carrier, receiver, main, this.ratings.teamOf?.(carrier.side), opp, type, from, to, pressure, markSkills ? this.hooks.markSkill : undefined)
       a += rPass.a
       d += rPass.d
+      if (reb) {
+        const tf = tacticalCounterFlags(this.ratings.teamOf?.(carrier.side)?.instructions, opp.instructions)
+        if (tf) {
+          const carrierProg = progressOf(carrier.side, from.x)
+          const receiverProg = progressOf(carrier.side, to.x)
+          const pes = !!this.hooks.simV2
+          if (tf.counterVsHigh && (type === 'through' || type === 'long' || receiverProg > carrierProg + 0.08)) {
+            c += pes ? 13.0 : 7.0
+          }
+          if (tf.highVsLow && carrierProg >= 0.45) {
+            c -= pes ? 12.0 : 6.5
+          }
+          if (tf.slowShortVsPress && carrierProg < (pes ? 0.68 : 0.72) && (pes ? pressure > 0.2 : true)) {
+            c -= pes ? 6.2 : 9.0
+          }
+          if (!pes && tf.pressVsSlowShort && receiverProg > carrierProg + 0.05) {
+            c += 5.0
+          }
+          if (tf.patientUnlockScale > 0 && type === 'short' && carrierProg >= 0.35) {
+            c += 7.4 * tf.patientUnlockScale
+          }
+          if (tf.counterVsSlowShort && (type === 'long' || type === 'through')) {
+            c -= 6.2
+          }
+          if (tf.wideVsNarrow && (type === 'cross' || wideZone(from) || wideZone(to))) {
+            c += 3.0
+          }
+          if (tf.narrowFastVsWide && !wideZone(from) && !wideZone(to) && receiverProg > carrierProg) {
+            c += 2.2
+          }
+        }
+      }
     }
     if (carrier.skills.includes('safe_pass') && type === 'short' && pressure > 2.5) {
       a += 4 * skillTierMultiplier(carrier, 'safe_pass')
@@ -590,10 +660,19 @@ export class SettlementKernel {
     return { p, a, d, c, p0, interceptor: main, support, weakFoot: weak, ...(halfTurnReception ? { halfTurnReception: true } : {}) }
   }
 
-  findLineInterceptors(opp: MatchTeamState, from: { x: number; y: number }, to: { x: number; y: number }): { player: MatchPlayerState; score: number; dist: number }[] {
+  findLineInterceptors(opp: MatchTeamState, from: { x: number; y: number }, to: { x: number; y: number }, passType?: PassType): { player: MatchPlayerState; score: number; dist: number }[] {
     const list: { player: MatchPlayerState; score: number; dist: number }[] = []
+    const dx = to.x - from.x
+    const dy = to.y - from.y
+    const segLenSq = dx * dx + dy * dy
+    // 长传高球（>=30m）在中段飞行高度越过中场线头顶，仅起脚段（t<=0.26）和落点段（t>=0.74）的防守人可拦截。
+    const loftedArc = !this.hooks.legacyRules && passType === 'long' && segLenSq >= 30 * 30
     for (const player of opp.players) {
       if (!player.onPitch) continue
+      if (loftedArc && segLenSq > 1e-6) {
+        const t = ((player.x - from.x) * dx + (player.y - from.y) * dy) / segLenSq
+        if (t > 0.26 && t < 0.74) continue
+      }
       const dist = distanceToSegment(player, from, to)
       const reach = 2.1 + this.ratings.eff(player, 'anticipation') * 0.028 + (player.position === 'GK' ? 0.8 : 0)
       if (dist <= reach) {
@@ -724,6 +803,20 @@ export class SettlementKernel {
       const rDrib = reserveDribbleAdjustments(carrier, defender, this.ratings.teamOf?.(carrier.side), this.ratings.teamOf?.(defender.side), pressure, markSkills ? this.hooks.markSkill : undefined)
       a += rDrib.a
       d += rDrib.d
+      if (this.hooks.rebalanceV2) {
+        const tf = tacticalCounterFlags(this.ratings.teamOf?.(carrier.side)?.instructions, this.ratings.teamOf?.(defender.side)?.instructions)
+        if (tf) {
+          const carrierProg = progressOf(carrier.side, carrier.x)
+          const pes = !!this.hooks.simV2
+          if (tf.counterVsHigh && carrierProg > 0.20) c += pes ? 9.5 : 4.5
+          if (tf.highVsLow && carrierProg >= 0.48) c -= pes ? 8.5 : 4.0
+          if (tf.slowShortVsPress && carrierProg < (pes ? 0.65 : 0.68) && (pes ? pressure > 0 : true)) c -= pes ? 4.5 : 6.5
+          if (!pes && tf.pressVsSlowShort && carrierProg >= 0.45) c += 4.0
+          if (tf.patientUnlockScale > 0 && carrierProg >= 0.48) c += 3.8 * tf.patientUnlockScale
+          if (tf.wideVsNarrow && wing) c += 2.6
+          if (tf.narrowFastVsWide && !wing && carrierProg >= 0.40) c += 2.0
+        }
+      }
       // 新版双人默契技（边路强突 / 撞墙摆脱 / 背身护球 / 上抢兜底 / 中路合围 / 禁区铁壁）
       if (this.ratings.chemistryBondBonusPct) {
         const carrierProg = progressOf(carrier.side, carrier.x)
@@ -1561,6 +1654,40 @@ export class SettlementKernel {
         if (cappedGkPct > 0) goalGiven -= cappedGkPct * 0.0035
       }
     }
+    const shotTf = !this.hooks.legacyRules && this.hooks.rebalanceV2 && !opts.penalty && !opts.freeKick
+      ? tacticalCounterFlags(team.instructions ?? this.ratings.teamOf?.(shooter.side)?.instructions, opp.instructions ?? this.ratings.teamOf?.(opp.side)?.instructions)
+      : null
+    if (shotTf) {
+      const openGoal = noKeeper || chance.type === 'open_goal'
+      if (shotTf.counterVsHigh && (inBoxShot || chance.type !== 'difficult')) {
+        onTarget += simV2 ? 0.080 : 0.048
+        if (!openGoal) goalGiven += simV2 ? 0.062 : 0.036
+      }
+      if (shotTf.highVsLow && !openGoal) {
+        onTarget -= simV2 ? 0.058 : 0.036
+        goalGiven -= simV2 ? 0.044 : 0.028
+      }
+      if (shotTf.pressVsSlowShort && (simV2 ? (chance.type === 'clear_chance' || chance.type === 'box_open' || chance.pressure < 0.55) : (inBoxShot || chance.type !== 'difficult'))) {
+        onTarget += simV2 ? 0.020 : 0.042
+        if (!openGoal) goalGiven += simV2 ? 0.015 : 0.032
+      }
+      if (shotTf.slowShortVsPress && !openGoal && (simV2 ? chance.pressure >= 0.20 : true)) {
+        onTarget -= simV2 ? 0.016 : 0.032
+        goalGiven -= simV2 ? 0.011 : 0.024
+      }
+      if (shotTf.patientUnlockScale > 0 && (inBoxShot || dist <= 22)) {
+        onTarget += 0.034 * shotTf.patientUnlockScale
+        if (!openGoal) goalGiven += 0.028 * shotTf.patientUnlockScale
+      }
+      if (shotTf.counterVsSlowShort && !openGoal && (!inBoxShot || chance.pressure >= 0.25)) {
+        onTarget -= 0.016
+        goalGiven -= 0.013
+      }
+      if (shotTf.wideVsNarrow && (opts.header || opts.wingDelivery)) {
+        onTarget += 0.025
+        if (!openGoal) goalGiven += 0.020
+      }
+    }
     onTarget = clamp(onTarget, chance.floor, chance.ceiling)
     let wallId: string | undefined
     goalGiven = clamp(goalGiven, 0.05, noKeeper || chance.type === 'open_goal' ? 1 : 0.95)
@@ -1591,6 +1718,13 @@ export class SettlementKernel {
       if (opts.freeKick) block += simV2 ? 0.08 : 0.05
       if (decoyBondPct > 0) block *= clamp(1 - decoyBondPct * 0.012, 0.78, 1)
       if (boxBlockBondPct > 0) block *= clamp(1 + boxBlockBondPct * 0.015, 1, 1.25)
+      if (shotTf && block > 0) {
+        if (shotTf.counterVsHigh) block *= simV2 ? 0.64 : 0.78
+        if (shotTf.highVsLow) block = simV2 ? (block * 1.40 + 0.040) : (block * 1.24 + 0.022)
+        if (shotTf.pressVsSlowShort) block *= simV2 ? 0.90 : 0.82
+        if (!simV2 && shotTf.slowShortVsPress) block = block * 1.20 + 0.018
+        if (shotTf.patientUnlockScale > 0 && (inBoxShot || dist <= 22)) block *= 1 - 0.18 * shotTf.patientUnlockScale
+      }
     }
     block = clamp(block, 0, 0.45)
     if (shooter.satisfaction) {
