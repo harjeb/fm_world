@@ -15,6 +15,7 @@ import { conferenceLabel } from '../../game/data/world-clubs.ts'
 import { isOnlineMode, marketState, onlineState, serverNow } from '../../online.ts'
 import { isRivalryUnlocked, rivalryHeatLabel, rivalryReasonLabel } from '../../game/rivalry.ts'
 import { ensureSponsorBountyOffers, isSponsorBountyUnlocked, SPONSOR_BOUNTY_TRIGGER_ROUNDS } from '../../game/sponsor-bounty.ts'
+import { ensureStaffMarket, isClubStaffUnlocked, STAFF_ROLE_META, STAFF_ROLE_ORDER } from '../../game/club-staff.ts'
 import {
   availablePositionWings,
   formatConstructionRemaining,
@@ -139,6 +140,7 @@ const TABS: { id: ClubTab; label: string }[] = [
   { id: 'board', label: '董事会' },
   { id: 'ffp', label: 'FFP 薪资帽' },
   { id: 'facilities', label: '设施' },
+  { id: 'staff', label: '教练组' },
   { id: 'contracts', label: '合同与工资' },
   { id: 'shirt-numbers', label: '球衣号码' },
   { id: 'hall-of-fame', label: '名人堂' },
@@ -1396,6 +1398,75 @@ function ffpTab(): string {
     ${ledgerRows ? panel('最近 FFP 结算记录', `<div class="table-scroll"><table class="dt"><thead><tr><th>轮次</th><th>档位</th><th class="num">计帽总额</th><th class="num">收入预扣</th><th class="num">实缴奢侈税</th><th class="num">累计扣分</th></tr></thead><tbody>${ledgerRows}</tbody></table></div>`, { flush: true }) : ''}`
 }
 
+function staffTab(): string {
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  if (!isClubStaffUnlocked(seasonIndex)) {
+    return panel('教练组 / 助教团', '<p class="muted">教练组与助教团系统将于第 7 赛季开放。</p>')
+  }
+  if (!isOnlineMode()) ensureStaffMarket(game)
+  const state = game.staff ?? { slots: {}, market: [], marketSeason: seasonIndex }
+  const balance = economyOf(game).balance
+  const starsText = (n: number) => '★'.repeat(n) + '☆'.repeat(5 - n)
+
+  const slotsHtml = STAFF_ROLE_ORDER.map((role) => {
+    const meta = STAFF_ROLE_META[role]
+    const hired = state.slots[role]
+    if (!hired || seasonIndex > hired.expiresSeason) {
+      return `<article class="staff-card">
+        <div class="staff-card-head">
+          <b>${esc(meta.title)}</b>
+          ${tag('席位空缺', '')}
+        </div>
+        <p class="muted small" style="margin:0">${esc(meta.shortDesc)}</p>
+        <div class="muted small">从下方本季候选名单中签约即可生效（不占 FFP 球员薪资帽）。</div>
+      </article>`
+    }
+    const seasonsLeft = Math.max(1, hired.expiresSeason - seasonIndex + 1)
+    const canRenew = hired.expiresSeason < seasonIndex + 3 && balance >= hired.seasonSalary
+    const buyout = Math.round(seasonsLeft * hired.seasonSalary * 0.3)
+    return `<article class="staff-card is-filled">
+      <div class="staff-card-head">
+        <div><b>${esc(meta.title)} · ${esc(hired.name)}</b> <span class="staff-stars">${starsText(hired.stars)}</span></div>
+        ${tag(`合约至 S${hired.expiresSeason}`, 'good')}
+      </div>
+      <div class="staff-effect">${esc(meta.effectLabel(hired.stars))}</div>
+      <div class="staff-cost num-text">专长：${esc(hired.specialty)} · 续约年薪 ${hired.seasonSalary.toLocaleString()}</div>
+      <div class="staff-card-foot">
+        <button type="button" class="btn small primary" data-action="staff-renew" data-role="${esc(role)}" ${canRenew ? '' : 'disabled'}>续约 +1 季（${hired.seasonSalary.toLocaleString()}）</button>
+        <button type="button" class="btn small ghost" data-action="staff-dismiss" data-role="${esc(role)}" ${balance >= buyout ? '' : 'disabled'}>解约（违约金 ${buyout.toLocaleString()}）</button>
+      </div>
+    </article>`
+  }).join('')
+
+  const marketByRole = STAFF_ROLE_ORDER.map((role) => {
+    const meta = STAFF_ROLE_META[role]
+    const list = (state.market ?? []).filter((c) => c.role === role)
+    if (!list.length) return ''
+    return `<div style="margin-top:12px">
+      <h4 class="fm-h" style="margin:0 0 6px">${esc(meta.title)}候选</h4>
+      <div class="staff-market-grid">${list.map((c) => {
+        const total = c.signingFee + c.seasonSalary
+        const affordable = balance >= total
+        return `<article class="staff-card">
+          <div class="staff-card-head">
+            <b>${esc(c.name)}</b>
+            <span class="staff-stars">${starsText(c.stars)}</span>
+          </div>
+          <div class="staff-effect">${esc(meta.effectLabel(c.stars))}</div>
+          <div class="staff-cost num-text">专长：${esc(c.specialty)} · 合同 ${c.contractSeasons} 季</div>
+          <div class="staff-cost num-text">签约费 ${c.signingFee.toLocaleString()} + 首季年薪 ${c.seasonSalary.toLocaleString()}</div>
+          <div class="staff-card-foot">
+            <button type="button" class="btn small primary" data-action="staff-hire" data-candidate-id="${esc(c.id)}" ${affordable ? '' : 'disabled'}>签约（${total.toLocaleString()}）</button>
+          </div>
+        </article>`
+      }).join('')}</div>
+    </div>`
+  }).join('')
+
+  return `${panel('在职教练组席位', `<p class="hint">教练组提供轻度非属性策略增益（不直接修改球员属性或 CA），所有签约费与年薪均使用俱乐部自有现金支付，<strong>不占用 FFP 球员薪资帽</strong>。</p><div class="staff-slots-grid">${slotsHtml}</div>`, { aside: tag(`${Object.values(state.slots).filter(Boolean).length} / 4 在职`, 'info') })}
+    ${panel(`第 ${seasonIndex} 赛季教练人才市场`, marketByRole || '<p class="muted">本季候选名单已全部签约，新赛季开启时将刷新人才市场。</p>', { aside: tag('每季刷新', 'info') })}`
+}
+
 export function renderClub(): string {
   const economy = economyOf(game)
   const wages = worldWageBill(game)
@@ -1410,7 +1481,9 @@ export function renderClub(): string {
   const netIncome = (income: number) => income - wagesDue - Math.round(income * (ffpTopEval?.forecast?.revCutRate ?? 0)) - (ffpTopEval?.forecast?.luxuryTax ?? 0)
   const net = netIncome(homeIncome)
   const awayNet = netIncome(awayIncome)
-  const body = ui.clubTab === 'board' ? boardTab() : ui.clubTab === 'ffp' ? ffpTab() : ui.clubTab === 'contracts' ? contractsTab() : ui.clubTab === 'shirt-numbers' ? shirtNumbersTab() : ui.clubTab === 'hall-of-fame' ? hallOfFameTab() : ui.clubTab === 'appearance' ? appearanceTab() : ui.clubTab === 'history' ? historyTab() : facilitiesTab()
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const visibleTabs = TABS.filter((tab) => tab.id !== 'staff' || isClubStaffUnlocked(seasonIndex))
+  const body = ui.clubTab === 'board' ? boardTab() : ui.clubTab === 'ffp' ? ffpTab() : ui.clubTab === 'staff' ? staffTab() : ui.clubTab === 'contracts' ? contractsTab() : ui.clubTab === 'shirt-numbers' ? shirtNumbersTab() : ui.clubTab === 'hall-of-fame' ? hallOfFameTab() : ui.clubTab === 'appearance' ? appearanceTab() : ui.clubTab === 'history' ? historyTab() : facilitiesTab()
   return `
     ${pageHead({
       kicker: '俱乐部',
@@ -1432,7 +1505,7 @@ export function renderClub(): string {
       ${tile('预计主场净收入', `<span class="${net >= 0 ? 'up' : 'down'}">${net >= 0 ? '+' : ''}${net.toLocaleString()}</span>`, `客场净 ${awayNet >= 0 ? '+' : ''}${awayNet.toLocaleString()}（${ffpTopEval?.forecast ? '含预计税费，' : ''}不含奖金交易）`)}
     </div>
     <div class="tabs" role="tablist">
-      ${TABS.map((tab) => `<button class="tab ${ui.clubTab === tab.id ? 'active' : ''}" role="tab" aria-selected="${ui.clubTab === tab.id}" data-club-tab="${tab.id}">${tab.label}</button>`).join('')}
+      ${visibleTabs.map((tab) => `<button class="tab ${ui.clubTab === tab.id ? 'active' : ''}" role="tab" aria-selected="${ui.clubTab === tab.id}" data-club-tab="${tab.id}">${tab.label}</button>`).join('')}
     </div>
     ${body}
   `

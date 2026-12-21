@@ -2331,6 +2331,8 @@ export type GameState = {
   rivalries?: import('./rivalry.ts').ClubRivalry[]
   /** S7 赞助商短期悬赏状态（当前邀约、进行中合约与历史记录）。 */
   sponsorBounty?: import('./sponsor-bounty.ts').SponsorBountyState
+  /** S7 俱乐部教练组 / 助教团（4 大幕后席位与赛季候选市场）。 */
+  staff?: import('./club-staff.ts').ClubStaffState
 }
 
 /** 俱乐部名人堂统计快照（仅统计本俱乐部正式赛：联赛 + 正式赛季杯赛）。 */

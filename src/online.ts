@@ -2363,6 +2363,46 @@ export async function declineSponsorBountyOnline(): Promise<GameState> {
   return data.game
 }
 
+export async function setYouthScoutRegionOnline(region: import('./game/youth-regions.ts').YouthScoutRegionId): Promise<{ game: GameState; cost: number }> {
+  const data = await requestJson<{ ok: true; cost: number; revision: number; game: GameState; serverTime: number }>('/api/youth/scout-region', {
+    method: 'POST',
+    body: JSON.stringify({ region }),
+  })
+  syncServerClock(data.serverTime)
+  onlineState.revision = data.revision
+  return { game: data.game, cost: data.cost }
+}
+
+export async function hireClubStaffOnline(candidateId: string): Promise<{ game: GameState; cost: number }> {
+  const data = await requestJson<{ ok: true; cost: number; revision: number; game: GameState; serverTime: number }>('/api/club/staff/hire', {
+    method: 'POST',
+    body: JSON.stringify({ candidateId }),
+  })
+  syncServerClock(data.serverTime)
+  onlineState.revision = data.revision
+  return { game: data.game, cost: data.cost }
+}
+
+export async function renewClubStaffOnline(role: import('./game/club-staff.ts').StaffRoleId): Promise<{ game: GameState; cost: number }> {
+  const data = await requestJson<{ ok: true; cost: number; revision: number; game: GameState; serverTime: number }>('/api/club/staff/renew', {
+    method: 'POST',
+    body: JSON.stringify({ role }),
+  })
+  syncServerClock(data.serverTime)
+  onlineState.revision = data.revision
+  return { game: data.game, cost: data.cost }
+}
+
+export async function dismissClubStaffOnline(role: import('./game/club-staff.ts').StaffRoleId): Promise<{ game: GameState; buyout: number }> {
+  const data = await requestJson<{ ok: true; buyout: number; revision: number; game: GameState; serverTime: number }>('/api/club/staff/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ role }),
+  })
+  syncServerClock(data.serverTime)
+  onlineState.revision = data.revision
+  return { game: data.game, buyout: data.buyout }
+}
+
 export async function seasonEventActionOnline(
   body: import('./game/events/season-events.ts').SeasonEventActionBody,
   onOutcome?: (outcome: import('./game/events/season-events.ts').SeasonEventActionResult) => void,

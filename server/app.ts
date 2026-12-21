@@ -82,6 +82,8 @@ import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
 import { acceptSponsorBounty, declineSponsorBounty, ensureSponsorBountyOffers } from '../src/game/sponsor-bounty.ts'
 import { evaluateSeasonTycoonTakeovers } from '../src/game/ai-tycoon.ts'
+import { isYouthScoutRegionId, setYouthScoutRegion } from '../src/game/youth-regions.ts'
+import { dismissClubStaff, ensureStaffMarket, hireClubStaff, isStaffRoleId, renewClubStaff } from '../src/game/club-staff.ts'
 import { isPositionFacilityId, positionComplexSnapshot, settlePositionComplex, startPositionWingUpgrade, unlockPositionBuilder } from '../src/game/position-complex.ts'
 import { rosterWageBill } from '../src/game/wages.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
@@ -5730,6 +5732,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         : false
       const boardLocked = syncBoardLockState(account.game)
       ensureSponsorBountyOffers(account.game)
+      ensureStaffMarket(account.game)
       const boardPreviewed = account.game.season.finished
         ? refreshOffseasonBoardPreview(account.game, ownedClubId(account), sharedWorld.teams, getBoardRatings ? getBoardRatings() : boardRatingsByClubId())
         : false
@@ -9287,6 +9290,116 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/youth/scout-region' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) {
+        return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      }
+      const t = now()
+      advanceAccount(account)
+      if (!isYouthScoutRegionId(body.region)) {
+        await sendJson(400, { error: '无效的青训球探大区', revision: account.revision, game: publicGame(account), serverTime: t }, true)
+        return
+      }
+      const staged = structuredClone(account.game)
+      const outcome = setYouthScoutRegion(staged, body.region)
+      if (!outcome.ok) {
+        await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+        return
+      }
+      account.game = staged
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = t
+      pendingAccountCommits.set(account.id, Symbol('youth-scout-region'))
+      persistAccount(account)
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ok: true, cost: outcome.cost, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+      return
+    }
+
+    if (url.pathname === '/api/club/staff/hire' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) {
+        return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      }
+      const t = now()
+      advanceAccount(account)
+      const candidateId = typeof body.candidateId === 'string' ? body.candidateId : ''
+      const staged = structuredClone(account.game)
+      ensureStaffMarket(staged)
+      const outcome = hireClubStaff(staged, candidateId)
+      if (!outcome.ok) {
+        await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+        return
+      }
+      account.game = staged
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = t
+      pendingAccountCommits.set(account.id, Symbol('club-staff-hire'))
+      persistAccount(account)
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ok: true, cost: outcome.cost, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+      return
+    }
+
+    if (url.pathname === '/api/club/staff/renew' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) {
+        return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      }
+      const t = now()
+      advanceAccount(account)
+      if (!isStaffRoleId(body.role)) {
+        await sendJson(400, { error: '无效的教练组席位', revision: account.revision, game: publicGame(account), serverTime: t }, true)
+        return
+      }
+      const staged = structuredClone(account.game)
+      const outcome = renewClubStaff(staged, body.role)
+      if (!outcome.ok) {
+        await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+        return
+      }
+      account.game = staged
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = t
+      pendingAccountCommits.set(account.id, Symbol('club-staff-renew'))
+      persistAccount(account)
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ok: true, cost: outcome.cost, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+      return
+    }
+
+    if (url.pathname === '/api/club/staff/dismiss' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) {
+        return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      }
+      const t = now()
+      advanceAccount(account)
+      if (!isStaffRoleId(body.role)) {
+        await sendJson(400, { error: '无效的教练组席位', revision: account.revision, game: publicGame(account), serverTime: t }, true)
+        return
+      }
+      const staged = structuredClone(account.game)
+      const outcome = dismissClubStaff(staged, body.role)
+      if (!outcome.ok) {
+        await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+        return
+      }
+      account.game = staged
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = t
+      pendingAccountCommits.set(account.id, Symbol('club-staff-dismiss'))
+      persistAccount(account)
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ok: true, buyout: outcome.buyout, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+      return
+    }
+
     if (url.pathname === '/api/season-events/action' && req.method === 'POST') {
       const body = await readJsonBody(req)
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
@@ -10092,6 +10205,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       body.game.predictions = structuredClone(account.game.predictions)
       body.game.sponsorBounty = structuredClone(account.game.sponsorBounty)
       body.game.rivalries = structuredClone(account.game.rivalries)
+      body.game.staff = structuredClone(account.game.staff)
       const serverEco = account.game.economy
       const incomingEco = body.game.economy
       if (incomingEco && serverEco) {

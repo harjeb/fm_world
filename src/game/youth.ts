@@ -9,6 +9,7 @@ import { DETAILED_POSITIONS, DETAILED_TO_POSITION } from './detailed-positions.t
 import { settleCondition } from './condition.ts'
 import { refreshAILineup } from './squad.ts'
 import { youthStars } from './youth-rating.ts'
+import { pickYouthIntakePositions } from './youth-regions.ts'
 
 export const YOUTH_CAPACITY = 8
 export const YOUTH_INITIAL_SIZE = 6
@@ -134,6 +135,10 @@ export type YouthState = {
   matches: YouthMatch[]
   /** 已发放的一次性招募补偿活动 ID 账本（幂等防重发）。 */
   compensations?: Record<string, true>
+  /** S7 全球地区青训球探网选定的派驻大区（缺省 balanced）。 */
+  scoutRegion?: import('./youth-regions.ts').YouthScoutRegionId
+  /** 本赛季已使用过免费切换青训大区的赛季号。 */
+  scoutRegionFreeSeason?: number
 }
 
 const POSITION_ATTRS: Record<DetailedPosition, AttrKey[]> = {
@@ -447,9 +452,8 @@ export function grantS4YouthCompensation(game: GameState, now: number): boolean 
   youth.compensations = { ...youth.compensations, [S4_YOUTH_COMPENSATION_ID]: true }
   return true
 }
-function intakePositions(youth: YouthState, period: number): DetailedPosition[] {
-  return Array.from({ length: YOUTH_INTAKE_SIZE }, (_, i) =>
-    i === 0 ? youth.recruitPosition : INITIAL_POSITIONS[(period + i) % INITIAL_POSITIONS.length])
+function intakePositions(youth: YouthState, period: number, seasonIndex: number): DetailedPosition[] {
+  return pickYouthIntakePositions(youth, period, YOUTH_INTAKE_SIZE, seasonIndex)
 }
 
 export function refreshYouthIntake(game: GameState): void {
@@ -457,9 +461,10 @@ export function refreshYouthIntake(game: GameState): void {
   const intake = youth.intake
   const count = (intake.refreshCount ?? 0) + 1
   const at = youth.startedAt + intake.period * YOUTH_WEEK_MS
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
   const compensation = intake.candidates.filter(candidate => candidate.compensationId && !intake.signed.includes(candidate.player.id))
   const candidates = generateYouthBatch(game, at, `intake-${intake.period}-refresh-${count}`,
-    intakePositions(youth, intake.period), game.economy?.academy ?? 1, true, undefined, compensation)
+    intakePositions(youth, intake.period, seasonIndex), game.economy?.academy ?? 1, true, undefined, compensation)
   intake.candidates = [...compensation, ...candidates]
   intake.refreshCount = count
 }
@@ -1346,7 +1351,8 @@ export function settleYouth(game: GameState, now = Date.now(), options?: SettleY
   if (period > youth.intake.period) {
     const at = youth.startedAt + period * YOUTH_WEEK_MS
     const stageAtIntake = [...youth.facilities].reverse().find(f => f.at <= at)?.stage ?? game.economy?.academy ?? 1
-    const positions = intakePositions(youth, period)
+    const seasonIndex = game.world?.seasonIndex ?? game.season.index
+    const positions = intakePositions(youth, period, seasonIndex)
     const grantDowntimeComp = Boolean(game.shared && !youth.compensations?.[YOUTH_DOWNTIME_COMPENSATION_ID])
     const s4Compensation = youth.intake.candidates.find(candidate => candidate.compensationId === S4_YOUTH_COMPENSATION_ID)
     const candidates = generateYouthBatch(game, now, `intake-${period}`, positions, stageAtIntake, true, grantDowntimeComp ? YOUTH_DOWNTIME_COMPENSATION_ID : undefined)

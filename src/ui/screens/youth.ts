@@ -4,6 +4,7 @@ import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, POSITION_LINES, POSITION_
 import { DAY_MS } from '../../game/calendar.ts'
 import { lineupLockState } from '../../game/season.ts'
 import { S4_YOUTH_COMPENSATION_ID, YOUTH_CAPACITY, YOUTH_FOCUSES, YOUTH_INTAKE_KEEP, YOUTH_WAGE, pendingYouthDowntimeCompensation, youthCA, youthNextIntakeAt, youthPlayer, type YouthMember } from '../../game/youth.ts'
+import { currentYouthScoutRegion, isYouthRegionUnlocked, YOUTH_SCOUT_REGION_ORDER, YOUTH_SCOUT_REGIONS, youthRegionSwitchCost } from '../../game/youth-regions.ts'
 import { isOnlineMode, serverNow } from '../../online.ts'
 import { assetUrl, icon, pageHead, panel, playerPortrait, staffAvatar, tag, youthBadge } from '../components.ts'
 import { esc } from '../format.ts'
@@ -90,9 +91,32 @@ export function renderYouth(): string {
   const remaining = YOUTH_INTAKE_KEEP - youth.intake.signed.length
   const refreshTickets = game.youthRefreshTickets ?? 0
   const called = youth.members.filter(m => m.calledUp).length
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const activeRegion = currentYouthScoutRegion(youth)
+  const switchCost = youthRegionSwitchCost(youth, seasonIndex)
+  const regionsPanel = isYouthRegionUnlocked(seasonIndex)
+    ? panel('全球地区青训球探网', `<p class="hint">各足球流派大区拥有<strong>完全相同的总潜力（PA / CA）期望</strong>，仅改变下期招募苗子的位置分布与球风轮廓。每赛季可免费切换 1 次，额外切换需 ${switchCost > 0 ? switchCost.toLocaleString() : '200,000'} 金币。</p>
+        <div class="youth-regions-grid">${YOUTH_SCOUT_REGION_ORDER.map((id) => {
+          const r = YOUTH_SCOUT_REGIONS[id]
+          const selected = id === activeRegion
+          return `<article class="youth-region-card${selected ? ' is-active' : ''}">
+            <div class="youth-region-head">
+              <b>${esc(r.name)}</b>
+              ${selected ? tag('当前派驻', 'good') : tag(r.styleLabel, 'info')}
+            </div>
+            <p class="youth-region-desc">${esc(r.summary)}</p>
+            <div class="youth-region-bias">${esc(r.positionBias)}</div>
+            <div class="youth-region-foot">${selected
+              ? '<span class="muted small">已生效于下期招募与刷新</span>'
+              : `<button type="button" class="btn small primary" data-action="youth-scout-region" data-region="${esc(id)}">${switchCost === 0 ? '免费派驻' : `切换（${switchCost.toLocaleString()}）`}</button>`}
+            </div>
+          </article>`
+        }).join('')}</div>`, { aside: tag(`当前：${YOUTH_SCOUT_REGIONS[activeRegion].name}`, 'good') })
+    : ''
   return `${pageHead({ kicker: 'YOUTH ACADEMY', title: '青训', sub: '发现苗子，塑造位置，培养属于俱乐部的未来。', actions: '<button class="btn ghost" data-nav="shop">前往商店兑换青训指导</button>', banner: assetUrl('assets/banners/banner-youth.webp'), bannerPosition: '78% 58%', accent: '#4fd08a' })}
     <div class="youth-overview"><div><span>在营人数</span><b>${youth.members.length}<small> / ${YOUTH_CAPACITY}</small></b></div><div><span>临时征召</span><b>${called}</b></div><div><span>本期可签</span><b>${youth.intake.period > 0 || youth.intake.refreshCount || refreshTickets > 0 ? Math.max(0, remaining) : 0}</b></div><div><span>下一期招募</span><b class="youth-countdown">${duration(youthNextIntakeAt(game) - now)}</b></div></div>
     ${panel('在营球员', `<p class="hint">按「位置＋重点能力」自动培养，每 24 小时结算一次，离线同样成长。修改方向从下个培养周期生效。星级为青训基础能力与潜力评价，18 岁所在赛季结束后停止成长。普通培养不保证兑现全部潜力；使用特级指导后，留营到期必达潜力上限。</p>${lockNotice ? `<p class="hint">${lockNotice}</p>` : ''}<div class="youth-grid">${youth.members.map(m => memberCard(m, now, !!lockNotice)).join('') || '<p class="hint">青训营暂无球员，等待下期招募。解约不会自动补发新人。</p>'}</div>`)}
+    ${regionsPanel}
     ${panel('本期招募', `${pendingYouthDowntimeCompensation(game) ? `<div class="banner gold">${icon('star', 16)}<b>服务器宕机补偿 · 下期青训保底 5★ 即战力</b><span>下期招募将额外保底出现 1 名 <b>17 岁 · 5★ 即战力</b> 的定向新星（位置严格按下方「下期重点寻找」生成，下赛季可直接征召上场），请在刷新前选好心仪位置。</span></div>` : ''}<div class="youth-recruit">${staffAvatar('youth-director', 40, '青训总监')}<label>下期重点寻找<select id="youth-recruit-position">${positionOptions(youth.recruitPosition)}</select></label><button class="btn" data-action="youth-recruit_position">保存招募方向</button></div><div class="youth-recruit">
       ${tag(`青训招募刷新券 ${refreshTickets} 张`, 'info')}
       <button class="btn" data-action="youth-refresh_intake" ${refreshTickets > 0 && remaining > 0 ? '' : 'disabled'}>使用刷新券</button>

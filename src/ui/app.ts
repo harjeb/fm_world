@@ -150,6 +150,8 @@ import { isPositionFacilityId, nextPositionBuilderCost, POSITION_FACILITIES, pos
 import { rosterWageBill } from '../game/wages.ts'
 import { BOARD_AMBITION_META, BOARD_FOCUS_META, BOARD_WAGE_SLIDER_ROUNDS, adjustBoardBudgetSlider, chooseBoardAmbition, chooseBoardFocus, isBoardAmbition, isBoardFocus, isBoardTier, requestExtraTransferBudget } from '../game/board.ts'
 import { acceptSponsorBounty, declineSponsorBounty, ensureSponsorBountyOffers } from '../game/sponsor-bounty.ts'
+import { isYouthScoutRegionId, setYouthScoutRegion, YOUTH_SCOUT_REGIONS } from '../game/youth-regions.ts'
+import { dismissClubStaff, ensureStaffMarket, hireClubStaff, isStaffRoleId, renewClubStaff, STAFF_ROLE_META } from '../game/club-staff.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, executeFfpComplianceReset, ffpClubContext, payFfpTaxArrears, resolveFfpRegistration, resolveRegisteredIds, setFfpRegistration } from '../game/ffp.ts'
 import { directSignRegularFreeAgent, leadingBid, placeProxyBid, type Auction, type AuctionResult } from '../game/auction.ts'
 import { bestMarketValue, buyFreeAgent, cancelListing, clubSaleTerms, freeAgentAsking, listPlayer, releasePlayer, renewContract, signWorldClubPlayer, signFreeAgent, suggestedPrice } from '../game/market.ts'
@@ -159,7 +161,7 @@ import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, star
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../game/transfer-selling.ts'
 import { exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, payTransferDebtArrears, recallLoanOutPlayer } from '../game/transfer-contracts-loans.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { OnlineUncertainError, acceptSponsorBountyOnline, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, cancelPlayerListingOnline, counterOfferOnline, declineSponsorBountyOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, listPlayerOnMarketOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, payTransferDebtArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, unlockPositionBuilderOnline, upgradeFacilityOnline, upgradePositionWingOnline } from '../online.ts'
+import { OnlineUncertainError, acceptSponsorBountyOnline, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, cancelPlayerListingOnline, counterOfferOnline, declineSponsorBountyOnline, directSignOnline, dismissClubStaffOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, hireClubStaffOnline, listPlayerOnMarketOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, payTransferDebtArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, renewClubStaffOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, setYouthScoutRegionOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, unlockPositionBuilderOnline, upgradeFacilityOnline, upgradePositionWingOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { TRANSFER_SOLIDARITY_TAX_RATE, UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -4145,6 +4147,78 @@ document.addEventListener('click', async (event) => {
       declineSponsorBounty(game)
       persist()
       showNotice('已婉拒本轮赞助商悬赏邀约。')
+      break
+    }
+    case 'youth-scout-region': {
+      const region = actionEl.dataset.region
+      if (!isYouthScoutRegionId(region)) break
+      const label = YOUTH_SCOUT_REGIONS[region].name
+      if (isOnlineMode()) {
+        try {
+          const { game: next, cost } = await setYouthScoutRegionOnline(region)
+          applyOnlineGame(next, cost > 0 ? `已派驻青训球探网至「${label}」（花费 ${cost.toLocaleString()} 金币）。` : `已免费派驻青训球探网至「${label}」。`)
+        } catch (failure) {
+          showNotice(failure instanceof Error ? failure.message : '切换青训大区失败')
+        }
+        break
+      }
+      const outcome = setYouthScoutRegion(game, region)
+      if (outcome.ok) persist()
+      showNotice(outcome.ok
+        ? (outcome.cost > 0 ? `已派驻青训球探网至「${label}」（花费 ${outcome.cost.toLocaleString()} 金币）。` : `已免费派驻青训球探网至「${label}」。`)
+        : outcome.error)
+      break
+    }
+    case 'staff-hire': {
+      const candidateId = actionEl.dataset.candidateId ?? ''
+      if (!candidateId) break
+      if (isOnlineMode()) {
+        try {
+          const { game: next, cost } = await hireClubStaffOnline(candidateId)
+          applyOnlineGame(next, `签约成功，已支付 ${cost.toLocaleString()} 金币，加成立即生效。`)
+        } catch (failure) {
+          showNotice(failure instanceof Error ? failure.message : '签约教练失败')
+        }
+        break
+      }
+      ensureStaffMarket(game)
+      const outcome = hireClubStaff(game, candidateId)
+      if (outcome.ok) persist()
+      showNotice(outcome.ok ? `已签约 ${STAFF_ROLE_META[outcome.staff.role].title}「${outcome.staff.name}」，花费 ${outcome.cost.toLocaleString()} 金币。` : outcome.error)
+      break
+    }
+    case 'staff-renew': {
+      const role = actionEl.dataset.role
+      if (!isStaffRoleId(role)) break
+      if (isOnlineMode()) {
+        try {
+          const { game: next, cost } = await renewClubStaffOnline(role)
+          applyOnlineGame(next, `已续约 ${STAFF_ROLE_META[role].title} 1 个赛季（花费 ${cost.toLocaleString()} 金币）。`)
+        } catch (failure) {
+          showNotice(failure instanceof Error ? failure.message : '续约失败')
+        }
+        break
+      }
+      const outcome = renewClubStaff(game, role)
+      if (outcome.ok) persist()
+      showNotice(outcome.ok ? `已续约 ${STAFF_ROLE_META[role].title}「${outcome.staff.name}」至 S${outcome.staff.expiresSeason}（花费 ${outcome.cost.toLocaleString()} 金币）。` : outcome.error)
+      break
+    }
+    case 'staff-dismiss': {
+      const role = actionEl.dataset.role
+      if (!isStaffRoleId(role)) break
+      if (isOnlineMode()) {
+        try {
+          const { game: next, buyout } = await dismissClubStaffOnline(role)
+          applyOnlineGame(next, `已解约 ${STAFF_ROLE_META[role].title}，支付违约金 ${buyout.toLocaleString()} 金币。`)
+        } catch (failure) {
+          showNotice(failure instanceof Error ? failure.message : '解约失败')
+        }
+        break
+      }
+      const outcome = dismissClubStaff(game, role)
+      if (outcome.ok) persist()
+      showNotice(outcome.ok ? `已解约 ${STAFF_ROLE_META[role].title}，支付违约金 ${outcome.buyout.toLocaleString()} 金币。` : outcome.error)
       break
     }
     case 'board-choose-focus': {

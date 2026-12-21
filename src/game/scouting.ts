@@ -7,6 +7,7 @@ import { NATURAL_STAR_POSITIONS } from './data/natural-star-positions.ts'
 import { createPlayerFromSeed, seedById } from './data/players.ts'
 import { mainDetailedPosition, POSITION_LINE_OF } from './detailed-positions.ts'
 import { activeFacilityStage, analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from './economy.ts'
+import { staffScoutingTimeMultiplier } from './club-staff.ts'
 import { hiddenPotentialSummary, personalHiddenCeilingsOf, type HiddenPotentialSummary } from './hidden-ceilings.ts'
 import { basePlayerMarketValue } from './pricing.ts'
 import { initialDisplayCA } from './rating.ts'
@@ -473,7 +474,7 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
   if (!config) return fail('球探等级无效')
   if (!game || !Number.isSafeInteger(game.seed) || !Array.isArray(game.roster)) return fail('存档无效')
   const gameDayMs = game.season?.gameDayMs ?? GAME_DAY_MS
-  const durationMs = Math.round(config.days * gameDayMs)
+  const durationMs = Math.max(1, Math.round(config.days * gameDayMs * staffScoutingTimeMultiplier(game)))
   if (!Number.isSafeInteger(gameDayMs) || gameDayMs <= 0 || durationMs <= 0 || !Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(now + durationMs)) return fail('时间无效')
   if (!player || typeof player.id !== 'string' || !player.id.trim() || typeof player.name !== 'string' || !player.attrs || !player.positions) return fail('球员无效')
   if (game.roster.some(own => own.id === player.id)) return fail('不能考察本队球员')
@@ -567,7 +568,7 @@ export function startScoutExpedition(
   if (!expConfig || !scoutConfig) return fail('球探等级无效')
   if (!game || !Number.isSafeInteger(game.seed) || !Array.isArray(game.roster)) return fail('存档无效')
   const gameDayMs = game.season?.gameDayMs ?? GAME_DAY_MS
-  const durationMs = Math.round(expConfig.days * gameDayMs)
+  const durationMs = Math.max(1, Math.round(expConfig.days * gameDayMs * staffScoutingTimeMultiplier(game)))
   const windowMs = scoutExpeditionWindowMs(gameDayMs)
   if (
     !Number.isSafeInteger(gameDayMs) ||
