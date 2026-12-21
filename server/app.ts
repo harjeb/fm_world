@@ -1090,6 +1090,24 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   if (backfilledTemperatureEnvs > 0) {
     console.info(`已为 S${sharedWorld.world.seasonIndex} 存量赛程补齐球场气温数据：${backfilledTemperatureEnvs} 个轮次`)
   }
+  // 同步各玩家存档的 season.environmentPlan（pullSharedWorld 之前未同步该字段，导致首页与赛程页仍读取旧无气温快照）。
+  let syncedAccountTempPlans = 0
+  for (const account of db.accounts) {
+    const season = account.game?.season
+    if (!season || season.index !== sharedWorld.world.seasonIndex) continue
+    const ownDiv = sharedWorld.world.divisions.find((d) => d.divisionId === season.divisionId)
+    if (!ownDiv?.environmentPlan || ownDiv.environmentPlan.seasonIndex !== season.index) continue
+    if (!season.environmentPlan || season.environmentPlan.rounds.some((env) => typeof env?.temperature !== 'number')) {
+      season.environmentPlan = structuredClone(ownDiv.environmentPlan)
+      account.revision++
+      account.updatedAt = now()
+      persistAccount(account)
+      syncedAccountTempPlans++
+    }
+  }
+  if (syncedAccountTempPlans > 0) {
+    console.info(`已同步 ${syncedAccountTempPlans} 个账号的 S${sharedWorld.world.seasonIndex} 球场气温计划`)
+  }
   const reconciledStars = starAudit.syncedClubStars > 0 || starAudit.recoveredStars > 0 || releasedReserveStars > 0 || backfilledTemperatureEnvs > 0
   // 以前 AI 买进来的球员没排进首发（只修“不合法”的阵容），一直坐在名单外：无主的 AI 球队按名单重排一次。
   // 有教练的球队阵容是教练自己排的，不动；同时确保所有全服球队（含历史 AI 球队）球衣号码唯一且 AI 无 0 号。
@@ -2792,6 +2810,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     sync.worldVer = sharedWorldVersion
     sync.marketVer = market.version
     sync.worldSeason = sharedWorld.world.seasonIndex
+    const syncSeasonEnvPlan = (ownDiv: WorldState['divisions'][number] | undefined): boolean => {
+      if (!ownDiv?.environmentPlan || ownDiv.environmentPlan.seasonIndex !== account.game.season.index) return false
+      if (deepEqual(account.game.season.environmentPlan, ownDiv.environmentPlan)) return false
+      account.game.season.environmentPlan = structuredClone(ownDiv.environmentPlan)
+      return true
+    }
     if (deepEqual(account.game.world, canonical)) {
       // 内容一致但引用未共享时直接切至共享只读世界快照（不增加 revision、不触发额外落盘）。
       const ownDiv = canonical.divisions.find((item) => item.divisionId === account.game.season.divisionId)
@@ -2799,12 +2823,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ownDiv.fixtures = account.game.season.fixtures
       }
       account.game.world = canonical
-      return false
+      return syncSeasonEnvPlan(ownDiv)
     }
     const ownDiv = canonical.divisions.find((item) => item.divisionId === account.game.season.divisionId)
     if (ownDiv && ownDiv.index === account.game.season.index && ownDiv.round === account.game.season.round && !account.game.activeMatch?.context.isLeague) {
       ownDiv.fixtures = account.game.season.fixtures
     }
+    syncSeasonEnvPlan(ownDiv)
     account.game.world = canonical
     return true
   }
