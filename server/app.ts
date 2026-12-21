@@ -186,6 +186,7 @@ import {
   deleteScoutExpedition,
   visibleScoutExpeditions,
 } from '../src/game/scouting.ts'
+import { backfillWorldTemperatureEnvironments } from '../src/game/match/official-environment.ts'
 import { migrateLivePlayerPositions, migratePositionProfiles, preservePositionProfiles } from '../src/game/position-profile-migration.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_LIMIT, CHAT_MENTION_SUGGESTIONS, chatMentionTokens, chatUsernameKey, isChatAssistantName, isChatClubMentionName, isChatMentionQuery, isChatUsername, matchChatMentionNames, type ChatMention, type ChatMentionMatch } from '../src/game/chat-mentions.ts'
 import { createChatAssistant, type ChatLlmConfig } from './chat-assistant.ts'
@@ -1085,7 +1086,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
     }
   }
-  const reconciledStars = starAudit.syncedClubStars > 0 || starAudit.recoveredStars > 0 || releasedReserveStars > 0
+  const backfilledTemperatureEnvs = backfillWorldTemperatureEnvironments(sharedWorld.world, sharedWorld.seed)
+  if (backfilledTemperatureEnvs > 0) {
+    console.info(`已为 S${sharedWorld.world.seasonIndex} 存量赛程补齐球场气温数据：${backfilledTemperatureEnvs} 个轮次`)
+  }
+  const reconciledStars = starAudit.syncedClubStars > 0 || starAudit.recoveredStars > 0 || releasedReserveStars > 0 || backfilledTemperatureEnvs > 0
   // 以前 AI 买进来的球员没排进首发（只修“不合法”的阵容），一直坐在名单外：无主的 AI 球队按名单重排一次。
   // 有教练的球队阵容是教练自己排的，不动；同时确保所有全服球队（含历史 AI 球队）球衣号码唯一且 AI 无 0 号。
   let repairedTeamNumbers = false
