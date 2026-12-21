@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.5.6'
+export const APP_VERSION = 'v1.5.7'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,32 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.5.7',
+    date: '2026-12-21',
+    headline: '比赛日替补席扩容至 9 人，并同步优化球星位置分布与比赛环境展示',
+    summary: '比赛日替补人数上限从 7 人提升至 9 人，与现代足坛主流赛事接轨；同时补强自由市场边后卫供给并完善比赛日气温展示。',
+    items: [
+      {
+        badge: '阵容排兵',
+        tone: 'good',
+        title: '比赛日替补席由 7 人扩容至 9 人',
+        desc: '联赛、杯赛、经典杯与巡回赛的比赛日替补人数上限统一提升至 9 人，排阵页面与接口同步支持；最低大名单要求保持 18 人不变，不影响现有阵容正常参赛与转会。',
+      },
+      {
+        badge: '比赛环境',
+        tone: 'gold',
+        title: '补全当前赛季比赛日气温信息展示',
+        desc: '修复部分赛程未显示比赛日气温的问题，现在可在赛程与赛前界面正常查看各轮天气与气温情况。',
+      },
+      {
+        badge: '球星市场',
+        tone: 'gold',
+        title: '优化球星位置分布，增加边后卫选择',
+        desc: '调整部分球星的天然位置分布，提升左后卫与右后卫供给，缓解转会市场边后卫紧缺情况。',
+      },
+    ],
+  },
   {
     version: 'v1.5.6',
     date: '2026-12-20',

@@ -27,6 +27,7 @@ import { ROLES, rolesForSlot } from '../../game/data/roles.ts'
 import { caOf } from '../../game/ca.ts'
 import { effectiveSlotPosition, mainDetailedPosition } from '../../game/detailed-positions.ts'
 import { isValidSlotPosition, PITCH_POSITIONS, type PitchPosition } from '../../game/pitch-zones.ts'
+import { BENCH_SIZE } from '../../game/squad.ts'
 import { emptyAutoSubs, sanitizeAutoSubPlan } from '../../game/match/management.ts'
 import { autoFillLineup, movePlayer, setSlotPitchPosition, setSlotPosition, setSlotPreference, slotPosition } from '../../game/squad.ts'
 import { PREFERENCE_LEVELS, PREFERENCE_META, effectivePreferenceValue, preferenceLevelLabel, preferenceLimits, rolePreferenceKeys } from '../../game/action-preferences.ts'
@@ -126,7 +127,7 @@ export function changeClassicCupDraft(target: { dataset: { classicField?: string
     const oldId = starter?.playerId
     const onBench = lineup.bench.includes(value)
     movePlayer(team.players, lineup, value, { slotId })
-    if (oldId && !onBench && !lineup.starters.some(p => p.playerId === oldId) && lineup.bench.length < 7) lineup.bench.push(oldId)
+    if (oldId && !onBench && !lineup.starters.some(p => p.playerId === oldId) && lineup.bench.length < BENCH_SIZE) lineup.bench.push(oldId)
   } else if (kind === 'bench') movePlayer(team.players, lineup, value, { benchIndex: Number(slotId) })
   else if (kind === 'role' && starter) starter.role = value as RoleId
   else if (kind === 'style' && isStyleId(value)) {
@@ -358,7 +359,7 @@ function lineupEditor(view: ClassicCupView): string {
       <header class="tac-bar"><div class="seg" role="group" aria-label="活动阵型">${FORMATION_LIST.filter(item => !item.legacy).map(item => `<button type="button" class="${lineup.formationId === item.id ? 'active' : ''}" aria-pressed="${lineup.formationId === item.id}" data-action="classic-formation" data-formation="${item.id}" title="${esc(item.desc)}"${dis}>${esc(item.label)}</button>`).join('')}</div></header>
       <div class="tac-style-bar"><div class="tac-style-pick"><label class="tac-style-label" for="classic-style">战术风格</label><select id="classic-style" class="compact tac-style-select" data-classic-field="style"${dis}>${Object.values(STYLES_REV3).map(item => option(item.id, lineup.tacticalStyle ?? 'blank', item.name)).join('')}</select></div><div class="tac-style-meta"><span class="tac-style-tagline">${esc(style.tagline)}</span><span class="tac-style-tradeoff"><b class="good-text">优</b> ${esc(style.pros)} · <b class="warn-text">忌</b> ${esc(style.cons)}</span></div></div>
       <div class="tac-style-bar tac-plan-bar"><div class="tac-style-pick"><label class="tac-style-label" for="classic-plan">下场计划</label><select id="classic-plan" class="compact tac-style-select" data-classic-field="plan"${dis}>${MATCH_PLAN_LIST.map(p => option(p.id, lineup.matchPlan ?? 'standard', p.name)).join('')}</select></div><div class="tac-style-meta"><span class="tac-style-tagline">${esc(activePlan.tagline)}</span><span class="tac-style-tradeoff">${esc(activePlan.triggerSummary)}</span></div></div>
-      <div class="tac-body"><aside class="tac-plan">${instructions}<section class="tac-phase"><h3>阵型特点</h3><p class="hint flat">${esc(f.desc)}</p></section></aside><div class="tac-pitch">${visualBoard(team, lineup, entry, disabled)}${playerEditor}<p class="hint flat">点击球衣选中球员；球衣下方可直接调整职责与首发。体能、黄牌、伤停只在本活动内生效。</p></div><aside class="tac-bench"><h3>替补 <small>${lineup.bench.length} / 7</small></h3>${benchCards}</aside></div>
+      <div class="tac-body"><aside class="tac-plan">${instructions}<section class="tac-phase"><h3>阵型特点</h3><p class="hint flat">${esc(f.desc)}</p></section></aside><div class="tac-pitch">${visualBoard(team, lineup, entry, disabled)}${playerEditor}<p class="hint flat">点击球衣选中球员；球衣下方可直接调整职责与首发。体能、黄牌、伤停只在本活动内生效。</p></div><aside class="tac-bench"><h3>替补 <small>${lineup.bench.length} / ${BENCH_SIZE}</small></h3>${benchCards}</aside></div>
     </section></div><div class="tac-side">${bench}${panel('球员', teamStatusTable(team, lineup, entry))}</div></div>
   </section>`
 }

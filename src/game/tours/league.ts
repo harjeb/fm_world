@@ -1,7 +1,7 @@
 import { SSS_LEGEND_TEAMS } from '../data/legend-teams.ts'
 import { legendTeamById } from '../legend.ts'
 import { splitSeed } from '../rng.ts'
-import { autoFillLineup } from '../squad.ts'
+import { autoFillLineup, BENCH_SIZE } from '../squad.ts'
 import type { Player } from '../types.ts'
 import type { TourGame as GameState } from './model.ts'
 import { requireTour, type FixtureResult, type League } from './model.ts'
@@ -76,7 +76,7 @@ export function registerLeague(
   if (source.starters.every((s) => selection.includes(s.playerId))) {
     lineup.starters = structuredClone(source.starters)
     const subs = selected.map((p) => p.id).filter((id) => !lineup.starters.some((s) => s.playerId === id))
-    lineup.bench = [...new Set([...source.bench.filter((id) => subs.includes(id)), ...subs])].slice(0, 7)
+    lineup.bench = [...new Set([...source.bench.filter((id) => subs.includes(id)), ...subs])].slice(0, BENCH_SIZE)
   }
   lineup.tacticalStyle = source.tacticalStyle
   lineup.tacticalInstructions = structuredClone(source.tacticalInstructions)

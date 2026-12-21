@@ -6,7 +6,7 @@ import { recordMatchDiscipline } from '../discipline.ts'
 import { FORMATIONS } from '../data/formations.ts'
 import { emptyAutoSubs, validateAutoSubPlan } from '../match/management.ts'
 import { derivedRng, splitSeed } from '../rng.ts'
-import { autoFillLineup, validateLineup } from '../squad.ts'
+import { autoFillLineup, BENCH_SIZE, validateLineup } from '../squad.ts'
 import { isMatchPlanId } from '../pes/match-plan.ts'
 import { isStyleId, legacyTacticsFromInstructions, tryValidateInstructions } from '../pes/tactics.ts'
 import { validateBackupTactics, validateMatchPlanRules } from '../pes/tactical-plan.ts'
@@ -183,7 +183,7 @@ export function applyClassicCupAction(cup: ClassicCup, coachId: string, raw: unk
   const mapObject = (item: unknown): boolean => item === undefined || (!!item && typeof item === 'object' && !Array.isArray(item))
   if (!mapObject(source.slotPositions) || !mapObject(source.slotPreferences)) return fail('位置或行动偏好无效')
   if (source.starters.some(p => typeof p.slotId !== 'string' || typeof p.playerId !== 'string' || typeof p.role !== 'string')
-    || source.bench.length > 7 || source.bench.some(id => typeof id !== 'string')) return fail('球员或槽位无效')
+    || source.bench.length > BENCH_SIZE || source.bench.some(id => typeof id !== 'string')) return fail('球员或槽位无效')
   const lineup: Lineup = {
     formationId: source.formationId, starters: source.starters.map(({ slotId, playerId, role }) => ({ slotId, playerId, role })), bench: [...source.bench],
     tactics: legacyTacticsFromInstructions(instructions.value), tacticalInstructions: instructions.value,

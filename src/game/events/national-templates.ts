@@ -4,6 +4,7 @@ import { buildHistoricTeam } from '../legend.ts'
 import { playerAppearanceId } from '../appearance.ts'
 import { styleByRevision, legacyTacticsFromInstructions, cloneInstructions, type StyleId } from '../pes/tactics.ts'
 import type { AITeam, ElevenFormationId, Position, StyleId as PlayerStyle } from '../types.ts'
+import { BENCH_SIZE } from '../squad.ts'
 import { NATIONAL_2002_NAMES } from './national-2002-names.ts'
 
 export const NATIONAL_TEMPLATES = {
@@ -49,7 +50,7 @@ export function nationalTeam(templateId: NationalTemplateId, entryId: string): A
     }
     template = buildHistoricTeam(descriptor, positions.length)
     const starters = new Set(template.lineup.starters.map(p => p.playerId))
-    template.lineup.bench = template.players.filter(p => !starters.has(p.id)).slice(0, 7).map(p => p.id)
+    template.lineup.bench = template.players.filter(p => !starters.has(p.id)).slice(0, BENCH_SIZE).map(p => p.id)
     for (const p of template.players) p.appearanceId = playerAppearanceId(p)
     const realNames = NATIONAL_2002_NAMES[templateId]
     if (!realNames || realNames.length !== template.players.length) throw new Error(`Invalid 2002 roster: ${templateId}`)

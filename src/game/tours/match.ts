@@ -1,7 +1,7 @@
 import type { AITeam, Player, MatchContext } from '../types.ts'
 import { FORMATION_LIST, FORMATIONS } from '../data/formations.ts'
 import { splitSeed } from '../rng.ts'
-import { autoFillLineup, validateLineup } from '../squad.ts'
+import { autoFillLineup, BENCH_SIZE, validateLineup } from '../squad.ts'
 import { MatchEngine } from '../match/engine.ts'
 import { LOGIC_MATCH_SECONDS } from '../match/time.ts'
 import { matchConditionLoss } from '../condition.ts'
@@ -91,14 +91,14 @@ export function arrangeTour(run: BaseTour, a?: TourAction) {
     next.starters = structuredClone(prev.starters)
     next.bench = [...new Set([...prev.bench, ...next.bench, ...players.map((p) => p.id)])]
       .filter((id) => valid.has(id) && !current.includes(id))
-      .slice(0, 7)
+      .slice(0, BENCH_SIZE)
   }
   if (a?.lineup !== undefined) {
     const ids = a.lineup
     requireTour(
       Array.isArray(ids) &&
         ids.length >= 11 &&
-        ids.length <= 18 &&
+        ids.length <= 11 + BENCH_SIZE &&
         ids.every((id) => valid.has(id)) &&
         new Set(ids).size === ids.length,
       '出场名单重复或含有伤停球员',
