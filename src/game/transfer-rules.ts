@@ -23,6 +23,7 @@ import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { AI_MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { GAME_DAY_MS, HOUR_MS, KICKOFF_UTC_HOURS, freeMarketDayIndex } from './calendar.ts'
+import { tycoonExtraSigningQuota } from './ai-tycoon.ts'
 
 /** S1–S3 赛季里 AI 俱乐部一赛季最多买进几个人（竞拍、直接签自由球员、挖人都算）。 */
 export const AI_SEASON_BUY_LIMIT = 5
@@ -862,12 +863,13 @@ export function aiDailyBuysLeft(
 
 /** 还能买几个人（同时受整季 / S5+ 半程与每日 3 人限制约束；pending = 正领先竞拍等在途占用）。 */
 export function aiBuysLeft(
-  state: Pick<AIClubState, 'transfers'> | undefined,
+  state: Pick<AIClubState, 'transfers' | 'tycoon'> | undefined,
   season: number,
   pending = 0,
   options?: AIBuyCheckOptions,
 ): number {
-  const periodLeft = aiPeriodBuysLeft(state, season, pending, options?.round, options)
+  const tycoonExtra = tycoonExtraSigningQuota(state, season)
+  const periodLeft = aiPeriodBuysLeft(state, season, pending, options?.round, options) + tycoonExtra
   if (options?.ignoreDaily) return periodLeft
   const day = options?.day ?? aiBuyDayOf()
   const dailyLeft = aiDailyBuysLeft(state, pending, day, season)

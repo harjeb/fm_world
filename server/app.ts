@@ -81,6 +81,7 @@ import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
 import { acceptSponsorBounty, declineSponsorBounty, ensureSponsorBountyOffers } from '../src/game/sponsor-bounty.ts'
+import { evaluateSeasonTycoonTakeovers } from '../src/game/ai-tycoon.ts'
 import { isPositionFacilityId, positionComplexSnapshot, settlePositionComplex, startPositionWingUpgrade, unlockPositionBuilder } from '../src/game/position-complex.ts'
 import { rosterWageBill } from '../src/game/wages.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
@@ -2304,6 +2305,35 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (team && releaseDepthSurplus(team, state, club, market.pool, serverSeason(), round)) releases++
       if (syncClubLiveTactics(club, team)) changed = true
       if (`${state.economy.balance}|${state.trained}|${state.upgrades}` !== before) changed = true
+    }
+    const tycoonEvents = evaluateSeasonTycoonTakeovers({
+      world: sharedWorld.world,
+      aiClubs: book,
+      round,
+      seed: sharedWorld.seed,
+      ownedClubIds: new Set(Object.keys(sharedWorld.owners)),
+    })
+    if (tycoonEvents.length > 0) {
+      changed = true
+      sharedWorld.world.newsEditions ??= {}
+      for (const ev of tycoonEvents) {
+        const grantWan = Math.round(ev.takeover.grantAmount / 10_000).toLocaleString()
+        const edition = (sharedWorld.world.newsEditions[ev.divisionId] ??= {
+          season: sharedWorld.world.seasonIndex,
+          round,
+          matches: [],
+          transfers: [],
+        })
+        edition.transfers = [
+          {
+            title: `重磅收购！${ev.takeover.sponsorName}正式入驻${ev.clubName}`,
+            angle: '财团突发',
+            detail: `${ev.takeover.sponsorName}完成对${ev.clubName}的战略注资，一次性注入 ${grantWan} 万金币用于引援与基建升级（蜜月期持续至 S${ev.takeover.expiresSeason} 末，仍须遵守 FFP 薪资帽规则）。`,
+            at,
+          },
+          ...(edition.transfers ?? []),
+        ].slice(0, 8)
+      }
     }
     if (sharedWorld.world.seasonIndex >= FFP_START_SEASON) {
       const dMap = ffpDeductionsForTable(sharedWorld.world.ffpDeductionsByClub)

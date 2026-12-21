@@ -11,6 +11,7 @@
  */
 import type { AIClubState, AITeam, DetailedPosition, GameState, Player, TierId, TransferOffer } from './types.ts'
 import { recordTransfer } from './transfer-news.ts'
+import { tycoonWillingnessMultiplier } from './ai-tycoon.ts'
 import { analyzeAIDepth } from './ai-depth.ts'
 import { PLAYABLE_PROFICIENCY, caOf } from './ca.ts'
 import { detailedPositionValue, mainDetailedPosition } from './detailed-positions.ts'
@@ -608,7 +609,9 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
         if (price > aiMaxBid(buyer.state, buyer.tier, value, context.committedFunds + (buyer.committed ?? 0))) continue
       } else if (!aiBidFor({ state: buyer.state, tier: buyer.tier, player, squad: context.projected,
         depth: context.depth, get squadStats() { return context.squadStats }, value, minimum: price, committed: context.committedFunds + (buyer.committed ?? 0), buysLeft: context.buysLeft(player), priority })) continue
-      const aiMaxWillingness = Math.min(Number.isFinite(maxCap) ? maxCap : roundPrice(price * 1.12), Math.max(price, roundPrice(price * 1.12)))
+      const tycoonMult = tycoonWillingnessMultiplier(buyer.state, season)
+      const baseMax = roundPrice(price * 1.12 * tycoonMult)
+      const aiMaxWillingness = Math.min(Number.isFinite(maxCap) ? maxCap : baseMax, Math.max(price, baseMax))
       const isGapFill = priority === 'starter' || priority === 'backup' || context.depth.missing > 0
       const offer: TransferOffer = {
         id, clubId: buyer.id, clubName: buyer.name, tier: buyer.tier,

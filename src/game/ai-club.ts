@@ -51,6 +51,7 @@ import { AI_TARGET_SQUAD, FULL_SQUAD, refreshAILineup } from './squad.ts'
 import { cachedOwnerlessTeams } from './world.ts'
 import { aiBuyDayForRound, aiBuysLeft, aiPeriodBuysLeft, aiSaleReplacementCreditsOf, aiUntouchableIds, collectAIOfferCommitments, noteAIBuy } from './transfer-rules.ts'
 import { aiAvailabilityFromGame } from './ai-competitiveness.ts'
+import { evaluateSeasonTycoonTakeovers } from './ai-tycoon.ts'
 import { aiRecruitmentContext, rankAIRecruitmentCandidates, type AIRecruitmentPriority } from './ai-recruitment.ts'
 import { aiOfferCommitments } from './ai-transfer-commitments.ts'
 import { simulateAITrainingRound } from './ai-training.ts'
@@ -1860,6 +1861,12 @@ export function advanceAIClubs(
     const seed = splitSeed(game.seed, `ai-advance-${club.id}-${game.season?.round ?? 1}-${rounds}`)
     advanceAIClub(state, club, team, rounds, seed, !!own, game.world.seasonIndex, game.seed, game.world, game.season?.round ?? 1, committed.get(club.id) ?? 0)
   }
+  evaluateSeasonTycoonTakeovers({
+    world: game.world,
+    aiClubs: book,
+    round: game.season?.round ?? 1,
+    seed: game.seed,
+  })
   return true
 }
 

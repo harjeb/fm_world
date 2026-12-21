@@ -271,7 +271,16 @@ export function styledClubName(id: string | undefined, name: string, own = false
   const attrs = clubTitleTip(look) || legendAttrs
   const className = style?.className ?? (legendAttrs ? 'club-name-rainbow' : own ? 'own-name' : '')
   const nameHtml = className || attrs ? `<span class="${className}"${attrs}>${esc(name)}</span>` : esc(name)
-  return `${nameHtml}${clubCrossTrophy(id)}`
+  return `${nameHtml}${tycoonMark(id)}${clubCrossTrophy(id)}`
+}
+
+export function tycoonMark(id: string | undefined): string {
+  if (!id || id === PLAYER_TEAM_ID) return ''
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const tycoon = game.aiClubs?.[id]?.tycoon
+  if (!tycoon || seasonIndex < tycoon.startedSeason || seasonIndex > tycoon.expiresSeason) return ''
+  const grantWan = Math.round(tycoon.grantAmount / 10_000).toLocaleString()
+  return `<span class="tycoon-badge" title="${esc(`${tycoon.sponsorName}入驻注资 ${grantWan} 万，蜜月期至 S${tycoon.expiresSeason} 末`)}">财团</span>`
 }
 
 function legendNameStyle(tier: 'SS' | 'SSS'): string {

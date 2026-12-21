@@ -1,0 +1,72 @@
+import { describe, expect, it } from 'vitest'
+import { createWorldGame } from '../src/game/world.ts'
+import { seedAIClubs } from '../src/game/ai-club.ts'
+import { aiBuysLeft } from '../src/game/transfer-rules.ts'
+import {
+  evaluateSeasonTycoonTakeovers,
+  isTycoonActive,
+  pruneExpiredTycoons,
+  TYCOON_EXTRA_SIGNING_QUOTA,
+  TYCOON_GRANT_BY_TIER,
+  TYCOON_WILLINGNESS_MULTIPLIER,
+  tycoonWillingnessMultiplier,
+} from '../src/game/ai-tycoon.ts'
+
+describe('S7 AI Tycoon Takeover', () => {
+  it('is inactive before season 7 and triggers 1-2 unowned non-Super-AI clubs in rounds 2-12 of S7+', () => {
+    const game = createWorldGame(7701, undefined, '星辰FC')
+    const world = game.world!
+    const aiClubs = seedAIClubs(world, game.seed)
+
+    // Before S7: no takeover
+    world.seasonIndex = 6
+    expect(evaluateSeasonTycoonTakeovers({ world, aiClubs, round: 6, seed: game.seed })).toEqual([])
+
+    // In S7: run rounds 2..12
+    world.seasonIndex = 7
+    const balancesBefore = new Map(Object.entries(aiClubs).map(([id, st]) => [id, st.economy.balance]))
+    const allEvents = []
+    for (let r = 2; r <= 12; r += 1) {
+      allEvents.push(...evaluateSeasonTycoonTakeovers({ world, aiClubs, round: r, seed: game.seed }))
+    }
+
+    expect(allEvents.length).toBeGreaterThanOrEqual(1)
+    expect(allEvents.length).toBeLessThanOrEqual(2)
+
+    const tiers = new Set<string>()
+    for (const ev of allEvents) {
+      expect(ev.clubId).not.toBe('player')
+      expect(tiers.has(ev.tier)).toBe(false)
+      tiers.add(ev.tier)
+
+      const st = aiClubs[ev.clubId]
+      expect(st.superAi).toBeUndefined()
+      expect(isTycoonActive(st, 7)).toBe(true)
+      expect(isTycoonActive(st, 8)).toBe(true)
+      expect(isTycoonActive(st, 9)).toBe(false)
+      expect(st.economy.balance).toBe((balancesBefore.get(ev.clubId) ?? 0) + TYCOON_GRANT_BY_TIER[ev.tier])
+      expect(tycoonWillingnessMultiplier(st, 7)).toBe(TYCOON_WILLINGNESS_MULTIPLIER)
+    }
+
+    // Re-running round 12 does not trigger duplicates
+    expect(evaluateSeasonTycoonTakeovers({ world, aiClubs, round: 12, seed: game.seed })).toEqual([])
+
+    // Expiry cleanup in S9
+    const pruned = pruneExpiredTycoons(aiClubs, 9)
+    expect(pruned).toBe(allEvents.length)
+    for (const ev of allEvents) {
+      expect(aiClubs[ev.clubId].tycoon).toBeUndefined()
+    }
+  })
+
+  it('grants +2 seasonal signing quota in aiBuysLeft while tycoon is active', () => {
+    const baseState = { transfers: { season: 7, bought: 9, half: 1 as const, halfBought: 9 } }
+    const tycoonState = {
+      ...baseState,
+      tycoon: { startedSeason: 7, expiresSeason: 8, sponsorName: '星海主权体育基金', grantAmount: 35_000_000, round: 4 },
+    }
+    const normalLeft = aiBuysLeft(baseState, 7, 0, { round: 5, ignoreDaily: true })
+    const tycoonLeft = aiBuysLeft(tycoonState, 7, 0, { round: 5, ignoreDaily: true })
+    expect(tycoonLeft - normalLeft).toBe(TYCOON_EXTRA_SIGNING_QUOTA)
+  })
+})

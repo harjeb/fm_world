@@ -1,4 +1,5 @@
 import { analyzeAIDepth } from './ai-depth.ts'
+import { tycoonWillingnessMultiplier } from './ai-tycoon.ts'
 import { AI_SQUAD_LIMIT, aiBaseCa, aiTransferCashBudget, isRealStar, primaryPosition, recordAISigning, registerAIStar } from './ai-club.ts'
 import { aiRecruitmentContext, settledLocalRecruitmentRound } from './ai-recruitment.ts'
 import { aiOfferCommitments } from './ai-transfer-commitments.ts'
@@ -160,7 +161,7 @@ function findInterestedAIBuyers(input: {
     // 真实 AI 心理承受上限：在有效市值与反套利护栏内，至多略高要价 8%–12%，绝不超出 maxCap / 预算。
     const pos = primaryPosition(clean)
     const samePos = context.projected.filter(p => primaryPosition(p) === pos)
-    const needBonus = samePos.length < (pos === 'GK' ? 2 : 3) ? 1.12 : 1.05
+    const needBonus = (samePos.length < (pos === 'GK' ? 2 : 3) ? 1.12 : 1.05) * tycoonWillingnessMultiplier(club.state, season)
     const willingness = Math.min(maxCap, budget, roundK(Math.max(askingPrice, baseVal) * needBonus))
     if (willingness < minAcceptable) continue
     const openingBid = Math.min(willingness, roundK(askingPrice <= willingness ? Math.max(minAcceptable, willingness * 0.90) : willingness))

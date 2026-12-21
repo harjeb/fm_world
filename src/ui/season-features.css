@@ -390,3 +390,20 @@
   .sb-offers { grid-template-columns: 1fr; }
 }
 
+/* S7 顶级财团入驻徽记 */
+.tycoon-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  vertical-align: middle;
+  color: #f6c945;
+  background: color-mix(in srgb, #f6c945 14%, var(--panel-2));
+  border: 1px solid color-mix(in srgb, #f6c945 45%, var(--line));
+}
+
+
