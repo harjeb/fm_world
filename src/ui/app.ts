@@ -149,6 +149,7 @@ import { FACILITIES, availableFacilityIds, MAX_FACILITY_STAGE, economyOf, payWag
 import { isPositionFacilityId, nextPositionBuilderCost, POSITION_FACILITIES, positionComplexBuilders, positionComplexOf, startPositionWingUpgrade, unlockPositionBuilder } from '../game/position-complex.ts'
 import { rosterWageBill } from '../game/wages.ts'
 import { BOARD_AMBITION_META, BOARD_FOCUS_META, BOARD_WAGE_SLIDER_ROUNDS, adjustBoardBudgetSlider, chooseBoardAmbition, chooseBoardFocus, isBoardAmbition, isBoardFocus, isBoardTier, requestExtraTransferBudget } from '../game/board.ts'
+import { acceptSponsorBounty, declineSponsorBounty, ensureSponsorBountyOffers } from '../game/sponsor-bounty.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, executeFfpComplianceReset, ffpClubContext, payFfpTaxArrears, resolveFfpRegistration, resolveRegisteredIds, setFfpRegistration } from '../game/ffp.ts'
 import { directSignRegularFreeAgent, leadingBid, placeProxyBid, type Auction, type AuctionResult } from '../game/auction.ts'
 import { bestMarketValue, buyFreeAgent, cancelListing, clubSaleTerms, freeAgentAsking, listPlayer, releasePlayer, renewContract, signWorldClubPlayer, signFreeAgent, suggestedPrice } from '../game/market.ts'
@@ -158,7 +159,7 @@ import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, star
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../game/transfer-selling.ts'
 import { exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, payTransferDebtArrears, recallLoanOutPlayer } from '../game/transfer-contracts-loans.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { OnlineUncertainError, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, cancelPlayerListingOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, listPlayerOnMarketOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, payTransferDebtArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, unlockPositionBuilderOnline, upgradeFacilityOnline, upgradePositionWingOnline } from '../online.ts'
+import { OnlineUncertainError, acceptSponsorBountyOnline, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, cancelPlayerListingOnline, counterOfferOnline, declineSponsorBountyOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, listPlayerOnMarketOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, payTransferDebtArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, unlockPositionBuilderOnline, upgradeFacilityOnline, upgradePositionWingOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { TRANSFER_SOLIDARITY_TAX_RATE, UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -4111,6 +4112,39 @@ document.addEventListener('click', async (event) => {
         persist()
       }
       showNotice(result.ok ? makeSuccessText(economyOf(game).balance) : (result.error ?? '董事会操作失败'))
+      break
+    }
+    case 'sponsor-bounty-accept': {
+      const offerId = actionEl.dataset.offerId ?? ''
+      if (!offerId) break
+      if (isOnlineMode()) {
+        try {
+          const next = await acceptSponsorBountyOnline(offerId)
+          applyOnlineGame(next, '已签下赞助商短期悬赏合约，达成目标后自动发奖。')
+        } catch (failure) {
+          showNotice(failure instanceof Error ? failure.message : '接单失败')
+        }
+        break
+      }
+      ensureSponsorBountyOffers(game)
+      const outcome = acceptSponsorBounty(game, offerId)
+      if (outcome.ok) persist()
+      showNotice(outcome.ok ? `已签下「${outcome.contract.sponsorName} · ${outcome.contract.title}」（第 ${outcome.contract.startRound}–${outcome.contract.endRound} 轮）。` : outcome.error)
+      break
+    }
+    case 'sponsor-bounty-decline': {
+      if (isOnlineMode()) {
+        try {
+          const next = await declineSponsorBountyOnline()
+          applyOnlineGame(next, '已婉拒本轮赞助商悬赏邀约。')
+        } catch (failure) {
+          showNotice(failure instanceof Error ? failure.message : '操作失败')
+        }
+        break
+      }
+      declineSponsorBounty(game)
+      persist()
+      showNotice('已婉拒本轮赞助商悬赏邀约。')
       break
     }
     case 'board-choose-focus': {

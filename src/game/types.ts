@@ -2327,6 +2327,10 @@ export type GameState = {
   }
   /** 俱乐部名人堂与退役球衣号码（纯荣誉陈列与号码封存，不提供属性或训练加成）。 */
   hallOfFame?: ClubHallOfFame
+  /** S7 宿敌与德比战关系列表（最多 3 个活跃宿敌）。 */
+  rivalries?: import('./rivalry.ts').ClubRivalry[]
+  /** S7 赞助商短期悬赏状态（当前邀约、进行中合约与历史记录）。 */
+  sponsorBounty?: import('./sponsor-bounty.ts').SponsorBountyState
 }
 
 /** 俱乐部名人堂统计快照（仅统计本俱乐部正式赛：联赛 + 正式赛季杯赛）。 */

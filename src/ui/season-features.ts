@@ -9,6 +9,7 @@ import { crest, icon, isSuperAiClub, panel, superAiMark, tag } from './component
 import { superAiPersonality } from '../game/super-ai-personality.ts'
 import { positionComplexTotalLevel } from '../game/position-complex.ts'
 import { SUPER_AI_NAME } from '../game/super-ai.ts'
+import { resolveDerbyInfo } from '../game/rivalry.ts'
 import { MATCH_PLANS } from '../game/pes/match-plan.ts'
 import { STYLES_REV3 } from '../game/pes/tactics.ts'
 import { esc, positionLabel } from './format.ts'
@@ -24,6 +25,7 @@ export function scoutPreview(game: GameState, fixture: Pick<Fixture, 'homeId' | 
   const division = game.season.table.some(r => r.teamId === id) ? game.season : game.world?.divisions.find(d => d.clubIds?.includes(id))
   const name = team?.name ?? club?.name ?? id
   const manager = isSuperAiClub(id) ? superAiPersonality(id) : undefined
+  const derby = resolveDerbyInfo(game, id)
   const report = opponentReport(division ?? game.season, id, 'player', {
     beforeRound: cup ? undefined : fixture.round, formation: club?.liveFormationId ?? team?.lineup.formationId ?? club?.formationId,
     style: club?.liveTacticalStyle ?? team?.lineup.tacticalStyle,
@@ -51,13 +53,23 @@ export function scoutPreview(game: GameState, fixture: Pick<Fixture, 'homeId' | 
   if (showComplex) {
     kpiItems.push(`<div class="scout-kpi"><span class="muted small">专项训练综合体</span><b class="num-text">我 ${ownComplexLv} <span class="muted">/</span> 敌 ${oppComplexLv}</b><small class="muted">总等级对比</small></div>`)
   }
+  const derbyBanner = derby ? `<div class="derby-banner">
+    <div class="derby-banner-head">
+      <span class="derby-badge">🔥 ${esc(derby.label)}</span>
+      ${tag(derby.heatLabel, derby.heat >= 3 ? 'bad' : 'gold')}
+      <span class="muted small">交锋 ${derby.record.wins}胜 ${derby.record.draws}平 ${derby.record.losses}负</span>
+    </div>
+    <span class="derby-banner-perks">主场门票 +${Math.round(derby.homeTicketBonusRate * 100)}% · 德比胜场涨粉 +${Math.round(derby.winFanBonusRate * 100)}%</span>
+  </div>` : ''
 
   return `${farewell.length ? `<div class="s6-farewell">${icon('star', 15)}<div><b>主场告别日</b> · ${farewell.map(p => kw(p.name, 'person')).join('、')} 的最后一个联赛主场。安排出场，留下告别战记录。</div></div>` : ''}
-    <details class="scout-dossier${manager ? ' is-super-ai' : ''}">
+    ${derbyBanner}
+    <details class="scout-dossier${manager ? ' is-super-ai' : ''}${derby ? ' is-derby' : ''}">
       <summary class="scout-head">
         <span class="scout-head-title">${icon('search', 14)}<b>对手球探报告</b></span>
         <span class="scout-head-opp">
           ${oppCrest}<strong class="scout-club">${esc(name)}</strong>${manager ? superAiMark('sm', id) : ''}
+          ${derby ? `<span class="derby-badge is-sm">🔥 ${esc(derby.label)}</span>` : ''}
           ${report.formation ? `<span class="scout-pill">${kw(report.formation, 'tactic')}</span>` : ''}
           ${report.style ? `<span class="scout-pill">${kw(report.style, 'tactic')}</span>` : ''}
         </span>

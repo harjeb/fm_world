@@ -80,6 +80,7 @@ import { preserveStyleImprints } from './style-imprint-guard.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
+import { acceptSponsorBounty, declineSponsorBounty, ensureSponsorBountyOffers } from '../src/game/sponsor-bounty.ts'
 import { isPositionFacilityId, positionComplexSnapshot, settlePositionComplex, startPositionWingUpgrade, unlockPositionBuilder } from '../src/game/position-complex.ts'
 import { rosterWageBill } from '../src/game/wages.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
@@ -5698,6 +5699,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ? awardSeasonShopPoints(account.game) > 0
         : false
       const boardLocked = syncBoardLockState(account.game)
+      ensureSponsorBountyOffers(account.game)
       const boardPreviewed = account.game.season.finished
         ? refreshOffseasonBoardPreview(account.game, ownedClubId(account), sharedWorld.teams, getBoardRatings ? getBoardRatings() : boardRatingsByClubId())
         : false
@@ -9210,6 +9212,51 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/club/sponsor-bounty/accept' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) {
+        return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      }
+      const t = now()
+      advanceAccount(account)
+      const offerId = typeof body.offerId === 'string' ? body.offerId : ''
+      const staged = structuredClone(account.game)
+      ensureSponsorBountyOffers(staged)
+      const outcome = acceptSponsorBounty(staged, offerId)
+      if (!outcome.ok) {
+        await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+        return
+      }
+      account.game = staged
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = t
+      pendingAccountCommits.set(account.id, Symbol('sponsor-bounty-accept'))
+      persistAccount(account)
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ok: true, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+      return
+    }
+
+    if (url.pathname === '/api/club/sponsor-bounty/decline' && req.method === 'POST') {
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) {
+        return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      }
+      const t = now()
+      advanceAccount(account)
+      const staged = structuredClone(account.game)
+      declineSponsorBounty(staged)
+      account.game = staged
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = t
+      pendingAccountCommits.set(account.id, Symbol('sponsor-bounty-decline'))
+      persistAccount(account)
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ok: true, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+      return
+    }
+
     if (url.pathname === '/api/season-events/action' && req.method === 'POST') {
       const body = await readJsonBody(req)
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
@@ -10013,6 +10060,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         body.game.seasonEvents = structuredClone(account.game.seasonEvents)
       }
       body.game.predictions = structuredClone(account.game.predictions)
+      body.game.sponsorBounty = structuredClone(account.game.sponsorBounty)
+      body.game.rivalries = structuredClone(account.game.rivalries)
       const serverEco = account.game.economy
       const incomingEco = body.game.economy
       if (incomingEco && serverEco) {

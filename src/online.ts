@@ -2333,6 +2333,36 @@ export async function submitPredictionOnline(
   }
 }
 
+export async function acceptSponsorBountyOnline(offerId: string): Promise<GameState> {
+  const data = await requestJson<{
+    ok: true
+    revision: number
+    game: GameState
+    serverTime: number
+  }>('/api/club/sponsor-bounty/accept', {
+    method: 'POST',
+    body: JSON.stringify({ offerId }),
+  })
+  syncServerClock(data.serverTime)
+  onlineState.revision = data.revision
+  return data.game
+}
+
+export async function declineSponsorBountyOnline(): Promise<GameState> {
+  const data = await requestJson<{
+    ok: true
+    revision: number
+    game: GameState
+    serverTime: number
+  }>('/api/club/sponsor-bounty/decline', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+  syncServerClock(data.serverTime)
+  onlineState.revision = data.revision
+  return data.game
+}
+
 export async function seasonEventActionOnline(
   body: import('./game/events/season-events.ts').SeasonEventActionBody,
   onOutcome?: (outcome: import('./game/events/season-events.ts').SeasonEventActionResult) => void,
