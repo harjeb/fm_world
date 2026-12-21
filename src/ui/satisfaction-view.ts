@@ -3,6 +3,7 @@ import { basePlayerMarketValue } from '../game/pricing.ts'
 import { goalCriterionText } from '../game/satisfaction-goals.ts'
 import { satisfactionDialogueOptionsFor, satisfactionStateOf } from '../game/satisfaction-game.ts'
 import { SATISFACTION_ROLE_MIN_SHARE, type SatisfactionBand, type SatisfactionConcernKind, type SatisfactionState } from '../game/satisfaction.ts'
+import { isYouthTrainee } from '../game/youth.ts'
 import { game } from './state.ts'
 import { esc } from './format.ts'
 import { icon, meter, tag } from './components.ts'
@@ -142,21 +143,63 @@ export function satisfactionRoleBrief(player: Player): string {
   return `定位 ${label} · 近 ${state.appearances.length} 场 ${Math.round(share * 100)}%/${Math.round(threshold * 100)}%`
 }
 
+export function hasPendingSatisfactionAttention(player: Player): boolean {
+  const state = satisfactionStateOf(game, player.id)
+  if (!state) return false
+  return state.transferRequest?.status === 'active'
+    || state.concerns.some(concern => concern.status !== 'resolved')
+}
+
 export function satisfactionSummaryTag(player: Player): string {
   const state = satisfactionStateOf(game, player.id)
   if (!state) return ''
   const last = state.history.at(-1)
   const trend = last ? (last.after > last.before ? ' ↑' : last.after < last.before ? ' ↓' : ' →') : ''
   const reason = last ? last.reasonCodes.map(reasonText).join('、') : '暂无变化记录'
-  const statusTag = state.transferRequest?.status === 'active'
-    ? tag('转会请求', 'bad')
-    : state.concerns.some(concern => concern.status === 'open')
-      ? tag('待沟通', 'warn')
+  const hasRequest = state.transferRequest?.status === 'active'
+  const hasOpen = state.concerns.some(concern => concern.status === 'open')
+  const statusTag = hasRequest
+    ? `<button type="button" class="tag bad satisfaction-talk-tag" data-action="open-satisfaction" data-player="${esc(player.id)}" title="点击立即处理${esc(player.name)}的转会请求与诉求">转会请求 · 沟通</button>`
+    : hasOpen
+      ? `<button type="button" class="tag warn satisfaction-talk-tag" data-action="open-satisfaction" data-player="${esc(player.id)}" title="点击立即与${esc(player.name)}沟通">待沟通</button>`
       : ''
   return `<span title="${esc(reason)}">${tag(`${BAND_LABELS[state.band]}${trend}`, BAND_TONE[state.band])}${statusTag}</span>`
 }
 
-export function renderSatisfactionPanel(player: Player): string {
+/** 首页 / 合同页提示条：汇总所有待沟通或提出转会请求的球员，提供一键直达沟通按钮。 */
+export function renderPendingSatisfactionBanner(): string {
+  const pending: { player: Player; label: string; isRequest: boolean }[] = []
+  for (const player of game.roster) {
+    if (isYouthTrainee(player)) continue
+    const state = satisfactionStateOf(game, player.id)
+    if (!state) continue
+    const isRequest = state.transferRequest?.status === 'active'
+    const openConcern = state.concerns.find(c => c.status === 'open')
+    if (!isRequest && !openConcern) continue
+    const kind = isRequest
+      ? state.concerns.find(c => c.id === state.transferRequest?.concernId)?.kind ?? openConcern?.kind
+      : openConcern?.kind
+    pending.push({
+      player,
+      label: kind ? CONCERN_LABELS[kind] : '诉求',
+      isRequest,
+    })
+  }
+  if (!pending.length) return ''
+  const hasAnyRequest = pending.some(item => item.isRequest)
+  const buttons = pending.slice(0, 6).map(({ player, label, isRequest }) =>
+    `<button type="button" class="btn small ${isRequest ? 'danger' : 'primary'}" data-action="open-satisfaction" data-player="${esc(player.id)}">与${esc(player.name)}沟通（${esc(label)}）</button>`,
+  ).join('')
+  const extra = pending.length > 6 ? `<span class="muted small">等共 ${pending.length} 人</span>` : ''
+  return `<section class="offer-alert satisfaction-alert${hasAnyRequest ? ' is-request' : ''}" role="status">
+    <div class="offer-alert-head">${icon('alert', 18)}<b>有 ${pending.length} 名球员待沟通</b>
+      <span class="muted">点击下方按钮可直接打开沟通面板处理球员诉求。</span>
+    </div>
+    <div class="satisfaction-alert-actions">${buttons}${extra}</div>
+  </section>`
+}
+
+export function renderSatisfactionPanel(player: Player, options?: { urgent?: boolean }): string {
   if (!game.roster.some(item => item.id === player.id)) return ''
   const state = satisfactionStateOf(game, player.id)
   if (!state) return ''
@@ -168,8 +211,9 @@ export function renderSatisfactionPanel(player: Player): string {
   const trend = last ? (last.after > last.before ? '↑' : last.after < last.before ? '↓' : '→') : '→'
   const exemptCount = Array.isArray(state.exemptAppearances) ? state.exemptAppearances.length : 0
   const exemptText = exemptCount > 0 ? ` · 已豁免 ${exemptCount} 场伤停/停赛/轮休` : ''
-  return `<section class="profile-satisfaction">
-    <h3>满意度 <small>${BAND_LABELS[state.band]} · ${Math.round(state.score)} ${trend}${state.pendingBand ? ` · 状态观察中` : ''}</small></h3>
+  const urgentClass = options?.urgent ? ' profile-satisfaction--urgent' : ''
+  return `<section class="profile-satisfaction${urgentClass}" id="profile-satisfaction-section">
+    <h3>满意度与沟通 <small>${BAND_LABELS[state.band]} · ${Math.round(state.score)} ${trend}${state.pendingBand ? ` · 状态观察中` : ''}</small></h3>
     <div class="satisfaction-score">${meter(state.score, 100, { good: 55, warn: 35 })}</div>
     <div class="tag-row">${tag(`赛果 ${state.factors.results > 0 ? '+' : ''}${Math.round(state.factors.results)}`, state.factors.results < 0 ? 'warn' : '')}${tag(`出场 ${state.factors.playingTime > 0 ? '+' : ''}${Math.round(state.factors.playingTime)}`, state.factors.playingTime < 0 ? 'warn' : '')}${tag(`目标 ${state.factors.ambition > 0 ? '+' : ''}${Math.round(state.factors.ambition)}`, state.factors.ambition < 0 ? 'warn' : '')}${tag(`关系 ${state.factors.relationship > 0 ? '+' : ''}${Math.round(state.factors.relationship)}`, state.factors.relationship < 0 ? 'warn' : '')}</div>
     <p class="hint">${state.role ? `定位：${state.role === 'star' ? '绝对核心' : state.role === 'first-team' ? '常规首发' : state.role === 'rotation' ? '重要轮换' : '培养球员'} · ` : '定位未记录 · '}${share === null ? '尚无有效出场样本' : `近 ${state.appearances.length} 场有效出场份额 ${Math.round(share * 100)}%${threshold !== null ? ` / 目标 ${Math.round(threshold * 100)}%` : ''}`}${exemptText}${state.roleWarning ? ' · 出场不足预警' : ''}</p>

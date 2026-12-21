@@ -19,6 +19,7 @@ class Scripted implements ContactModel {
   toJSON() { return {} }
 }
 type Internals = {
+  formationTarget(player: PesPlayer): { x: number; y: number }
   secondLastLx(team: PesTeam, opponents: PesTeam): number
   isOffside(team: PesTeam, player: PesPlayer): boolean
   tryTackles(): void
@@ -49,6 +50,59 @@ function incoming(m: PesMatch, pid: number) {
   const q = m.players[pid]
   return m.substitute(pid, { name: 'SUB', abilities: { ...q.ab }, ref: 'sub' })
 }
+
+describe('keeper release and defensive line', () => {
+  it.each([0, 1] as const)('protects the rising punt but not the landing ball for team %i', ti => {
+    const { m } = setup()
+    const keeper = m.teams[ti].players[0]
+    const striker = place(m, m.teams[1 - ti].players[6].pid, 10, 0)
+    loose(m, { type: 'clear', from: keeper.pid }, 0.05)
+    keeper.noClaim = 0.4
+    m.ball.z = 1.5
+    m.ball.vz = 9
+    internal(m).resolvePossession()
+    expect(m.ball.owner).toBe(-1)
+    m.ball.vz = -9
+    m.ball.looseT = 1.9
+    keeper.noClaim = 0
+    internal(m).resolvePossession()
+    expect(m.ball.owner).toBe(striker.pid)
+  })
+
+  it.each(['outfield', 'bounce', 'legacy'] as const)('allows ordinary claims: %s', kind => {
+    const { m } = setup()
+    const kicker = m.teams[0].players[kind === 'outfield' ? 1 : 0]
+    const striker = place(m, m.teams[1].players[6].pid, 10, 0)
+    if (kind === 'legacy') delete m.rules.keeperPuntProtection
+    loose(m, { type: 'clear', from: kicker.pid }, kind === 'bounce' ? 2.2 : 0.05)
+    kicker.noClaim = kind === 'bounce' ? 0 : 0.4
+    m.ball.z = 1
+    m.ball.vz = 3
+    internal(m).resolvePossession()
+    expect(m.ball.owner).toBe(striker.pid)
+  })
+
+  it.each([0, 1] as const)('steps up behind a high press but drops with a deep ball for team %i', ti => {
+    const { m } = setup()
+    const team = m.teams[ti]
+    const defender = team.players[1]
+    m.ball.owner = m.teams[1 - ti].players[4].pid
+    const depth = () => internal(m).formationTarget(defender).x * team.dir
+    team.tactics.press = 1
+    team.tactics.line = 0.5
+    m.ball.x = team.dir * 8
+    const normal = depth()
+    team.tactics.line = 0
+    expect(depth()).toBeLessThan(normal)
+    team.tactics.line = 1
+    expect(depth()).toBeGreaterThan(normal + 1)
+    m.ball.x = -team.dir * 18
+    expect(depth()).toBeLessThan(-18)
+    delete m.rules.sliderLineDepth
+    m.ball.x = team.dir * 8
+    expect(depth()).toBeCloseTo(normal)
+  })
+})
 
 describe('offside uses the second-last opponent, including the keeper', () => {
   it.each([1, -1] as const)('keeps a receiver behind the last outfielder onside (direction %i)', dir => {

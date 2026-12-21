@@ -165,7 +165,8 @@ function renderAssistantDiagnosis(record: MatchRecord): string {
   </section>`
 }
 
-export const pixelEnabled = () => (game.world?.seasonIndex ?? game.season.index) >= 6
+// S6 暂屏蔽像素动画回放入口，保留底层模块待后续版本启用。
+export const pixelEnabled = () => false
 
 function pixelButton(record: MatchRecord, index?: number) {
   if (!pixelEnabled()) return ''

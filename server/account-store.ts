@@ -28,6 +28,59 @@ import { HistoryPlayerStats, type StatsRef } from './history-player-stats.ts'
 
 function releaseCommittedStats(refs: StatsRef[]): void { for (const ref of refs) delete ref.pending }
 
+export type SuperAiMemoryKind = 'chat' | 'transfer_talk' | 'transfer_action' | 'match' | 'note'
+
+export type SuperAiMemoryRecord = {
+  id: number
+  clubId: string
+  counterpartAccountId: string
+  counterpartClubId: string
+  counterpartName: string
+  kind: SuperAiMemoryKind
+  seasonIndex: number
+  round: number
+  summary: string
+  data?: Record<string, unknown>
+  importance: number
+  createdAt: number
+}
+
+export type SuperAiMemoryInput = {
+  clubId: string
+  counterpartAccountId?: string
+  counterpartClubId?: string
+  counterpartName?: string
+  kind: SuperAiMemoryKind
+  seasonIndex: number
+  round?: number
+  summary: string
+  data?: Record<string, unknown>
+  importance?: number
+  createdAt: number
+  dedupeKey?: string
+}
+
+export type SuperAiThreadRole = 'user' | 'assistant'
+
+export type SuperAiThreadMessage = {
+  id: number
+  clubId: string
+  role: SuperAiThreadRole
+  content: string
+  estTokens: number
+  seasonIndex: number
+  createdAt: number
+}
+
+export type SuperAiThreadTurnInput = {
+  userContent: string
+  assistantContent: string
+  userTokens: number
+  assistantTokens: number
+  seasonIndex: number
+  createdAt: number
+}
+
 export type Account = {
   id: string
   username: string
@@ -232,7 +285,35 @@ export class AccountStore {
           stats_json TEXT NOT NULL CHECK(json_valid(stats_json)),
           PRIMARY KEY (player_id, season_index, competition)
         );
-        CREATE INDEX IF NOT EXISTS idx_player_career_stats_player ON player_career_stats(player_id);`)
+        CREATE INDEX IF NOT EXISTS idx_player_career_stats_player ON player_career_stats(player_id);
+        CREATE TABLE IF NOT EXISTS super_ai_memories (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          club_id TEXT NOT NULL,
+          counterpart_account_id TEXT NOT NULL DEFAULT '',
+          counterpart_club_id TEXT NOT NULL DEFAULT '',
+          counterpart_name TEXT NOT NULL DEFAULT '',
+          kind TEXT NOT NULL,
+          season_index INTEGER NOT NULL,
+          round INTEGER NOT NULL DEFAULT 0,
+          summary TEXT NOT NULL,
+          data_json TEXT,
+          importance INTEGER NOT NULL DEFAULT 1,
+          dedupe_key TEXT,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_super_ai_memories_club ON super_ai_memories(club_id, created_at DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_super_ai_memories_pair ON super_ai_memories(club_id, counterpart_account_id, created_at DESC, id DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_super_ai_memories_dedupe ON super_ai_memories(club_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS super_ai_thread_messages (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          club_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          content TEXT NOT NULL,
+          est_tokens INTEGER NOT NULL DEFAULT 0,
+          season_index INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_super_ai_thread_club ON super_ai_thread_messages(club_id, id ASC);`)
       const columns = new Set(this.db.prepare('PRAGMA table_info(accounts)').all().map((row) => row.name as string))
       if (!columns.has('last_online_at')) this.db.exec('ALTER TABLE accounts ADD COLUMN last_online_at INTEGER')
       if (!columns.has('ai_takeover_key')) this.db.exec('ALTER TABLE accounts ADD COLUMN ai_takeover_key TEXT')
@@ -655,6 +736,203 @@ export class AccountStore {
   hasMetadataFlag(key: string): boolean {
     if (this.closed) return false
     return !!this.db.prepare('SELECT 1 FROM metadata WHERE key = ?').get(key)
+  }
+
+  /** 写入一条超级AI 持久化记忆（支持 dedupeKey 幂等去重，并按重要度/时间限制单队总条数）。 */
+  addSuperAiMemory(entry: SuperAiMemoryInput, maxPerClub = 200): number | null {
+    if (this.closed) return null
+    const clubId = entry.clubId.trim()
+    const summary = entry.summary.trim()
+    if (!clubId || !summary) return null
+    const importance = Math.max(1, Math.min(3, Math.round(entry.importance ?? 1)))
+    const round = Math.max(0, Math.floor(entry.round ?? 0))
+    const seasonIndex = Math.max(1, Math.floor(entry.seasonIndex))
+    const dataJson = entry.data ? JSON.stringify(entry.data) : null
+    const dedupeKey = entry.dedupeKey?.trim() || null
+    const sql = dedupeKey
+      ? `INSERT OR IGNORE INTO super_ai_memories
+          (club_id, counterpart_account_id, counterpart_club_id, counterpart_name, kind, season_index, round, summary, data_json, importance, dedupe_key, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      : `INSERT INTO super_ai_memories
+          (club_id, counterpart_account_id, counterpart_club_id, counterpart_name, kind, season_index, round, summary, data_json, importance, dedupe_key, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    const res = this.db.prepare(sql).run(
+      clubId,
+      entry.counterpartAccountId?.trim() ?? '',
+      entry.counterpartClubId?.trim() ?? '',
+      entry.counterpartName?.trim() ?? '',
+      entry.kind,
+      seasonIndex,
+      round,
+      summary,
+      dataJson,
+      importance,
+      dedupeKey,
+      Math.floor(entry.createdAt),
+    )
+    if (!res.changes) return null
+    const limit = Math.max(20, Math.floor(maxPerClub))
+    const countRow = this.db.prepare('SELECT COUNT(*) AS cnt FROM super_ai_memories WHERE club_id = ?').get(clubId) as { cnt?: number } | undefined
+    const total = Number(countRow?.cnt ?? 0)
+    if (total > limit) {
+      const excess = total - limit
+      this.db.prepare(`
+        DELETE FROM super_ai_memories
+        WHERE id IN (
+          SELECT id FROM super_ai_memories
+          WHERE club_id = ?
+          ORDER BY importance ASC, created_at ASC, id ASC
+          LIMIT ?
+        )
+      `).run(clubId, excess)
+    }
+    return Number(res.lastInsertRowid)
+  }
+
+  /** 读取某支超级AI 的持久化记忆（可按对话玩家过滤，或拉取全队近期重要记忆）。 */
+  listSuperAiMemories(
+    clubId: string,
+    options?: { counterpartAccountId?: string; limit?: number; minSeason?: number },
+  ): SuperAiMemoryRecord[] {
+    if (this.closed || !clubId) return []
+    const limit = Math.max(1, Math.min(100, Math.floor(options?.limit ?? 15)))
+    const minSeason = options?.minSeason !== undefined ? Math.floor(options.minSeason) : 0
+    const counterpart = options?.counterpartAccountId?.trim()
+    const rows = (counterpart
+      ? this.db.prepare(`
+          SELECT id, club_id, counterpart_account_id, counterpart_club_id, counterpart_name,
+                 kind, season_index, round, summary, data_json, importance, created_at
+          FROM super_ai_memories
+          WHERE club_id = ? AND counterpart_account_id = ? AND season_index >= ?
+          ORDER BY created_at DESC, id DESC
+          LIMIT ?
+        `).all(clubId, counterpart, minSeason, limit)
+      : this.db.prepare(`
+          SELECT id, club_id, counterpart_account_id, counterpart_club_id, counterpart_name,
+                 kind, season_index, round, summary, data_json, importance, created_at
+          FROM super_ai_memories
+          WHERE club_id = ? AND season_index >= ?
+          ORDER BY created_at DESC, id DESC
+          LIMIT ?
+        `).all(clubId, minSeason, limit)
+    ) as Array<{
+      id: number
+      club_id: string
+      counterpart_account_id: string
+      counterpart_club_id: string
+      counterpart_name: string
+      kind: string
+      season_index: number
+      round: number
+      summary: string
+      data_json: string | null
+      importance: number
+      created_at: number
+    }>
+    return rows.map((row) => {
+      let data: Record<string, unknown> | undefined
+      if (row.data_json) {
+        try {
+          const parsed = JSON.parse(row.data_json)
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed as Record<string, unknown>
+        } catch { /* ignore malformed legacy json */ }
+      }
+      return {
+        id: row.id,
+        clubId: row.club_id,
+        counterpartAccountId: row.counterpart_account_id,
+        counterpartClubId: row.counterpart_club_id,
+        counterpartName: row.counterpart_name,
+        kind: row.kind as SuperAiMemoryKind,
+        seasonIndex: row.season_index,
+        round: row.round,
+        summary: row.summary,
+        ...(data ? { data } : {}),
+        importance: row.importance,
+        createdAt: row.created_at,
+      }
+    })
+  }
+
+  /** 读取某支超级AI 独立单对话线程的完整历史消息（按插入顺序，严格保持前缀稳定以最大化 KV 缓存命中）。 */
+  listSuperAiThreadMessages(clubId: string): SuperAiThreadMessage[] {
+    if (this.closed || !clubId) return []
+    const rows = this.db.prepare(`
+      SELECT id, club_id, role, content, est_tokens, season_index, created_at
+      FROM super_ai_thread_messages
+      WHERE club_id = ?
+      ORDER BY id ASC
+    `).all(clubId.trim()) as Array<{
+      id: number
+      club_id: string
+      role: string
+      content: string
+      est_tokens: number
+      season_index: number
+      created_at: number
+    }>
+    return rows
+      .filter((r) => r.role === 'user' || r.role === 'assistant')
+      .map((r) => ({
+        id: r.id,
+        clubId: r.club_id,
+        role: r.role as SuperAiThreadRole,
+        content: r.content,
+        estTokens: Math.max(0, Math.floor(r.est_tokens ?? 0)),
+        seasonIndex: Math.max(1, Math.floor(r.season_index ?? 1)),
+        createdAt: Math.floor(r.created_at ?? 0),
+      }))
+  }
+
+  /** 追加一轮（user + assistant）到指定超级AI 的独立对话线程（原子事务，保证交替成对）。 */
+  appendSuperAiThreadTurn(clubId: string, turn: SuperAiThreadTurnInput): void {
+    if (this.closed || !clubId.trim()) return
+    const cid = clubId.trim()
+    const seasonIndex = Math.max(1, Math.floor(turn.seasonIndex))
+    const createdAt = Math.floor(turn.createdAt)
+    const stmt = this.db.prepare(`
+      INSERT INTO super_ai_thread_messages (club_id, role, content, est_tokens, season_index, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      stmt.run(cid, 'user', turn.userContent, Math.max(0, Math.floor(turn.userTokens)), seasonIndex, createdAt)
+      stmt.run(cid, 'assistant', turn.assistantContent, Math.max(0, Math.floor(turn.assistantTokens)), seasonIndex, createdAt)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  /** 上下文逼近 1M 窗口上限时，原子替换为压缩后的新起点消息序列。 */
+  replaceSuperAiThread(
+    clubId: string,
+    messages: readonly { role: SuperAiThreadRole; content: string; estTokens: number; seasonIndex: number; createdAt: number }[],
+  ): void {
+    if (this.closed || !clubId.trim()) return
+    const cid = clubId.trim()
+    const del = this.db.prepare('DELETE FROM super_ai_thread_messages WHERE club_id = ?')
+    const ins = this.db.prepare(`
+      INSERT INTO super_ai_thread_messages (club_id, role, content, est_tokens, season_index, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      del.run(cid)
+      for (const m of messages) {
+        ins.run(cid, m.role, m.content, Math.max(0, Math.floor(m.estTokens)), Math.max(1, Math.floor(m.seasonIndex)), Math.floor(m.createdAt))
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  clearSuperAiThread(clubId: string): void {
+    if (this.closed || !clubId.trim()) return
+    this.db.prepare('DELETE FROM super_ai_thread_messages WHERE club_id = ?').run(clubId.trim())
   }
 
   setMetadataFlag(key: string, value = '1'): void {

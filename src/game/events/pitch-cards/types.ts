@@ -1,4 +1,5 @@
-import type { SkillBookId } from '../../types.ts'
+import type { PublicClubCosmetics } from '../../club-cosmetics.ts'
+import type { SkillBookId, TierId } from '../../types.ts'
 
 export type PitchCardZone = 0 | 1 | 2 // left, center, right
 export type PitchCardSide = 0 | 1 // 0 = 玩家, 1 = 异步幽灵对手
@@ -91,6 +92,10 @@ export interface PitchCardMatchState {
   winner?: PitchCardSide
   winReason?: PitchCardWinReason
   opponentGhostId: string
+  /** 匹配到的对手天梯分（用于界面展示）。 */
+  opponentMmr?: number
+  /** 对手是否来自全服真人玩家的防守牌组（false 表示名帅幽灵）。 */
+  opponentIsHuman?: boolean
   sides: [PitchCardSideState, PitchCardSideState]
   pending: (LanePlay & { handIndex: number })[]
   reveals: [LanePlay[], LanePlay[]][]
@@ -174,6 +179,41 @@ export interface PitchCardLadderState {
     packsAwarded: number
     opponentName: string
     opponentDeckName: string
+    opponentMmr?: number
+    opponentIsHuman?: boolean
     at: number
   }
+}
+
+export interface PitchCardLeaderboardEntry {
+  rank: number
+  accountId: string
+  clubId?: string
+  clubName: string
+  clubColor?: string
+  cosmetics?: PublicClubCosmetics
+  clubTier?: TierId
+  mmr: number
+  peakMmr: number
+  rankLabel: string
+  ladderTier?: PitchCardTier
+  wins: number
+  losses: number
+  rankedGames: number
+  streak: number
+  defenseWins: number
+  defenseLosses: number
+  deckName?: string
+  coachStyle?: PitchCardCoachStyle
+  isSelf?: boolean
+  aiTakeover?: boolean
+}
+
+export interface PitchCardLeaderboardView {
+  seasonIndex: number
+  totalPlayers: number
+  activePlayers: number
+  myRank: number | null
+  updatedAt: number
+  entries: PitchCardLeaderboardEntry[]
 }

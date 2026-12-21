@@ -16,3 +16,8 @@ node_modules/
 
 # 战术仿真实验输出数据：体积大、由脚本生成，不纳入版本控制
 docs/tactics-*.json
+
+# S6 双引擎平衡性测试原始产物（脚本生成、体积大，不入版本控制）
+scripts/s6-balance/out/
+scripts/s6-balance/out-systems/
+scripts/s6-balance/out-calibration/

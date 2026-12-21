@@ -134,6 +134,7 @@ export type MatchTeamState = {
   /** 自定义比赛计划运行时状态（冷却、一次性锁定、已执行的联动换人）。 */
   planRuleState?: import('../pes/tactical-plan.ts').MatchPlanRuleRuntimeState
   /** 自定义比赛计划按秒累计的实际体能强度和、采样秒数与加权倍率。 */
+  planStaminaMul?: number
   planLoadSum?: number
   planLoadTicks?: number
   planConditionFactor?: number
@@ -364,7 +365,7 @@ export type MatchState = {
   /** 最近一次成功传球：进球助攻要在读档后仍然成立。 */
   recordAssist?: { id: string; name: string; side: MatchSide; step: number }
   /** 最近一次可归属射门机会的传球；只用于高级统计，不改变助攻规则。 */
-  recordKeyPass?: { id: string; side: MatchSide; step: number; receiverId?: string }
+  recordKeyPass?: { id: string; side: MatchSide; step: number; receiverId?: string; wingDelivery?: true }
   possession: MatchSide | null
   pendingSetPiece: SetPieceState | null
   finished: boolean

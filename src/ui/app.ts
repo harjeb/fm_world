@@ -146,7 +146,7 @@ import { emptyAutoSubs, sanitizeAutoSubPlan } from '../game/match/management.ts'
 import { rotationRosterPoolForPlan } from '../game/pre-match-rotation.ts'
 import { SHOUT_META, isShoutKind, resolveShoutTarget } from '../game/match/shouts.ts'
 import { FACILITIES, availableFacilityIds, MAX_FACILITY_STAGE, economyOf, payWageArrears, upgradeFacility, type FacilityId } from '../game/economy.ts'
-import { isPositionFacilityId, POSITION_FACILITIES, startPositionWingUpgrade } from '../game/position-complex.ts'
+import { isPositionFacilityId, nextPositionBuilderCost, POSITION_FACILITIES, positionComplexBuilders, positionComplexOf, startPositionWingUpgrade, unlockPositionBuilder } from '../game/position-complex.ts'
 import { rosterWageBill } from '../game/wages.ts'
 import { BOARD_AMBITION_META, BOARD_FOCUS_META, BOARD_WAGE_SLIDER_ROUNDS, adjustBoardBudgetSlider, chooseBoardAmbition, chooseBoardFocus, isBoardAmbition, isBoardFocus, isBoardTier, requestExtraTransferBudget } from '../game/board.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, executeFfpComplianceReset, ffpClubContext, payFfpTaxArrears, resolveFfpRegistration, resolveRegisteredIds, setFfpRegistration } from '../game/ffp.ts'
@@ -156,9 +156,9 @@ import { minimumBid } from '../game/auction.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, negotiationDemands, negotiationTerms, type NegotiationDemands, type SeasonGoal, type SquadRole } from '../game/negotiation.ts'
 import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, startReleaseClauseNegotiation, submitClubNegotiationRound, submitPlayerContractStage } from '../game/transfer-negotiation.ts'
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../game/transfer-selling.ts'
-import { exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, recallLoanOutPlayer } from '../game/transfer-contracts-loans.ts'
+import { exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, payTransferDebtArrears, recallLoanOutPlayer } from '../game/transfer-contracts-loans.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { OnlineUncertainError, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, upgradeFacilityOnline, upgradePositionWingOnline } from '../online.ts'
+import { OnlineUncertainError, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, cancelPlayerListingOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, listPlayerOnMarketOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, payTransferDebtArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, unlockPositionBuilderOnline, upgradeFacilityOnline, upgradePositionWingOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { TRANSFER_SOLIDARITY_TAX_RATE, UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -182,7 +182,7 @@ import { applyYouthAction, YOUTH_NAME_MAX, type YouthAction } from '../game/yout
 import { applyLoadedCupSeason, applyLoadedMatchRecords, inductHallOfFameOnline, loadCupSeasonOnline, loadMatchRecordOnline, refreshMatchSnapshotOnline, refreshPublicClub, retireShirtNumberOnline, seasonEventActionOnline, selectStyleImprintOnline, setShirtNumbersOnline, unretireShirtNumberOnline, youthActionOnline } from '../online.ts'
 import { renderChallenge } from './screens/challenge.ts'
 import { renderSeasonEvents } from './screens/events.ts'
-import { handlePitchCardsUiAction } from './screens/pitch-cards.ts'
+import { handlePitchCardsUiAction, leavePitchCardsScreen, refreshPitchCardsLeaderboard, shouldPollPitchCardsLeaderboard } from './screens/pitch-cards.ts'
 import { createRevealTimer } from './pitch-card-countdown.ts'
 import { installCardTilt } from './pitch-card-art.ts'
 import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, selectClassicSlot, setClassicPreview, shouldPollClassicView } from './screens/classic-cup.ts'
@@ -275,12 +275,14 @@ function announceMarket(previous: Auction[], previousLog: AuctionResult[]): void
   const me = onlineState.user?.id
   const before = new Map(previous.map((auction) => [auction.playerId, auction]))
   for (const auction of marketState.auctions) {
+    if (!auction.bids.length) continue
     const lead = leadingBid(auction)
     const old = before.get(auction.playerId)
-    if (old && leadingBid(old).accountId === me && lead.accountId !== me) {
+    const oldLead = old?.bids.length ? leadingBid(old) : null
+    if (oldLead && oldLead.accountId === me && lead.accountId !== me) {
       ui.notice = `你对 ${auction.playerName} 的出价被 ${lead.club} 超过了，现价 ${lead.amount.toLocaleString()}。`
-    } else if (!old && lead.accountId !== me && ui.screen !== 'match') {
-      ui.notice = `全服通告：${lead.club} 对 ${auction.playerName} 出价 ${lead.amount.toLocaleString()}，竞拍开始，1 小时后落槌。`
+    } else if ((!old || !oldLead) && lead.accountId !== me && ui.screen !== 'match') {
+      ui.notice = `全服通告：${lead.club} 对 ${auction.playerName} 出价 ${lead.amount.toLocaleString()}，竞拍开始，${auction.listing ? '2' : '1'} 小时后落槌。`
     }
   }
   const known = new Set(previousLog.map((item) => `${item.playerId}|${item.at}`))
@@ -469,6 +471,9 @@ function go(screen: Screen): void {
   ui.mobileNavOpen = false
   ui.detailPlayerId = null
   ui.lineupSlot = null
+  if (ui.screen === 'events' && screen !== 'events') {
+    leavePitchCardsScreen(commitOfflineTransaction)
+  }
   ui.screen = screen
   if ((screen === 'youth' || screen === 'shop') && !isOnlineMode() && !sharedActionUnavailable()) settleYouth(game, Date.now())
   if (screen === 'home') ui.newsDivision = null
@@ -481,8 +486,13 @@ function go(screen: Screen): void {
   if (screen === 'cups') ensureSpectateList(true)
   if (screen === 'world' && ui.worldClubId) loadClubRoster(ui.worldClubId)
   if (screen === 'challenge') void loadChallengeOpponents(true)
-  if (screen === 'events' && isSeasonEventModeEnabled('classic', game.season.index) && isOnlineMode()) {
-    void fetchClassicView().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
+  if (screen === 'events' && isOnlineMode()) {
+    if (isSeasonEventModeEnabled('classic', game.season.index)) {
+      void fetchClassicView().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
+    }
+    if (isSeasonEventModeEnabled('pitch_cards', game.season.index) || ui.pitchCardsPracticeOpen) {
+      void refreshPitchCardsLeaderboard().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
+    }
   }
   if (screen === 'transfer') {
     ui.scoutReportPage = 0
@@ -1531,6 +1541,27 @@ async function beginTraining(playerId: string): Promise<{ ok: boolean; error?: s
   }
 }
 
+function trainingTargetCaDraft(): { present: boolean; targetCa: number | undefined } {
+  const input = document.querySelector<HTMLInputElement>('input[data-auto-target-ca]')
+  if (!input) return { present: false, targetCa: undefined }
+  const raw = input.value.trim()
+  if (!raw) return { present: true, targetCa: undefined }
+  const num = Number(raw)
+  if (!Number.isFinite(num) || num <= 0) return { present: true, targetCa: undefined }
+  return { present: true, targetCa: Math.round(Math.min(2000, Math.max(1, num))) }
+}
+
+function syncTrainingTargetCaDraft(playerId: string | null | undefined): boolean {
+  if (!playerId) return false
+  const draft = trainingTargetCaDraft()
+  if (!draft.present) return false
+  const current = autoTrainingConfig(game, playerId).targetCa
+  if (current === draft.targetCa) return false
+  setAutoTrainingConfig(game, playerId, { targetCa: draft.targetCa })
+  persist()
+  return true
+}
+
 function trainingTargetDraft(playerId: string): Partial<Record<AttrKey, number>> | undefined {
   const inputs = document.querySelectorAll<HTMLInputElement>('input[data-auto-target]')
   if (!inputs.length) return undefined
@@ -2337,7 +2368,7 @@ function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerI
     return
   }
   const player = kind === 'bid'
-    ? marketState.pool.find((item) => item.id === playerId)
+    ? (marketState.pool.find((item) => item.id === playerId) ?? marketState.auctions.find((item) => item.playerId === playerId)?.listing?.player)
     : kind === 'free'
       ? game.freeStars.find((item) => item.id === playerId)
       : worldTransferTeams(game).find((team) => team.id === clubId)?.players.find((item) => item.id === playerId)
@@ -2920,6 +2951,9 @@ document.addEventListener('click', async (event) => {
   if (action === 'open-pitch-cards-practice') {
     ui.pitchCardsPracticeOpen = true
     ui.screen = 'events'
+    if (isOnlineMode()) {
+      void refreshPitchCardsLeaderboard().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
+    }
     render()
     return
   }
@@ -3376,7 +3410,13 @@ document.addEventListener('click', async (event) => {
       break
     }
     case 'ffp-compliance-reset': {
-      if (!window.confirm('提交主动降帽整改将清除近期 4 轮 CA 峰值记忆，并锁定超帽调节球员 6 轮不可再升卡（每季限 2 次）。确定提交？')) break
+      if (!await confirmModal({
+        kicker: 'FFP 主动降帽整改',
+        title: '确定提交主动降帽整改？',
+        message: '提交后将清除近期 4 轮 CA 峰值记忆，并锁定超帽调节球员 6 轮不可再升卡（每季限 2 次）。',
+        confirmText: '确定提交',
+        confirmTone: 'primary',
+      })) break
       try {
         if (isOnlineMode()) {
           const next = await executeFfpComplianceResetOnline()
@@ -3429,6 +3469,22 @@ document.addEventListener('click', async (event) => {
         }
       } catch (err) {
         showNotice(err instanceof Error ? err.message : '缴税失败')
+      }
+      break
+    }
+    case 'pay-transfer-debt-arrears': {
+      try {
+        if (isOnlineMode()) {
+          const next = await payTransferDebtArrearsOnline()
+          applyOnlineGame(next, '已还清转会分期欠款，买人限制已解除。')
+        } else {
+          const res = payTransferDebtArrears(game)
+          if (!res.ok) { showNotice(res.error ?? '还款失败'); break }
+          persist()
+          showNotice(`已还清转会分期欠款 ${(res.paid ?? 0).toLocaleString()}，买人限制已解除。`)
+        }
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : '还款失败')
       }
       break
     }
@@ -3736,9 +3792,17 @@ document.addEventListener('click', async (event) => {
     case 'loan-in-player': {
       const teamId = actionEl.dataset.team ?? ''
       if (!teamId || !playerId) break
-      if (!window.confirm('确认向该俱乐部申请赛季租借该球员（按对方级别承担 50–100% 周薪，赛季末自动归队）？')) break
+      if (!await confirmModal({
+        kicker: '球员租入确认',
+        title: '确认向该俱乐部申请赛季租借？',
+        message: '租入后按 75% 承担周薪并承诺主力轮换定位，赛季末自动归队（若产生租借费将直接扣除）。',
+        confirmText: '确认租入',
+        confirmTone: 'primary',
+      })) break
       try {
         if (isOnlineMode()) {
+          ui.notice = '正在申请租借，请稍候…'
+          render()
           const next = await loanActionOnline({ action: 'loan-in', teamId, playerId, wageShare: 0.75, promisedRole: 'first-team' })
           applyOnlineGame(next, '租借完成！球员已加入你的阵容，赛季末归队。')
           void refreshAITransferMarket()
@@ -3833,6 +3897,31 @@ document.addEventListener('click', async (event) => {
       } catch (err) {
         showNotice(err instanceof Error ? err.message : '召回失败')
       }
+      break
+    }
+    case 'list-player-market': {
+      if (!playerId) break
+      if (!isOnlineMode()) { showNotice('市场挂牌仅在联机模式可用'); break }
+      const input = document.querySelector<HTMLInputElement>(`[data-sell-asking="${CSS.escape(playerId)}"]`)
+      const asking = input ? Number(input.value) : undefined
+      try {
+        const res = await listPlayerOnMarketOnline(playerId, Number.isFinite(asking) && (asking ?? 0) > 0 ? Math.round(asking!) : undefined)
+        showNotice(res.ok ? '已成功挂牌至全服市场（展示 24 小时，首次出价后 2 小时成交）！' : (res.error ?? '挂牌失败'))
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : '挂牌失败')
+      }
+      render()
+      break
+    }
+    case 'cancel-market-listing': {
+      if (!playerId || !isOnlineMode()) break
+      try {
+        const res = await cancelPlayerListingOnline(playerId)
+        showNotice(res.ok ? '已撤回该球员的市场挂牌。' : (res.error ?? '撤回失败'))
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : '撤回失败')
+      }
+      render()
       break
     }
     case 'proxy-bid-open': {
@@ -3946,6 +4035,35 @@ document.addEventListener('click', async (event) => {
       const result = startPositionWingUpgrade(game, wing, Date.now(), rosterWageBill(game.roster))
       if (result.ok) persist()
       showNotice(result.ok ? `施工队已开工扩建「${label}」（目标 LV${result.targetLevel}）。` : `施工启动失败：${result.error ?? '未知错误'}`)
+      break
+    }
+    case 'position-complex-unlock-builder': {
+      const complex = positionComplexOf(game.economy)
+      const curBuilders = positionComplexBuilders(complex)
+      const cost = nextPositionBuilderCost(complex)
+      if (cost === null) {
+        showNotice('已解锁全部施工队。')
+        break
+      }
+      if (!await confirmModal({
+        kicker: '绿茵专项训练综合体',
+        title: `确认花费 ${cost.toLocaleString()} 解锁第 ${curBuilders + 1} 支施工队？`,
+        message: `解锁后将永久拥有 ${curBuilders + 1} 支施工队，可同时扩建最多 ${curBuilders + 1} 座不同的专项训练馆（不计入 FFP 工资帽）。`,
+        confirmText: '确认解锁',
+        confirmTone: 'primary',
+      })) break
+      if (isOnlineMode()) {
+        try {
+          const next = await unlockPositionBuilderOnline()
+          applyOnlineGame(next, `已永久解锁第 ${curBuilders + 1} 支施工队！`)
+        } catch (failure) {
+          showNotice(failure instanceof Error ? `解锁失败：${failure.message}` : '解锁失败')
+        }
+        break
+      }
+      const result = unlockPositionBuilder(game, rosterWageBill(game.roster))
+      if (result.ok) persist()
+      showNotice(result.ok ? `已永久解锁第 ${result.builders} 支施工队！` : `解锁失败：${result.error ?? '未知错误'}`)
       break
     }
     case 'board-choose': {
@@ -4418,7 +4536,13 @@ document.addEventListener('click', async (event) => {
       const player = game.roster.find(p => p.id === playerId)
       if (!player) break
       const floorPrice = suggestedPrice(game, player)
-      if (typeof window.confirm === 'function' && !window.confirm(`确认以 9 折系统保底价 ${floorPrice.toLocaleString()} 快速挂牌出售 ${player.name}？（下一轮自动成交，成交后个人卡会销毁）`)) break
+      if (!await confirmModal({
+        kicker: '9 折系统保底速卖',
+        title: `确认以 ${floorPrice.toLocaleString()} 快速挂牌 ${player.name}？`,
+        message: '下一轮结算自动成交，成交后该球员个人培养卡会永久销毁。',
+        confirmText: '确认速卖',
+        confirmTone: 'danger',
+      })) break
       const result = listPlayer(game, playerId, floorPrice)
       if (result.ok) persist()
       showNotice(result.ok ? `已按 9 折保底价 ${floorPrice.toLocaleString()} 挂牌 ${player.name}，下一轮自动成交。` : `速卖失败：${result.error ?? '未知错误'}`)
@@ -4822,6 +4946,14 @@ document.addEventListener('click', async (event) => {
       }
       break
     }
+    case 'open-satisfaction':
+      if (playerId) {
+        openPlayerDetail(playerId)
+        ui.playerDetailView = 'profile'
+        render()
+        document.querySelector('#profile-satisfaction-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      }
+      break
     case 'detail':
       if (playerId && ui.lineupSlot && ui.screen === 'lineup') {
         // 正在选人时点名字就是换人：和横幅上「点击下面的球员替换」一致，不再弹详情。
@@ -5177,10 +5309,49 @@ document.addEventListener('click', async (event) => {
     case 'event-option':
       if (actionEl.dataset.option) chooseEvent(actionEl.dataset.option)
       break
+    case 'batch-target-ca-apply': {
+      const input = document.getElementById('batch-target-ca-input') as HTMLInputElement | null
+      const raw = input?.value.trim() ?? (ui.batchTargetCa !== null ? String(ui.batchTargetCa) : '')
+      const num = raw ? Number(raw) : 0
+      const targetCa = Number.isFinite(num) && num > 0 ? Math.round(Math.min(2000, Math.max(1, num))) : undefined
+      ui.batchTargetCa = targetCa ?? null
+      const selectedIds = eligibleBatchPlayers(game)
+        .filter((p) => batchConfigFor(ui.batchPlayerConfigs, p.id).selected)
+        .map((p) => p.id)
+      if (!selectedIds.length) {
+        ui.notice = '请先勾选要设置目标 CA 的球员。'
+        render()
+        break
+      }
+      for (const id of selectedIds) setAutoTrainingConfig(game, id, { targetCa })
+      persist()
+      ui.notice = targetCa
+        ? `已为 ${selectedIds.length} 名已选球员设置目标 CA ≤ ${targetCa}（保留各自培养方向与技能书）。`
+        : `已取消 ${selectedIds.length} 名已选球员的目标 CA 限制。`
+      render()
+      break
+    }
+    case 'batch-target-ca-clear': {
+      ui.batchTargetCa = null
+      const selectedIds = eligibleBatchPlayers(game)
+        .filter((p) => batchConfigFor(ui.batchPlayerConfigs, p.id).selected)
+        .map((p) => p.id)
+      if (!selectedIds.length) {
+        ui.notice = '已清空统一目标 CA 输入。'
+        render()
+        break
+      }
+      for (const id of selectedIds) setAutoTrainingConfig(game, id, { targetCa: undefined })
+      persist()
+      ui.notice = `已取消 ${selectedIds.length} 名已选球员的目标 CA 限制。`
+      render()
+      break
+    }
     case 'training-auto-preset': {
       const id = playerId ?? ui.trainingPlayerId
       const preset = actionEl.dataset.preset as Exclude<AutoTrainingPresetId, 'custom'> | undefined
       if (!id || !preset) break
+      syncTrainingTargetCaDraft(id)
       const next = applyAutoTrainingPreset(game, id, preset)
       if (next) {
         persist()
@@ -5190,9 +5361,19 @@ document.addEventListener('click', async (event) => {
       render()
       break
     }
+    case 'training-auto-target-ca-clear': {
+      const id = playerId ?? ui.trainingPlayerId
+      if (!id) break
+      setAutoTrainingConfig(game, id, { targetCa: undefined })
+      persist()
+      ui.notice = '已取消目标 CA 限制。'
+      render()
+      break
+    }
     case 'training-auto-mode': {
       const id = playerId ?? ui.trainingPlayerId
       if (!id) break
+      syncTrainingTargetCaDraft(id)
       const mode = actionEl.dataset.mode === 'targets' || actionEl.dataset.mode === 'max' ? actionEl.dataset.mode : 'priority'
       setAutoTrainingConfig(game, id, { mode, preset: mode === 'max' ? 'max' : mode === 'targets' ? 'custom' : undefined })
       persist()
@@ -5229,6 +5410,7 @@ document.addEventListener('click', async (event) => {
     case 'training-auto-save': {
       const id = playerId ?? ui.trainingPlayerId
       if (!id) break
+      const caDraft = trainingTargetCaDraft()
       const targets: Partial<Record<AttrKey, number>> = { ...autoTrainingConfig(game, id).targets }
       document.querySelectorAll<HTMLInputElement>('input[data-auto-target]').forEach((input) => {
         const key = input.dataset.autoTarget as AttrKey | undefined
@@ -5236,9 +5418,13 @@ document.addEventListener('click', async (event) => {
         const value = Number(input.value)
         targets[key] = Number.isFinite(value) ? Math.round(Math.max(0, Math.min(2000, value))) : 0
       })
-      setAutoTrainingConfig(game, id, { targets, preset: 'custom' })
+      setAutoTrainingConfig(game, id, {
+        targets,
+        preset: 'custom',
+        ...(caDraft.present ? { targetCa: caDraft.targetCa } : {}),
+      })
       persist()
-      ui.notice = '最低目标设置已保存。'
+      ui.notice = caDraft.present && caDraft.targetCa ? `最低目标与目标 CA（≤${caDraft.targetCa}）已保存。` : '最低目标设置已保存。'
       render()
       break
     }
@@ -5246,6 +5432,7 @@ document.addEventListener('click', async (event) => {
       const id = playerId ?? ui.trainingPlayerId
       if (!id) break
       const targets = trainingTargetDraft(id)
+      const caDraft = trainingTargetCaDraft()
       if (!game.training[id] && !game.candidates[id]) {
         const started = await beginTraining(id)
         if (!started.ok) {
@@ -5257,13 +5444,19 @@ document.addEventListener('click', async (event) => {
         ui.trainingPlayerId = id
         ui.screen = 'training'
       }
-      setAutoTrainingConfig(game, id, { ...(targets ? { targets, preset: 'custom' as const } : {}), autopilot: true })
+      setAutoTrainingConfig(game, id, {
+        ...(targets ? { targets, preset: 'custom' as const } : {}),
+        ...(caDraft.present ? { targetCa: caDraft.targetCa } : {}),
+        autopilot: true,
+      })
       ui.autoStrategyOpen = false
       ui.autoStrategyDetail = false
       persist()
       const player = game.roster.find((item) => item.id === id)
-      const label = player ? autoPresetLabel(player, autoTrainingConfig(game, id)) : ''
-      ui.notice = `已开启自动培养${label ? `（${label}）` : ''}：后续回合将自动进行。`
+      const nextCfg = autoTrainingConfig(game, id)
+      const label = player ? autoPresetLabel(player, nextCfg) : ''
+      const caNote = nextCfg.targetCa ? ` · 控CA≤${nextCfg.targetCa}` : ''
+      ui.notice = `已开启自动培养${label ? `（${label}${caNote}）` : ''}：后续回合将自动进行。`
       render()
       break
     }
@@ -5298,14 +5491,17 @@ document.addEventListener('click', async (event) => {
       render()
       break
     case 'auto-strategy-detail-open':
+      syncTrainingTargetCaDraft(ui.trainingPlayerId)
       ui.autoStrategyDetail = true
       render()
       break
     case 'auto-strategy-detail-back':
+      syncTrainingTargetCaDraft(ui.trainingPlayerId)
       ui.autoStrategyDetail = false
       render()
       break
     case 'auto-strategy-close':
+      syncTrainingTargetCaDraft(ui.trainingPlayerId)
       ui.autoStrategyOpen = false
       ui.autoStrategyDetail = false
       render()
@@ -5407,12 +5603,14 @@ document.addEventListener('click', async (event) => {
       cardActionPending = true
       syncAutoTraining()
       try {
-        if (isOnlineMode()) await deleteScoutingOnline(reportId)
-        else {
+        if (isOnlineMode()) {
+          const next = await deleteScoutingOnline(reportId)
+          applyOnlineGame(next, '球探报告已删除，费用不退还。')
+        } else {
           const result = commitOfflineTransaction(() => deleteScoutReport(game, reportId, Date.now()))
           if (!result.ok) throw new Error(result.error ?? '删除失败')
+          ui.notice = '球探报告已删除，费用不退还。'
         }
-        ui.notice = '球探报告已删除，费用不退还。'
       } catch (error) { ui.notice = error instanceof Error ? error.message : '删除失败' }
       finally { cardActionPending = false }
       render()
@@ -5524,12 +5722,14 @@ document.addEventListener('click', async (event) => {
       cardActionPending = true
       syncAutoTraining()
       try {
-        if (isOnlineMode()) await deleteScoutExpeditionOnline(expeditionId)
-        else {
+        if (isOnlineMode()) {
+          const next = await deleteScoutExpeditionOnline(expeditionId)
+          applyOnlineGame(next, '球探外派记录已删除。')
+        } else {
           const result = commitOfflineTransaction(() => deleteScoutExpedition(game, expeditionId, Date.now()))
           if (!result.ok) throw new Error(result.error ?? '删除失败')
+          ui.notice = '球探外派记录已删除。'
         }
-        ui.notice = '球探外派记录已删除。'
       } catch (error) {
         ui.notice = error instanceof Error ? error.message : '删除失败'
       } finally {
@@ -7471,6 +7671,22 @@ document.addEventListener('change', async (event) => {
     }
     return
   }
+  if (target.dataset.batchTargetCa !== undefined) {
+    const id = target.dataset.batchTargetCa
+    const raw = target.value.trim()
+    const num = raw ? Number(raw) : 0
+    const targetCa = Number.isFinite(num) && num > 0 ? Math.round(Math.min(2000, Math.max(1, num))) : undefined
+    setAutoTrainingConfig(game, id, { targetCa })
+    persist()
+    render()
+    return
+  }
+  if (target.id === 'batch-target-ca-input') {
+    const raw = target.value.trim()
+    const num = raw ? Number(raw) : 0
+    ui.batchTargetCa = Number.isFinite(num) && num > 0 ? Math.round(Math.min(2000, Math.max(1, num))) : null
+    return
+  }
   if (target.dataset.batchGlobalPreset !== undefined) {
     const id = Number(target.value)
     ui.batchGlobalPresetId = Number.isSafeInteger(id) && id > 0 ? id : null
@@ -8262,6 +8478,9 @@ window.setInterval(() => {
   const at = serverNow()
   if (ui.screen === 'events' && isSeasonEventModeEnabled('classic', game.season.index) && !ui.completing && shouldPollClassicView()) {
     void fetchClassicView().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
+  }
+  if (ui.screen === 'events' && (isSeasonEventModeEnabled('pitch_cards', game.season.index) || ui.pitchCardsPracticeOpen) && !ui.completing && shouldPollPitchCardsLeaderboard()) {
+    void refreshPitchCardsLeaderboard().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
   }
   if (isOnlineMode() && !scoutRefreshPending && !cardActionPending && !trainingStartPending && at - lastScoutRefreshAttempt >= 30_000 &&
       ((game.scoutReports ?? []).some(report => report.readyAt <= at && !report.estimatedAttrs) ||

@@ -151,6 +151,28 @@ describe('转会市场展示原始 CA', () => {
     game.economy!.balance = 1
     const disabledBtn = rowFor(renderTransfer(), player.id).match(/<button[^>]*data-action="auction-bid"[^>]*>/)![0]
     expect(disabledBtn).toContain('disabled')
-    expect(disabledBtn).toContain('title="余额不足"')
+    expect(disabledBtn).toContain('title="余额不足（含税需 ')
+  })
+
+  it('checks the bid dialog against the tax-inclusive proxy reserve and remaining allowance', async () => {
+    const { game, player, ui, marketState, onlineState, renderNegotiationOverlay } = await setup()
+    game.season.tier = 'division2'
+    game.season.index = 6
+    onlineState.status = 'online'
+    onlineState.user = { id: 'buyer', username: 'Buyer' }
+    marketState.pool = [player]
+    marketState.auctions = [{
+      playerId: 'other', playerName: 'Other', startedAt: 0, endsAt: 100,
+      bids: [{ accountId: 'buyer', club: 'Buyer', amount: 100_000, maxBid: 10_000_000, at: 0 }],
+    }]
+    ui.negotiation = { kind: 'bid', playerId: player.id, asking: 10_000_000, value: 10_000_000, offer: 10_000_000, goal: 'title', role: 'star' }
+    game.economy!.balance = 23_919_999
+    const html = renderNegotiationOverlay()
+    expect(html).toContain((12_500_000).toLocaleString())
+    expect(html).toContain((11_420_000).toLocaleString())
+    expect(html).toMatch(/data-action="nego-confirm"[^>]*disabled/)
+    game.economy!.balance++
+    expect(renderNegotiationOverlay()).not.toMatch(/data-action="nego-confirm"[^>]*disabled/)
+    onlineState.user = null
   })
 })

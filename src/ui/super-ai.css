@@ -107,6 +107,11 @@
 .scout-dossier.is-super-ai > summary.scout-head .scout-head-title .ico { color: var(--sai-cyan); }
 .scout-dossier.is-super-ai > summary.scout-head .super-ai-mark { margin-inline: 2px; vertical-align: -3px; }
 .super-ai-mark[data-tip], .super-ai-tag[data-tip] { cursor: help; }
+.panel-head > h2:has(> .super-ai-tag) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+}
+.panel-head > h2 > .super-ai-mark { margin-left: 0; }
+.panel-head > h2 > .super-ai-tag { min-height: 17px; }
 .chat-super-coaches {
   display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-bottom: 6px;
   color: var(--text-2); font-size: 11.5px; font-weight: 650;
@@ -271,6 +276,7 @@
   background: var(--sai-disc);
 }
 .chat-msg.chat-msg--super-ai {
+  flex: none;
   position: relative; overflow: hidden;
   border: 1px solid transparent;
   background:

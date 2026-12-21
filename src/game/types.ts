@@ -544,6 +544,8 @@ export type PlayerAcquiredMeta = {
   acquiredSeason: number
   acquiredRound: number
   bosman?: boolean
+  /** 通过全服市场买入后的再次挂牌冷却截止时间戳（默认 48 小时）。 */
+  marketListedLockUntil?: number
 }
 
 export type StructuredOffer = {
@@ -621,7 +623,7 @@ export type TransferLedger = {
   preContracts: Array<{ id: string; playerId: string; playerName: string; fromClubId: string; fromClubName: string; toClubId: string; toClubName: string; arrivesSeason: number; wage: number; years: number; signingFee: number; role: 'star' | 'first-team' | 'rotation' | 'prospect'; releaseClause?: number; goal?: 'title' | 'promotion' | 'top-half' | 'survival' }>
   activeLoans: LoanAgreement[]
   negotiationCooldowns?: Record<string, number>
-  /** 本赛季累计买人现金支出（用于单季累计引援超额附加税，换季自动按 seasonIndex 清零）。 */
+  /** 本赛季交易市场净花费（买人现金支出 − 卖人实收现金，可为负，用于单季超额附加税，换季自动按 seasonIndex 清零）。 */
   seasonTransferSpend?: { seasonIndex: number; amount: number }
 }
 
@@ -1808,7 +1810,12 @@ export type PositionFacilityUpgradeJob = {
 
 export type PositionComplexState = {
   levels: Partial<Record<PositionFacilityId, number>>
+  /** 已解锁的施工队数量（默认 1，最多 3；第 2 支 300 万、第 3 支 500 万，永久保留）。 */
+  builders?: number
+  /** 兼容旧存档的单任务字段（同步为 activeJobs[0]）。 */
   activeJob?: PositionFacilityUpgradeJob
+  /** 当前并行施工中的专项场馆任务列表（数量 ≤ builders，同一场馆不可重复并发）。 */
+  activeJobs?: PositionFacilityUpgradeJob[]
 }
 
 export type MatchMode = 'friendly' | 'legend' | 'cup' | 'peak'
@@ -2630,4 +2637,6 @@ export type TrainingAutoConfig = {
   priority: AttrKey[]
   /** 最低目标（存档值 0–2000）；没达到就优先安排对应训练。 */
   targets: Partial<Record<AttrKey, number>>
+  /** 可选的目标 CA 上限（留空或 0 表示不限）；达到或即将超过该 CA 时自动控体停涨，期间仍按所选综合收益或主要属性方向培养。 */
+  targetCa?: number
 }

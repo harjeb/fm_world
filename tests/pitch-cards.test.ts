@@ -11,6 +11,7 @@ import {
 import {
   applyPitchCardMove,
   buildOwnedDeckFromCollection,
+  buildPitchCardLeaderboard,
   claimDailyPitchCardPacks,
   claimPitchCardBookReward,
   COLLECTIBLE_PITCH_CARDS,
@@ -32,7 +33,9 @@ import {
   PITCH_CARDS_STARTER_PACKS,
   PITCH_CARDS_TITLE_ID,
   moveStamp,
+  pickGhostOpponent,
   planLaneTurn,
+  startPitchCardMatch,
   recordPitchCardDefenseResult,
   rollSinglePackRarity,
   savePitchCardDeck,
@@ -338,5 +341,81 @@ describe('S6+ Pitch Cards TCG', () => {
 
     expect(JSON.stringify(game.roster)).toBe(rosterSnapshot)
     void (['gk_base'] as PitchCardId[])
+  })
+
+  it('buildPitchCardLeaderboard 完整包含所有玩家并按天梯分、已参战、最高分、胜负与防守胜场稳定排序', () => {
+    const view = buildPitchCardLeaderboard({
+      seasonIndex: 6,
+      updatedAt: 123456,
+      rows: [
+        { accountId: 'u_idle', clubName: '未开局队', mmr: 1000, peakMmr: 1000, wins: 0, losses: 0, rankedGames: 0, streak: 0, defenseWins: 0, defenseLosses: 0 },
+        { accountId: 'u_played_1000', clubName: '参战千分队', mmr: 1000, peakMmr: 1020, wins: 0, losses: 3, rankedGames: 3, streak: 0, defenseWins: 2, defenseLosses: 1 },
+        { accountId: 'u_top', clubName: '领跑豪门', mmr: 1260, peakMmr: 1280, wins: 10, losses: 2, rankedGames: 12, streak: 4, defenseWins: 3, defenseLosses: 1 },
+        { accountId: 'u_mid_b', clubName: '并列B队', mmr: 1050, peakMmr: 1050, wins: 2, losses: 1, rankedGames: 3, streak: 1, defenseWins: 1, defenseLosses: 0, isSelf: true },
+        { accountId: 'u_mid_a', clubName: '并列A队', mmr: 1050, peakMmr: 1050, wins: 2, losses: 1, rankedGames: 3, streak: 1, defenseWins: 4, defenseLosses: 0 },
+      ],
+    })
+    expect(view.totalPlayers).toBe(5)
+    expect(view.activePlayers).toBe(4)
+    expect(view.myRank).toBe(3)
+    expect(view.entries.map((e) => [e.rank, e.accountId, e.rankLabel])).toEqual([
+      [1, 'u_top', '黄金牌师'],
+      [2, 'u_mid_a', '青铜牌手'],
+      [3, 'u_mid_b', '青铜牌手'],
+      [4, 'u_played_1000', '青铜牌手'],
+      [5, 'u_idle', '青铜牌手'],
+    ])
+  })
+
+  it('pickGhostOpponent 天梯永远按分数自动随机匹配且优先全服真人牌组，覆盖全部同分段候选且高分段自动切回同分名帅', () => {
+    const game = createInitialGame()
+    game.season.index = 6
+    const ladder = ensurePitchCards(game)
+    ladder.mmr = 1040
+
+    const humanPool = Array.from({ length: 8 }, (_, idx) => ({
+      id: `ghost:h${idx}`,
+      ownerName: `真人俱乐部${idx + 1}`,
+      deckName: `真人卡组${idx + 1}`,
+      coachStyle: 'balanced' as const,
+      mmr: 1000 + idx * 10,
+      cards: [...STARTER_NEWBIE_DECK],
+      isPreset: false,
+    }))
+
+    // 1. 正式天梯无视 preferredOpponentId（禁止指定软柿子刷分），且全部命中真人牌组，均匀覆盖后排候选（索引 >= 4）
+    const seen = new Set<string>()
+    for (let s = 1; s <= 60; s++) {
+      const opp = pickGhostOpponent(ladder, humanPool, 'ghost:self', s * 97, MASTER_GHOST_SNAPSHOTS[0].id, 'ranked')
+      expect(opp.isPreset).not.toBe(true)
+      expect(opp.id.startsWith('ghost:h')).toBe(true)
+      seen.add(opp.id)
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(6)
+    expect([...seen].some((id) => Number(id.slice('ghost:h'.length)) >= 4)).toBe(true)
+
+    // 2. 练习模式仍支持手动指定对手
+    const practicePick = pickGhostOpponent(ladder, humanPool, 'ghost:self', 1, MASTER_GHOST_SNAPSHOTS[0].id, 'practice')
+    expect(practicePick.id).toBe(MASTER_GHOST_SNAPSHOTS[0].id)
+
+    // 3. 高分段（1520）附近没有同分段真人时，自动匹配相近分数的名帅幽灵，而不是拉来 1000 分新手
+    ladder.mmr = 1520
+    const highOpp = pickGhostOpponent(ladder, humanPool, 'ghost:self', 42, undefined, 'ranked')
+    expect(Math.abs(highOpp.mmr - 1520)).toBeLessThanOrEqual(200)
+    expect(highOpp.isPreset).toBe(true)
+
+    // 4. startPitchCardMatch 正确记录 opponentIsHuman 与 opponentMmr
+    ladder.mmr = 1040
+    const started = startPitchCardMatch(game, ladder, {
+      mode: 'ranked',
+      ghostPool: humanPool,
+      selfGhostId: 'ghost:self',
+      preferredOpponentId: MASTER_GHOST_SNAPSHOTS[0].id,
+      now: Date.UTC(2026, 11, 20, 4, 0),
+    })
+    expect(started.ok).toBe(true)
+    expect(ladder.activeMatch?.opponentIsHuman).toBe(true)
+    expect(ladder.activeMatch?.opponentGhostId.startsWith('ghost:h')).toBe(true)
+    expect(ladder.activeMatch?.opponentMmr).toBeGreaterThanOrEqual(1000)
   })
 })

@@ -8,7 +8,7 @@ import {
   readDetailedPositions,
 } from './detailed-positions.ts'
 import { derivedRng, hashString } from './rng.ts'
-import { NATURAL_STAR_POSITIONS, NATURAL_STAR_POSITIONS_V1 } from './data/natural-star-positions.ts'
+import { NATURAL_STAR_POSITIONS, NATURAL_STAR_POSITIONS_V1, REBALANCED_FULLBACK_POSITIONS } from './data/natural-star-positions.ts'
 
 export type PositionProfile = { version: 2; primary: DetailedPosition; floors: DetailedPositionTable }
 type LegacyOrCurrentProfile = { version: 1 | 2; primary: string; floors: Record<string, number | undefined> }
@@ -226,6 +226,20 @@ export function withPositionFloors(positions: PositionTable, table: DetailedPosi
 export function backfillNaturalPlayer(player: Player, profile = naturalPositionProfile(player)): boolean {
   const current = withPositionFloors(player.positions, player.detailedPositions, profile.floors)
   const base = withPositionFloors(player.basePositions ?? player.positions, player.baseDetailedPositions, profile.floors)
+  if (
+    player.era !== 'random'
+    && /^p\d+$/.test(player.starKey ?? player.seedId)
+    && Object.hasOwn(REBALANCED_FULLBACK_POSITIONS, player.enName)
+    && (profile.primary === 'LB' || profile.primary === 'RB')
+  ) {
+    // 确保改造后的边后卫以 LB/RB 为明确最高主位置，原中场位置保留为高熟练度副位置（≤88）。
+    for (const tbl of [current, base]) {
+      tbl[profile.primary] = 100
+      for (const oldMid of ['DMF', 'CMF', 'AMF'] as const) {
+        if ((tbl[oldMid] ?? 0) > 88) tbl[oldMid] = 88
+      }
+    }
+  }
   const changed = !player.positionProfile
     || player.detailedPositionsVersion !== 2
     || player.baseDetailedPositionsVersion !== 2

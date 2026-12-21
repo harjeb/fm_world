@@ -405,3 +405,141 @@
   color: #cbd5e1;
 }
 
+/* ===== Pitch Cards Global Leaderboard ===== */
+.pc-lb-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: linear-gradient(120deg, rgba(16, 40, 32, 0.9), rgba(16, 24, 32, 0.92));
+  border: 1px solid rgba(74, 222, 128, 0.24);
+}
+
+.pc-lb-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pc-lb-lobby-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+
+.pc-practice-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.25);
+}
+
+.pc-practice-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pc-lb-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.pc-lb-table {
+  width: 100%;
+  min-width: 620px;
+}
+
+.pc-lb-row.is-self {
+  background: rgba(74, 222, 128, 0.12);
+}
+
+.pc-lb-row.is-self td:first-child {
+  box-shadow: inset 3px 0 0 #4ade80;
+}
+
+.pc-lb-row.is-idle {
+  opacity: 0.78;
+}
+
+.pc-lb-row.is-self.is-idle {
+  opacity: 1;
+}
+
+.pc-lb-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text);
+}
+
+.pc-lb-rank--1 {
+  background: linear-gradient(135deg, #facc15, #eab308);
+  color: #1c1917;
+}
+
+.pc-lb-rank--2 {
+  background: linear-gradient(135deg, #e2e8f0, #94a3b8);
+  color: #0f172a;
+}
+
+.pc-lb-rank--3 {
+  background: linear-gradient(135deg, #fdba74, #c2410c);
+  color: #fff7ed;
+}
+
+.pc-lb-club {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pc-lb-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #4fd08a;
+  flex: none;
+}
+
+.pc-lb-name {
+  font-weight: 700;
+}
+
+.pc-lb-league {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--muted);
+}
+
+.pc-lb-deck {
+  max-width: 210px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+

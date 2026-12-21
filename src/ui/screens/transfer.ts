@@ -37,7 +37,7 @@ import { aiAcquisitionCapValue, marketValuation } from '../../game/market-valuat
 import { basePlayerMarketValue } from '../../game/pricing.ts'
 import { AI_MIN_SQUAD, MIN_SQUAD } from '../../game/squad.ts'
 import { economyOf } from '../../game/economy.ts'
-import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, committedFunds, leadingBid, minimumBid } from '../../game/auction.ts'
+import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, PLAYER_LISTING_BID_COUNTDOWN_MS, PLAYER_LISTING_DURATION_MS, auctionReservation, committedFunds, leadingBid, marketListingLockRemaining, minimumBid, playerListingPriceRange } from '../../game/auction.ts'
 import { traitEffectText } from '../../game/data/skill-effects.ts'
 import { traitNameOf } from '../../game/data/star-traits.ts'
 import { SQUAD_LIMIT, aiTransferOffers, bestMarketValue, freeAgentAsking, saleChance, suggestedPrice, transferWindowOpen } from '../../game/market.ts'
@@ -238,15 +238,19 @@ function marketTab(): string {
         : isLoanedIn
           ? tag('租入', 'info')
           : `<button class="btn small ${isNotForSale ? 'warn' : 'ghost'}" data-action="toggle-not-for-sale" data-player="${esc(player.id)}" title="${isNotForSale ? '当前为非卖品，AI 不会报价；点击恢复可谈' : '点击设为非卖品，屏蔽 AI 报价'}">${isNotForSale ? `${icon('lock', 11)}非卖` : '可谈'}</button>`
-    const actionDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || Boolean(flipAudit.blockedReason) || !open || Boolean(game.activeMatch)
-    const quickSellDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || !open || Boolean(game.activeMatch) || isFloorListed
+    const online = isOnlineMode()
+    const activeListing = online ? marketState.auctions.find((a) => a.playerId === player.id && a.listing) : undefined
+    const lockLeft = marketListingLockRemaining(player, now)
+    const listingRange = playerListingPriceRange(game, player)
+    const actionDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || Boolean(flipAudit.blockedReason) || !open || Boolean(game.activeMatch) || isFloorListed || Boolean(activeListing) || lockLeft > 0
+    const quickSellDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || !open || Boolean(game.activeMatch) || isFloorListed || Boolean(activeListing)
     const loanOutErr = loanWindowError(game)
     const loanOutLockedReason = game.activeMatch
       ? '比赛进行中不能外租'
       : lineupLocked
         ? '阵容已锁定，开赛前 30 分钟内不能外租'
         : ''
-    const loanOutDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || Boolean(loanOutErr) || Boolean(loanOutLockedReason)
+    const loanOutDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || Boolean(loanOutErr) || Boolean(loanOutLockedReason) || Boolean(activeListing)
     const loanOutTitle = tsubasaBlocked
       ? '足球小将联动球员不允许外租'
       : retiringBlocked
@@ -255,17 +259,26 @@ function marketTab(): string {
           ? '租入球员不可转租'
           : youthBlocked
             ? '在营青年或提拔未满一周的青训球员不能外租'
-            : loanOutLockedReason || loanOutErr || '将球员外租至有需求的 AI 俱乐部（需二次确认）'
+            : activeListing
+              ? '该球员已在市场挂牌，请先撤回或等待成交'
+              : loanOutLockedReason || loanOutErr || '将球员外租至有需求的 AI 俱乐部（需二次确认）'
+    const marketBtnHtml = online
+      ? activeListing
+        ? activeListing.bids.length === 0
+          ? `<button class="btn small warn" data-action="cancel-market-listing" data-player="${esc(player.id)}" title="尚未有人出价，点击可撤回挂牌">撤回挂牌</button>`
+          : `<button class="btn small" disabled title="已有买家出价（当前 ${leadingBid(activeListing).amount.toLocaleString()}），2 小时倒计时成交中">竞拍中 ${leadingBid(activeListing).amount.toLocaleString()}</button>`
+        : `<button class="btn small primary" data-action="list-player-market" data-player="${esc(player.id)}" ${actionDisabled ? `disabled title="${esc(lockLeft > 0 ? `市场买入未满 48 小时（余约 ${Math.ceil(lockLeft / 3_600_000)} 小时）` : listTitle)}"` : `title="挂牌 24 小时，全服玩家与 AI 均可竞拍；首次出价后 2 小时成交（起拍价限 ${listingRange.min.toLocaleString()}–${listingRange.max.toLocaleString()}，卖方扣 ${taxPct}% 团结税）"`}>市场挂牌</button>`
+      : `<button class="btn small primary" data-action="offer-player-out" data-player="${esc(player.id)}" ${actionDisabled || coolLeft > 0 ? `disabled title="${esc(coolLeft > 0 ? `推荐冷却中（余 ${countdownText(coolLeft)}）` : listTitle)}"` : 'title="向全服 AI 推销，报价将出现在「收到的报价」"'}>推给 AI</button>`
     return `<tr data-key="${esc(player.id)}">
       <td>${playerPositionBadge(player)}</td>
       ${nameCell(player)}
       <td class="num strong">${caHeat(initialDisplayCA(player))}</td>
-      <td class="num">${marketValueLabel(player)}<small class="dim block-sub">封顶 ${capAllowed.toLocaleString()}</small></td>
-      <td>${statusCell}</td>
-      <td class="price-cell"><input type="number" class="compact" min="1000" step="1000" value="${draftAsk}" aria-label="${esc(player.name)} 推荐要价" data-sell-asking="${esc(player.id)}" ${actionDisabled ? 'disabled' : ''}></td>
+      <td class="num">${marketValueLabel(player)}<small class="dim block-sub">${online ? `起拍 ${listingRange.min.toLocaleString()}–${listingRange.max.toLocaleString()}` : `封顶 ${capAllowed.toLocaleString()}`}</small></td>
+      <td>${activeListing ? tag(activeListing.bids.length ? `竞拍中 · 余 ${countdownText(activeListing.endsAt - now)}` : `挂牌中 · 余 ${countdownText(activeListing.endsAt - now)}`, activeListing.bids.length ? 'gold' : 'info') : statusCell}</td>
+      <td class="price-cell"><input type="number" class="compact" min="${online ? listingRange.min : 1000}" ${online ? `max="${listingRange.max}"` : ''} step="1000" value="${online ? listingRange.value : draftAsk}" aria-label="${esc(player.name)} ${online ? '挂牌起拍价' : '推荐要价'}" data-sell-asking="${esc(player.id)}" ${actionDisabled ? 'disabled' : ''}></td>
       <td class="num actions-cell">
-        <button class="btn small primary" data-action="offer-player-out" data-player="${esc(player.id)}" ${actionDisabled || coolLeft > 0 ? `disabled title="${esc(coolLeft > 0 ? `推荐冷却中（余 ${countdownText(coolLeft)}）` : listTitle)}"` : 'title="向全服 AI 推销，报价将出现在「收到的报价」"'}>推给 AI</button>
-        <button class="btn small" data-action="quick-sell-player" data-player="${esc(player.id)}" ${quickSellDisabled ? `disabled title="${esc(isFloorListed ? '已挂 9 折保底，等待下一轮成交' : listTitle || '当前暂不可速卖')}"` : `title="按 9 折系统保底价 ${floorAsk.toLocaleString()} 快速挂牌，下一轮成交"`}>${isFloorListed ? '已挂9折' : '9折速卖'}</button>
+        ${marketBtnHtml}
+        <button class="btn small" data-action="quick-sell-player" data-player="${esc(player.id)}" ${quickSellDisabled ? `disabled title="${esc(isFloorListed ? '已挂 9 折保底，等待下一轮成交' : activeListing ? '市场挂牌中不可速卖' : listTitle || '当前暂不可速卖')}"` : `title="按 9 折系统保底价 ${floorAsk.toLocaleString()} 快速挂牌，下一轮成交"`}>${isFloorListed ? '已挂9折' : '9折速卖'}</button>
         <button class="btn small ghost" data-action="loan-out-player" data-player="${esc(player.id)}" ${loanOutDisabled ? `disabled title="${esc(loanOutTitle)}"` : `title="${esc(loanOutTitle)}"`}>外租</button>
       </td>
     </tr>`
@@ -314,7 +327,7 @@ function marketTab(): string {
       <th>要价</th>
       <th></th>
     </tr></thead><tbody>${sellRows}</tbody></table></div>` : '<p class="muted pad">该位置没有可展示的球员。</p>'}`
-  return `<div class="banner ${open ? 'good' : 'muted'}">${icon('swap', 16)}<b>卖人与外租</b><span>想卖高价点「推给 AI」（扣 ${taxPct}% 团结税，报价在「收到的报价」确认），急清空间直接点「9折速卖」；外租保留青训减免资格。成交后该球员个人卡会销毁。</span></div>
+  return `<div class="banner ${open ? 'good' : 'muted'}">${icon('swap', 16)}<b>卖人与外租</b><span>${isOnlineMode() ? `想卖高价点「市场挂牌」（24 小时公开竞拍，全服玩家与 AI 均可出价，首次出价后 2 小时成交，卖方扣 ${taxPct}% 团结税）` : `想卖高价点「推给 AI」（扣 ${taxPct}% 团结税，报价在「收到的报价」确认）`}，急清空间直接点「9折速卖」；外租保留青训减免资格。成交后该球员个人卡会销毁。</span></div>
     ${panel('一线队出售 / 外租', sell, { flush: true })}
     ${panel(`9 折保底挂牌队列 <small>${market?.listings.length ?? 0} 挂牌中</small>`, `
       <div class="toolbar">
@@ -329,12 +342,46 @@ function marketTab(): string {
 function auctionTab(): string {
   const economy = economyOf(game)
   const me = onlineState.user?.id ?? ''
-  const committed = committedFunds(marketState.auctions, me)
+  const { totalCost: committed, spentAfter } = auctionReservation(game, marketState.auctions, me)
   const boardTransfer = isBoardBudgetActive(game) ? Math.max(0, game.board!.current!.transferBudget) : 0
   const totalAvailable = boardTransfer + economy.balance - committed
   const canTrade = transferWindowOpen(game) && (!game.activeMatch || !!game.activeMatch.context.isLeague)
+  const clubListings = marketState.auctions
+    .filter((auction) => Boolean(auction.listing))
+    .slice()
+    .sort((a, b) => a.endsAt - b.endsAt)
+  const clubListingRows = clubListings.map((auction) => {
+    const listing = auction.listing!
+    const player = listing.player
+    const isSeller = listing.sellerAccountId === me
+    const hasBids = auction.bids.length > 0
+    const lead = hasBids ? leadingBid(auction) : null
+    const mine = lead?.accountId === me
+    const next = minimumBid(player, auction)
+    const left = auction.endsAt - serverNow()
+    const myCeiling = mine && lead?.maxBid ? `（代理封顶 ${lead.maxBid.toLocaleString()}）` : ''
+    const retiring = isRetiringThisSeason(game, player)
+    const actionHtml = isSeller
+      ? hasBids
+        ? `<span class="muted small">已锁定 · 等成交</span>`
+        : `<button class="btn small warn" data-action="cancel-market-listing" data-player="${esc(player.id)}">撤回挂牌</button>`
+      : mine
+        ? `<button class="btn small ghost" data-action="proxy-bid-open" data-player="${esc(player.id)}" ${retiring ? `disabled title="${esc(retiringLockReason(player))}"` : 'title="提高代理封顶上限"'}>调高代理上限</button>`
+        : `<input class="bid-input" type="number" min="${next}" step="1000" value="${next}" data-bid-amount aria-label="出价金额" ${retiring ? 'disabled' : ''}><button class="btn small primary" data-action="auction-bid" data-player="${esc(player.id)}" ${canTrade && next > 0 && !retiring ? '' : `disabled${retiring ? ` title="${esc(retiringLockReason(player))}"` : ''}`}>${hasBids ? '加价' : '出价'}</button><button class="btn small ghost" data-action="proxy-bid-open" data-player="${esc(player.id)}" ${canTrade && next > 0 && !retiring ? '' : `disabled${retiring ? ` title="${esc(retiringLockReason(player))}"` : ''}`}>代理封顶</button>`
+    return `<tr data-key="listing-${esc(player.id)}">
+      <td>${playerPositionBadge(player)}</td>
+      ${nameCell(player)}
+      <td class="dim">${esc(listing.sellerClubName)}${isSeller ? ' <small class="up">(本队)</small>' : ''}</td>
+      <td class="num">${player.age ?? 24}</td>
+      <td class="num strong">${caHeat(initialDisplayCA(player))}</td>
+      <td class="num strong">${(lead ? lead.amount : listing.askingPrice).toLocaleString()}</td>
+      <td>${hasBids ? (mine ? `${tag('你领先', 'good')}${myCeiling ? `<small class="dim block-sub">${myCeiling}</small>` : ''}` : esc(lead!.club)) : tag('待出价', 'dim')}</td>
+      <td class="num"><span class="countdown ${left < AUCTION_EXTEND_MS ? 'urgent' : ''}" data-countdown-end="${auction.endsAt}">${countdownText(left)}</span></td>
+      <td class="num actions-cell">${actionHtml}</td>
+    </tr>`
+  }).join('')
   const running = marketState.auctions
-    .filter((auction) => marketState.pool.some((player) => player.id === auction.playerId))
+    .filter((auction) => !auction.listing && marketState.pool.some((player) => player.id === auction.playerId))
     .slice()
     .sort((a, b) => a.endsAt - b.endsAt)
   const auctionRows = running.map((auction) => {
@@ -369,11 +416,10 @@ function auctionTab(): string {
   const pageSize = 20
   const pages = Math.max(1, Math.ceil(agents.length / pageSize))
   ui.clubPage = Math.min(ui.clubPage, pages - 1)
-  const spentThisSeason = seasonTransferSpendOf(game)
   const rows = agents.slice(ui.clubPage * pageSize, ui.clubPage * pageSize + pageSize).map(({ player, ca, price: opening }) => {
     const isRegular = !player.starKey && !isTsubasaPlayer(player)
     const retiring = isRetiringThisSeason(game, player)
-    const openingTax = computeBuyerTransferTax({ amount: opening, tier: game.season?.tier, spentBefore: spentThisSeason })
+    const openingTax = computeBuyerTransferTax({ amount: opening, tier: game.season?.tier, spentBefore: spentAfter })
     const disabledReason = retiring
       ? retiringLockReason(player)
       : opening <= 0
@@ -400,8 +446,9 @@ function auctionTab(): string {
   }).join('')
   const logRows = marketState.log.slice(0, 8).map((item) => `<li>${item.club ? `<b>${ownName(item.club, item.club === game.clubName)}</b> 以 ${item.amount.toLocaleString()} 签下 ${esc(item.playerName)}` : `${esc(item.playerName)} 流拍，回到市场`}</li>`).join('')
   return `
-    <p class="hint">${icon('clock', 13)} 第一口出价开启 <b>${AUCTION_DURATION_MS / 60_000} 分钟</b> 限时竞拍（最后 ${AUCTION_EXTEND_MS / 60_000} 分钟内跟价顺延 ${AUCTION_EXTEND_MS / 60_000} 分钟），<b>全免跟价手续费</b> 并支持「代理封顶自动领跑」；非球星自由球员支持按底价直接零等待签约。</p>
-    ${running.length ? panel(`竞拍中 <small>${running.length}</small>`, `<div class="table-scroll"><table class="dt auction-table transfer-table"><thead><tr><th>位置</th><th>球员</th><th class="num">龄</th><th class="num">原始 CA</th><th>特性</th><th class="num">当前价</th><th>领先</th><th class="num">倒计时</th><th class="num">出价</th></tr></thead><tbody>${auctionRows}</tbody></table></div>`, { flush: true }) : ''}
+    <p class="hint">${icon('clock', 13)} 自由球星第一口出价开启 <b>${AUCTION_DURATION_MS / 60_000} 分钟</b> 竞拍；俱乐部挂牌默认展示 <b>${PLAYER_LISTING_DURATION_MS / 3_600_000} 小时</b>，首次出价后收窄至 <b>${PLAYER_LISTING_BID_COUNTDOWN_MS / 3_600_000} 小时</b> 成交（最后 ${AUCTION_EXTEND_MS / 60_000} 分钟内跟价顺延 ${AUCTION_EXTEND_MS / 60_000} 分钟），<b>全免跟价手续费</b> 并支持代理封顶；买入球员后 48 小时内不可再次挂牌。</p>
+    ${clubListings.length ? panel(`俱乐部市场挂牌 <small>${clubListings.length}</small>`, `<div class="table-scroll"><table class="dt auction-table transfer-table"><thead><tr><th>位置</th><th>球员</th><th>挂牌俱乐部</th><th class="num">龄</th><th class="num">原始 CA</th><th class="num">当前 / 起拍价</th><th>领先</th><th class="num">倒计时</th><th class="num">出价</th></tr></thead><tbody>${clubListingRows}</tbody></table></div>`, { flush: true }) : ''}
+    ${running.length ? panel(`自由球星竞拍中 <small>${running.length}</small>`, `<div class="table-scroll"><table class="dt auction-table transfer-table"><thead><tr><th>位置</th><th>球员</th><th class="num">龄</th><th class="num">原始 CA</th><th>特性</th><th class="num">当前价</th><th>领先</th><th class="num">倒计时</th><th class="num">出价</th></tr></thead><tbody>${auctionRows}</tbody></table></div>`, { flush: true }) : ''}
     ${panel(`自由球员 <small>${agents.length}</small>`, `
       <p class="hint">自由市场每日北京时间 ${FREE_MARKET_REFRESH_LABEL} 刷新名单；市场球探目标在考察期间及报告完成后额外保留 12 小时。</p>
       <div class="toolbar in-panel">
@@ -746,7 +793,14 @@ function ledgerTab(): string {
   const sellOnRows = ledger.sellOnClauses.map(s => `<li><b>${esc(s.beneficiaryClubName)}</b> 持有球员 <b>${esc(s.playerId)}</b> 超过 ${s.baseFee.toLocaleString()} 利润部分的 ${Math.round(s.profitPct * 100)}% 二次分成</li>`).join('')
   const addonRows = ledger.addOnsPending.map(a => `<li>待兑现浮动条款：<b>${esc(a.type === 'appearances' ? `出场达 ${a.targetAppearances} 场` : '夺冠/升级')}</b> 触发向 ${esc(a.toClubId)} 支付 ${a.amount.toLocaleString()}（截止 S${a.targetSeason}）</li>`).join('')
 
-  return `<div class="kpi-row">
+  const eco = economyOf(game)
+  const debtArrears = Math.max(0, Math.round(eco.transferDebtArrears ?? 0))
+  const canPayDebt = eco.balance >= debtArrears
+  const debtBanner = debtArrears > 0
+    ? `<div class="banner warn">${icon('alert', 16)}<b>存在转会分期欠款 ${debtArrears.toLocaleString()}</b><span>还清前无法买人或申请额外预算（当前余额 ${eco.balance.toLocaleString()}）。</span><button class="btn small primary" data-action="pay-transfer-debt-arrears" ${canPayDebt ? '' : `disabled title="余额不足，还差 ${(debtArrears - eco.balance).toLocaleString()}"`}>一键还清欠款</button></div>`
+    : ''
+
+  return `${debtBanner}<div class="kpi-row">
       ${tile('当前分期负债 / 上限', `${curDebt.toLocaleString()} / ${maxDebt.toLocaleString()}`, '上限为本级 38 轮基础收入的 40%')}
       ${tile('租借名额占用', `租入 ${loansIn.length}/2 · 外租 ${loansOut.length}/3`, '外租保留忠臣青训资格并照常涨风格烙印')}
       ${tile('免签预签 (Bosman)', `${ledger.preContracts.length} 份待换季生效`, `每季最多主动预签 2 人`)}
@@ -763,15 +817,18 @@ function boardBudgetStrip(): string {
   if (!isBoardBudgetActive(game)) return ''
   const mandate = game.board!.current!
   const economy = economyOf(game)
-  const committed = isOnlineMode() ? committedFunds(marketState.auctions, onlineState.user?.id ?? '') : 0
+  const committed = isOnlineMode() ? committedFunds(marketState.auctions, onlineState.user?.id ?? '', undefined, game) : 0
   const transferPool = Math.max(0, mandate.transferBudget)
   const totalAvail = Math.max(0, transferPool + economy.balance - committed)
   const wages = worldWageBill(game)
   const tier = game.season?.tier ?? 'division2'
   const spentThisSeason = seasonTransferSpendOf(game)
   const seasonAllowance = TIER_SEASON_TRANSFER_ALLOWANCE[tier] ?? TIER_SEASON_TRANSFER_ALLOWANCE.division2
+  const remainingAllowance = Math.max(0, seasonAllowance - spentThisSeason)
   const surtaxPct = Math.round(SEASONAL_TRANSFER_SURTAX_RATE * 100)
-  const spendHtml = `<span><small class="muted">本季引援免税额（超额 +${surtaxPct}%）</small><b class="num-text ${spentThisSeason > seasonAllowance ? 'down' : ''}">${spentThisSeason.toLocaleString()} / ${seasonAllowance.toLocaleString()}</b><small class="muted">（单笔 >300 万另收阶梯印花税）</small></span>`
+  const spendHtml = spentThisSeason < 0
+    ? `<span><small class="muted">本季市场净花费（卖人抵扣 · 超额 +${surtaxPct}%）</small><b class="num-text up">净回款 ${(-spentThisSeason).toLocaleString()}</b><small class="muted">（剩余免税额 ${remainingAllowance.toLocaleString()} · 单笔 >300 万另收印花税）</small></span>`
+    : `<span><small class="muted">本季市场净花费（卖人抵扣 · 超额 +${surtaxPct}%）</small><b class="num-text ${spentThisSeason > seasonAllowance ? 'down' : ''}">${spentThisSeason.toLocaleString()} / ${seasonAllowance.toLocaleString()}</b><small class="muted">（单笔 >300 万另收阶梯印花税）</small></span>`
   if (isBoardWageCapReplacedByFfp(game)) {
     const ffpEval = previewGameFfp(game, isOnlineMode() ? onlineState.user?.id : undefined)
     return `<div class="board-budget-strip">

@@ -454,6 +454,12 @@ export interface PesRules {
   boxFinishingV2?: boolean
   /** 普通边后卫无球防守时的基础弱侧内收与中卫前顶补位。旧比赛快照缺省时保持原行为。 */
   fullbackDefTuck?: boolean
+  /** 修正开球纵坐标镜像与自由球等距争抢的主队偏置；旧快照缺省保持原行为。 */
+  symmetricKickoffTieBreak?: boolean
+  /** Protect the initial ascent of a keeper's punt from ground control. */
+  keeperPuntProtection?: boolean
+  /** Apply defensive depth to classic sliders as well as explicit team instructions. */
+  sliderLineDepth?: boolean
 }
 
 export const NATIVE_RULES: PesRules = { fatigue: 'native', fatiguePerMeter: 2.0e-4, cross: false, offside: true, penalties: false }
@@ -485,6 +491,9 @@ export const GAME_RULES: PesRules = {
   boxFinishing: true,
   boxFinishingV2: true,
   fullbackDefTuck: true,
+  symmetricKickoffTieBreak: true,
+  keeperPuntProtection: true,
+  sliderLineDepth: true,
 }
 
 /** 刚开出的定位球 / 重开球：发球人按对应规则强制出球（不能违例直接带球）。 */

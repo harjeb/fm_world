@@ -779,21 +779,19 @@ describe('AI 给玩家报价', () => {
     const rejectTime = baseNow + 20_000
     expect(respondToOffer(game, targetOffer.id, false, rejectTime, undefined, game.season.index).ok).toBe(true)
 
-    // 48 小时冷却期内（比如 +24 小时）不会收到任何关于该球员的报价
-    expect(generateAIOffers({ game, clubs, season: game.season.index, round: 11, now: rejectTime + OFFER_PLAYER_COOLDOWN_MS - 1000, seed: game.seed })).toBeNull()
-
-    // 超过 48 小时后，同家被拒 AI 本赛季仍不会再向他报价
+    // 被拒的同一家 AI 本赛季不再重复向该球员报价
     const onlyRejectedClub = clubs.filter((c) => c.id === rejectedClubId)
+    expect(generateAIOffers({ game, clubs: onlyRejectedClub, season: game.season.index, round: 11, now: rejectTime + 1000, seed: game.seed })).toBeNull()
     expect(generateAIOffers({ game, clubs: onlyRejectedClub, season: game.season.index, round: 12, now: rejectTime + OFFER_PLAYER_COOLDOWN_MS + 1000, seed: game.seed })).toBeNull()
 
-    // 超过 48 小时后，其它 AI 可以再次向该球员报价；若设为非卖品则全部屏蔽
+    // 其它 AI 俱乐部不受影响，可立即正常向该球员报价
     const otherClubs = clubs.filter((c) => c.id !== rejectedClubId)
-    const reopened = generateAIOffers({ game, clubs: otherClubs, season: game.season.index, round: 13, now: rejectTime + OFFER_PLAYER_COOLDOWN_MS + 2000, seed: game.seed })
+    const reopened = generateAIOffers({ game, clubs: otherClubs, season: game.season.index, round: 13, now: rejectTime + 2000, seed: game.seed })
     expect(reopened?.playerId).toBe(targetId)
     expect(reopened?.clubId).not.toBe(rejectedClubId)
 
-    // 拒绝并顺手设为非卖品：即便过了 48 小时，任何 AI 都不再对他报价
-    expect(respondToOffer(game, reopened!.id, false, rejectTime + OFFER_PLAYER_COOLDOWN_MS + 3000, undefined, game.season.index, true)).toMatchObject({ ok: true, markedNotForSale: true })
+    // 拒绝并顺手设为非卖品：任何 AI 都不再对他报价
+    expect(respondToOffer(game, reopened!.id, false, rejectTime + 3000, undefined, game.season.index, true)).toMatchObject({ ok: true, markedNotForSale: true })
     expect(isPlayerNotForSale(game, targetId)).toBe(true)
     expect(generateAIOffers({ game, clubs, season: game.season.index, round: 14, now: rejectTime + OFFER_PLAYER_COOLDOWN_MS * 3, seed: game.seed })).toBeNull()
   })

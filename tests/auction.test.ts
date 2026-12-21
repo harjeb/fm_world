@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -11,9 +12,14 @@ import { SQUAD_LIMIT, VALUE_CAP, playerMarketValue, releasePlayer, squadLimitErr
 import { mainAttrsFor } from '../src/game/scale.ts'
 import { initialDisplayCA } from '../src/game/rating.ts'
 import { createWorldGame } from '../src/game/world.ts'
+import { computeBuyerTransferTax } from '../src/game/transfer-rules.ts'
 import type { GameState } from '../src/game/types.ts'
 
 /* ---------- 规则 ---------- */
+
+function openingCost(game: GameState, amount: number) {
+  return computeBuyerTransferTax({ amount, tier: game.season.tier, spentBefore: 0 }).totalCost
+}
 
 function setup() {
   const a = createWorldGame(41)
@@ -81,16 +87,17 @@ describe('竞拍规则', () => {
     const [settled] = settleAuctions(market, (id) => games[id], market.auctions[0].endsAt)
     expect(settled.winnerId).toBe('a')
     expect(economyOf(b).balance).toBe(10_000_000)
-    expect(economyOf(a).balance).toBe(10_000_000 - again)
+    expect(economyOf(a).balance).toBe(10_000_000 - openingCost(a, again))
   })
 
   it('代理封顶自动加价守护最高价，普通自由球员支持 0% 直签', () => {
     const { market, a, b, player, value } = setup()
     const maxCap = Math.ceil(value * 1.4)
+    economyOf(a).balance = openingCost(a, maxCap)
     const proxyRes = placeProxyBid(market, a, 'a', player.id, maxCap, 0)
     expect(proxyRes.ok).toBe(true)
     expect(leadingBid(market.auctions[0]).amount).toBe(value)
-    expect(committedFunds(market.auctions, 'a')).toBe(maxCap)
+    expect(committedFunds(market.auctions, 'a', undefined, a)).toBe(openingCost(a, maxCap))
     const challengerBid = Math.ceil(value * 1.1)
     const challenged = placeBid(market, b, 'b', player.id, challengerBid, 100)
     expect(challenged).toMatchObject({ ok: true, proxyAutoOutbid: true })
@@ -109,7 +116,7 @@ describe('竞拍规则', () => {
     const { market, a, b, player, value } = setup()
     placeBid(market, a, 'a', player.id, value, 0)
     const raise = minimumBid(player, market.auctions[0])
-    economyOf(b).balance = raise - 1
+    economyOf(b).balance = openingCost(b, raise) - 1
     const refused = placeBid(market, b, 'b', player.id, raise, 1)
     expect(refused).toMatchObject({ ok: false, error: '余额不足' })
     economyOf(b).balance += 1
@@ -119,9 +126,9 @@ describe('竞拍规则', () => {
   it('领先的出价占用余额：同一笔钱不能同时拍两个人', () => {
     const { market, a, player, value } = setup()
     const other = market.pool[1]
-    economyOf(a).balance = value + 10
+    economyOf(a).balance = openingCost(a, value) + 10
     expect(placeBid(market, a, 'a', player.id, value, 0).ok).toBe(true)
-    expect(committedFunds(market.auctions, 'a')).toBe(value)
+    expect(committedFunds(market.auctions, 'a', undefined, a)).toBe(openingCost(a, value))
     const second = placeBid(market, a, 'a', other.id, playerMarketValue(other), 0)
     expect(second.ok).toBe(false)
     expect(second).toMatchObject({ error: expect.stringContaining('占用') })
@@ -130,7 +137,7 @@ describe('竞拍规则', () => {
   it('被超过之后钱就空出来了', () => {
     const { market, a, b, player, value } = setup()
     const other = market.pool[1]
-    economyOf(a).balance = Math.max(value, playerMarketValue(other)) + 10
+    economyOf(a).balance = openingCost(a, Math.max(value, playerMarketValue(other))) + 10
     placeBid(market, a, 'a', player.id, value, 0)
     placeBid(market, b, 'b', player.id, minimumBid(player, market.auctions[0]), 1)
     expect(committedFunds(market.auctions, 'a')).toBe(0)
@@ -188,7 +195,7 @@ describe('竞拍规则', () => {
     expect(settleAuctions(market, (id) => games[id], endsAt - 1)).toEqual([])
     const [settled] = settleAuctions(market, (id) => games[id], endsAt)
     expect(settled.winnerId).toBe('b')
-    expect(economyOf(b).balance).toBe(10_000_000 - price - auctionRaiseFee(price))
+    expect(economyOf(b).balance).toBe(10_000_000 - openingCost(b, price) - auctionRaiseFee(price))
     expect(economyOf(a).balance).toBe(10_000_000)
     expect(b.roster.some((item) => item.id === player.id)).toBe(true)
     expect(b.roster.find((item) => item.id === player.id)?.contract?.clubId).toBe('player')
@@ -206,7 +213,7 @@ describe('竞拍规则', () => {
     economyOf(b).balance = 5
     const [settled] = settleAuctions(market, (id) => games[id], AUCTION_DURATION_MS)
     expect(settled.winnerId).toBe('a')
-    expect(economyOf(a).balance).toBe(10_000_000 - value)
+    expect(economyOf(a).balance).toBe(10_000_000 - openingCost(a, value))
     expect(economyOf(b).balance).toBe(5)
   })
 
@@ -261,6 +268,7 @@ describe('竞拍规则', () => {
 
 /* ---------- 服务器 ---------- */
 
+const auctionTestPassword = randomUUID().slice(0, 16)
 const servers: AppServer[] = []
 const dirs: string[] = []
 
@@ -278,7 +286,7 @@ async function start(now: () => number, dir = fs.mkdtempSync(path.join(os.tmpdir
 }
 
 async function register(base: string, username: string) {
-  const response = await fetch(`${base}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: 'secret123' }) })
+  const response = await fetch(`${base}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: auctionTestPassword }) })
   expect(response.status).toBe(201)
   const data = await response.json() as { token: string; user: { id: string }; revision: number; game: GameState }
   return { ...data, headers: { Authorization: `Bearer ${data.token}`, 'Content-Type': 'application/json' } }
@@ -468,7 +476,7 @@ describe('全服自由市场', () => {
     const market = await getMarket(second.base)
     expect(market.pool.some((item) => item.id === pool[0].id)).toBe(false)
     expect(market.pool.length).toBeLessThanOrEqual(250)
-    const again = await fetch(`${second.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'alpha', password: 'secret123' }) })
+    const again = await fetch(`${second.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'alpha', password: auctionTestPassword }) })
     const logged = await again.json() as { game: GameState }
     expect(logged.game.freeStars).toEqual([])
     expect(one.user.id).toBeTruthy()

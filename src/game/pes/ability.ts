@@ -14,6 +14,7 @@ import { legendMultiplier } from '../legend-bonus.ts'
 import { progressOf, wideZone } from '../match/pitch.ts'
 import type { MatchEventContext, MatchPlayerState } from '../match/types.ts'
 import type { AttrKey } from '../types.ts'
+import { PES_BALANCE } from './balance-tuning.ts'
 import type { Abilities } from './spec.ts'
 
 const ABILITY_ATTR_KEYS: readonly AttrKey[] = [
@@ -44,7 +45,17 @@ const ABILITY_ATTR_KEYS: readonly AttrKey[] = [
 export class MotionRatings extends MatchRatings {
   private readonly livePlayers = new WeakMap<MatchPlayerState, MatchPlayerState>()
 
+  /** 默认采用带高分段软上限的统一标定 `DEFAULT_ABILITY_CALIBRATION`。 */
+  constructor(
+    state: ConstructorParameters<typeof MatchRatings>[0],
+    durationSeconds: ConstructorParameters<typeof MatchRatings>[1],
+    private readonly calib: AbilityCalibration = DEFAULT_ABILITY_CALIBRATION,
+  ) {
+    super(state, durationSeconds)
+  }
+
   abilities(player: MatchPlayerState, ctx: MatchEventContext = {}): Abilities {
+    const calib = this.calib
     const coach = player.onPitch && !player.sentOff ? player.coachBonus : undefined
     const baseCoach = coach && (coach.speed || coach.acceleration)
       ? { ...coach, speed: undefined, acceleration: undefined }
@@ -56,9 +67,9 @@ export class MotionRatings extends MatchRatings {
       const key = ABILITY_ATTR_KEYS[i]
       attrs[key] = this.eff(rested, key, ctx)
     }
-    const abilities = abilityOf(attrs)
+    const abilities = abilityOf(attrs, calib)
     if (coach?.speed || coach?.acceleration) {
-      const perPoint = DEFAULT_ABILITY_CALIBRATION.motionSlope / MAIN_ATTR_SCALE
+      const perPoint = calib.motionSlope / MAIN_ATTR_SCALE
       const speedExtra = (coach.speed ?? 0) * perPoint
       const accelExtra = (coach.acceleration ?? 0) * perPoint
       abilities.pace = addCoachMotion(abilities.pace, 0.85 * speedExtra + 0.15 * accelExtra)
@@ -103,6 +114,13 @@ export interface AbilityCalibration {
   weights: Partial<Record<AttrKey, number>>
   /** 全局灵敏度，缺省为 1 */
   global: number
+  /**
+   * 高分段软上限起点：评分 ≤ 它的换算保持线性，高于它的部分按
+   * `start + (1 − start) · (1 − e^(−x / (1 − start)))` 渐近收敛到 1.0。
+   */
+  softCapFrom?: number
+  /** 软上限之上的斜率倍率（相对于原 slope，缺省 1）。 */
+  softCapSlopeMul?: number
 }
 
 export const DEFAULT_ABILITY_CALIBRATION: AbilityCalibration = {
@@ -111,6 +129,8 @@ export const DEFAULT_ABILITY_CALIBRATION: AbilityCalibration = {
   motionSlope: 0.009,
   weights: {},
   global: 1,
+  softCapFrom: PES_BALANCE.ability.from,
+  softCapSlopeMul: PES_BALANCE.ability.slopeMul,
 }
 
 const MOTION_KEYS: ReadonlySet<string> = new Set(['speed', 'acceleration', 'agility'])
@@ -127,7 +147,15 @@ function addCoachMotion(base: number, extra: number): number {
 /** 单个属性 → 0–1 能力。 */
 export function skillOf(key: AttrKey, rating: number, calib: AbilityCalibration = DEFAULT_ABILITY_CALIBRATION): number {
   const slope = MOTION_KEYS.has(key) ? calib.motionSlope : calib.slope
-  return clamp01(0.65 + (rating - calib.anchor) * slope * (calib.weights[key] ?? 1) * calib.global)
+  const weight = calib.weights[key] ?? 1
+  const from = calib.softCapFrom
+  // 未启用软上限 / 评分在起点以内：保持原来的浮点运算顺序，逐位一致。
+  const linear = clamp01(0.65 + (rating - calib.anchor) * slope * weight * calib.global)
+  if (from === undefined || !(slope > 0) || rating <= from) return linear
+  const start = 0.65 + (from - calib.anchor) * slope * weight * calib.global
+  if (!(start < 1)) return linear
+  const rise = (rating - from) * slope * weight * calib.global * (calib.softCapSlopeMul ?? 1)
+  return clamp01(start + (1 - start) * (1 - Math.exp(-rise / (1 - start))))
 }
 
 export function abilityOf(attrs: AttrRecord, calib: AbilityCalibration = DEFAULT_ABILITY_CALIBRATION): Abilities {

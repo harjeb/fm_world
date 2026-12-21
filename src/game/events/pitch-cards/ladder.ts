@@ -25,6 +25,8 @@ import type {
   PitchCardGhostSnapshot,
   PitchCardId,
   PitchCardLadderState,
+  PitchCardLeaderboardEntry,
+  PitchCardLeaderboardView,
   PitchCardMove,
   PitchCardPackPull,
   PitchCardRarity,
@@ -302,26 +304,61 @@ export function savePitchCardDeck(
   return { ok: true }
 }
 
+function pickRandomBySeed<T>(items: readonly T[], seed: number): T {
+  // 对 seed 做一次雪崩混合，确保相近时间戳/局数在任意候选池长度下均匀随机分布。
+  let h = (seed ^ 0x9e3779b9) >>> 0
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0
+  h = (h ^ (h >>> 16)) >>> 0
+  return items[h % items.length]!
+}
+
+/**
+ * 天梯/练习对手匹配：
+ * - 正式天梯（ranked）永远按天梯分自动随机匹配（忽略手动指定），按分段窗口（±100 → ±200）优先在全服真人牌组中随机抽取；
+ * - 若当前分段暂无未近期交手的真人牌组（如高分段领先全服或离线模式），则按同分段窗口自动混入相近分数的名帅幽灵随机抽取；
+ * - 避免连续重复匹配同一对手，且在同分段内对所有合格候选均匀随机，不偏向名单前几位。
+ */
 export function pickGhostOpponent(
   ladder: PitchCardLadderState,
   pool: readonly PitchCardGhostSnapshot[],
   selfGhostId: string,
   seed: number,
   preferredOpponentId?: string,
+  mode: 'ranked' | 'practice' = 'ranked',
 ): PitchCardGhostSnapshot {
-  const merged: PitchCardGhostSnapshot[] = [
-    ...pool.filter((g) => g.id !== selfGhostId && g.cards.length === PITCH_CARDS_DECK_SIZE),
-    ...MASTER_GHOST_SNAPSHOTS,
-  ]
-  if (preferredOpponentId) {
+  const humans = pool.filter((g) => !g.isPreset && g.id !== selfGhostId && g.cards.length === PITCH_CARDS_DECK_SIZE)
+  const presets = MASTER_GHOST_SNAPSHOTS.filter((g) => g.id !== selfGhostId && g.cards.length === PITCH_CARDS_DECK_SIZE)
+  const merged: PitchCardGhostSnapshot[] = [...humans, ...presets]
+  if (mode === 'practice' && preferredOpponentId) {
     const exact = merged.find((g) => g.id === preferredOpponentId)
     if (exact) return exact
   }
-  const notRecent = merged.filter((g) => !ladder.recentOpponentIds.includes(g.id))
-  const candidates = notRecent.length > 0 ? notRecent : merged
-  const sorted = [...candidates].sort((a, b) => Math.abs(a.mmr - ladder.mmr) - Math.abs(b.mmr - ladder.mmr))
-  const topWindow = sorted.slice(0, Math.min(4, sorted.length))
-  return topWindow[Math.abs(seed) % topWindow.length]!
+  const recentSet = new Set(ladder.recentOpponentIds)
+  const lastOppId = ladder.recentOpponentIds[0]
+  const inBand = (list: readonly PitchCardGhostSnapshot[], maxDiff: number) =>
+    list.filter((g) => Math.abs(g.mmr - ladder.mmr) <= maxDiff)
+
+  // 1. 优先在同分段真人牌组池中按分数窗口随机抽取（先避开近期 5 场对手）
+  for (const band of [100, 200]) {
+    const freshHumans = inBand(humans, band).filter((g) => !recentSet.has(g.id))
+    if (freshHumans.length > 0) return pickRandomBySeed(freshHumans, seed)
+  }
+  // 2. 若近期 5 场已把附近真人打遍，只要还有 ≥2 名非上一局的附近真人牌组，仍优先真人随机轮换
+  const nonRepeatHumans = inBand(humans, 150).filter((g) => g.id !== lastOppId)
+  if (nonRepeatHumans.length >= 2) {
+    return pickRandomBySeed(nonRepeatHumans, seed)
+  }
+  // 3. 高分段附近真人不足或离线模式：按分数窗口在「真人 + 名帅幽灵」池中均匀随机匹配
+  for (const band of [100, 200, 350, Number.POSITIVE_INFINITY]) {
+    const fresh = inBand(merged, band).filter((g) => !recentSet.has(g.id))
+    if (fresh.length > 0) return pickRandomBySeed(fresh, seed)
+  }
+  for (const band of [150, 300, Number.POSITIVE_INFINITY]) {
+    const nonRepeat = inBand(merged, band).filter((g) => g.id !== lastOppId)
+    if (nonRepeat.length > 0) return pickRandomBySeed(nonRepeat, seed)
+  }
+  return pickRandomBySeed(merged, seed)
 }
 
 export function startPitchCardMatch(
@@ -351,7 +388,8 @@ export function startPitchCardMatch(
     opts.ghostPool ?? [],
     opts.selfGhostId ?? '',
     seed,
-    opts.preferredOpponentId,
+    opts.mode === 'practice' ? opts.preferredOpponentId : undefined,
+    opts.mode,
   )
 
   const match = createPitchCardMatch({
@@ -363,6 +401,8 @@ export function startPitchCardMatch(
     playerStyle: ladder.coachStyle,
     playerCards: deckCheck.cards,
     opponentGhostId: opp.id,
+    opponentMmr: opp.mmr,
+    opponentIsHuman: !opp.isPreset && opp.id.startsWith('ghost:'),
     opponentName: opp.ownerName,
     opponentDeckName: opp.deckName,
     opponentStyle: opp.coachStyle,
@@ -410,6 +450,16 @@ export function forfeitPitchCardMatch(
   match.winReason = 'forfeit'
   const payout = settleFinishedPitchCardMatch(game, ladder, now)
   return { ok: true, ...payout }
+}
+
+/** 关闭已结束的对局结算画面，清理 activeMatch（保留 lastSummary 供大厅展示）。 */
+export function dismissFinishedPitchCardMatch(
+  ladder: PitchCardLadderState,
+): { ok: true; dismissed: boolean } | { ok: false; error: string } {
+  if (!ladder.activeMatch) return { ok: true, dismissed: false }
+  if (!ladder.activeMatch.ended) return { ok: false, error: '当前牌局尚未结束，无法关闭结算画面' }
+  delete ladder.activeMatch
+  return { ok: true, dismissed: true }
 }
 
 export function getDailyMatchPacksEarned(ladder: PitchCardLadderState, now = Date.now()): number {
@@ -486,6 +536,8 @@ export function settleFinishedPitchCardMatch(
     packsAwarded,
     opponentName: match.sides[1].ownerName,
     opponentDeckName: match.sides[1].deckName,
+    ...(match.opponentMmr !== undefined ? { opponentMmr: match.opponentMmr } : {}),
+    ...(match.opponentIsHuman !== undefined ? { opponentIsHuman: match.opponentIsHuman } : {}),
     at: now,
   }
 
@@ -580,4 +632,47 @@ export function recordPitchCardDefenseResult(
   else ladder.defenseReport.losses++
   ladder.defenseReport.recentLogs.unshift({ at: now, challengerName, won: defenderWon, scoreText })
   if (ladder.defenseReport.recentLogs.length > 10) ladder.defenseReport.recentLogs.length = 10
+}
+
+export type PitchCardLeaderboardSeed = Omit<PitchCardLeaderboardEntry, 'rank' | 'rankLabel'>
+
+/** 按天梯分 → 已参战优先 → 最高分 → 胜场 → 负场少 → 防守胜场 → 队名 排序并生成全服所有玩家排名。 */
+export function buildPitchCardLeaderboard(input: {
+  seasonIndex: number
+  updatedAt: number
+  rows: readonly PitchCardLeaderboardSeed[]
+}): PitchCardLeaderboardView {
+  const sorted = [...input.rows].sort((a, b) => {
+    if (b.mmr !== a.mmr) return b.mmr - a.mmr
+    const aActive = a.rankedGames > 0 ? 1 : 0
+    const bActive = b.rankedGames > 0 ? 1 : 0
+    if (bActive !== aActive) return bActive - aActive
+    if (b.peakMmr !== a.peakMmr) return b.peakMmr - a.peakMmr
+    if (b.wins !== a.wins) return b.wins - a.wins
+    if (a.losses !== b.losses) return a.losses - b.losses
+    if (b.defenseWins !== a.defenseWins) return b.defenseWins - a.defenseWins
+    const byName = a.clubName.localeCompare(b.clubName, 'zh-CN')
+    if (byName !== 0) return byName
+    return a.accountId.localeCompare(b.accountId)
+  })
+  let myRank: number | null = null
+  let activePlayers = 0
+  const entries: PitchCardLeaderboardEntry[] = sorted.map((row, idx) => {
+    const rank = idx + 1
+    if (row.rankedGames > 0) activePlayers++
+    if (row.isSelf) myRank = rank
+    return {
+      ...row,
+      rank,
+      rankLabel: pitchCardRankLabel(row.mmr),
+    }
+  })
+  return {
+    seasonIndex: input.seasonIndex,
+    totalPlayers: entries.length,
+    activePlayers,
+    myRank,
+    updatedAt: input.updatedAt,
+    entries,
+  }
 }

@@ -13,10 +13,10 @@ import { worldTransferTeams, type ClubPreview } from '../../game/world.ts'
 import { conferenceLabel } from '../../game/data/world-clubs.ts'
 import { aiTransferMarket, cachedPlayerCareer, isOnlineMode, marketState, onlineState, publicConfig, registrationClubs, serverNow } from '../../online.ts'
 import { currentEnergy } from '../../game/energy.ts'
-import { AUCTION_EXTEND_MS, auctionRaiseFee, committedFunds } from '../../game/auction.ts'
+import { AUCTION_EXTEND_MS, auctionRaiseFee, bidFunding } from '../../game/auction.ts'
 import { checkWageCapForAmount, checkWageCapForSigning, transferBudgetAvailable } from '../../game/board.ts'
 import { previewClubSigning } from '../../game/market.ts'
-import { releaseChance, sellerSquadError, SQUAD_STATUS_LABELS } from '../../game/transfer-rules.ts'
+import { computeBuyerTransferTax, releaseChance, seasonTransferSpendOf, sellerSquadError, SQUAD_STATUS_LABELS } from '../../game/transfer-rules.ts'
 import { isPlayerNotForSale } from '../../game/transfers.ts'
 import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 import { isRetiringThisSeason } from '../../game/retirement.ts'
@@ -47,7 +47,7 @@ import { STYLE_IMPRINT_SEASON } from '../../game/style-imprint.ts'
 import { PLAYER_TEAM_ID, lineupLockState } from '../../game/season.ts'
 import { renderStyleImprintPicker, styleImprintSummary } from '../style-imprint-view.ts'
 import { playerBackJersey } from '../kit-showcase.ts'
-import { renderSatisfactionPanel } from '../satisfaction-view.ts'
+import { hasPendingSatisfactionAttention, renderSatisfactionPanel } from '../satisfaction-view.ts'
 import { fmRich } from '../fm-text.ts'
 
 const HIDDEN_GRADE_TONE: Record<HiddenCeilingGrade, string> = {
@@ -312,12 +312,15 @@ export function renderDetailOverlay(): string {
     ['进取心', player.personality.ambition],
     ['适应力', player.personality.adaptability],
   ]
+  const showSatisfaction = owned && !youthMember && !isYouthTrainee(player)
+  const urgentSatisfaction = showSatisfaction && hasPendingSatisfactionAttention(player)
   return `
     <div class="overlay" data-action="close-detail">
       <div class="modal profile" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(player.name)} 球员详情">
         <button class="modal-close" data-action="close-detail" aria-label="关闭">${icon('close', 16)}</button>
         ${head}${detailNavigation(detailOwned)}
         ${!owned && ui.screen === 'transfer' && (ui.transferTab === 'free' || transferClub) ? renderScoutControls(player.id, ui.transferTab === 'free' ? 'market' : 'transfer', transferClub) : ''}
+        ${urgentSatisfaction ? renderSatisfactionPanel(player, { urgent: true }) : ''}
         ${retiringThisSeason ? `<div class="banner bad">${icon('clock', 16)}<b>告别赛季 · 本赛季末退役</b><span>该球员已宣布将于第 ${game.season.index} 赛季结束后退役，本赛季内不可交易、外租、解约或续约。</span></div>` : ''}
         ${injury ? `<div class="banner bad">${icon('cross', 16)}<span>${injury}；带伤比赛能力下降 30%，不影响精力或培养。</span>${minorInjuryHealButton(player)}</div>` : ''}
         <div class="profile-grid">
@@ -347,7 +350,7 @@ export function renderDetailOverlay(): string {
               <div><span>比赛体能</span>${meter(player.condition ?? 100)}</div>
               <div><span>训练精力</span>${meter(currentEnergy(player, serverNow()))}</div>
             </div>` : ''}
-            ${owned && !youthMember && !isYouthTrainee(player) ? renderSatisfactionPanel(player) : ''}
+            ${showSatisfaction && !urgentSatisfaction ? renderSatisfactionPanel(player) : ''}
             <h3>性格</h3>
             <div class="profile-meters">${personality.map(([label, value]) => `<div><span>${label}</span><span class="meter-wrap"><span class="meter neutral"><i style="width:${Math.max(0, Math.min(100, value))}%"></i></span><span class="meter-value">${Math.round(value)}</span></span></div>`).join('')}</div>
             ${isYouthTrainee(player) ? `<p class="hint">在营青年通过青训页面培养基础能力；正式提拔后才能培养角色卡。</p><button class="btn wide" data-nav="youth">前往青训</button>` : owned ? (session || candidate
@@ -533,6 +536,7 @@ export function renderNegotiationOverlay(): string {
     return `<div class="overlay" data-action="nego-cancel"><div class="modal nego-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="球员谈判"><p>球员已不在转会名单，请刷新后重试。</p><button class="btn" data-action="nego-cancel">关闭</button></div></div>`
   }
   const sourcePlayer = findAnyPlayer(draft.playerId)
+    ?? (draft.kind === 'bid' ? marketState.auctions.find((item) => item.playerId === draft.playerId)?.listing?.player : undefined)
     ?? ((draft.kind === 'club' || draft.kind === 'pre-contract') && !quote && draft.clubId
       ? worldTransferTeams(game).find((team) => team.id === draft.clubId)?.players.find((item) => item.id === draft.playerId)
       : undefined)
@@ -642,15 +646,21 @@ export function renderNegotiationOverlay(): string {
 
   const balance = economyOf(game).balance
   const boardTransfer = transferBudgetAvailable(game)
-  const committed = draft.kind === 'bid' && isOnlineMode() ? committedFunds(marketState.auctions, onlineState.user?.id ?? '', draft.playerId) : 0
-  const cashCost = draft.kind === 'bid'
-    ? draft.offer
+  const bid = draft.kind === 'bid' ? bidFunding(game, marketState.auctions, onlineState.user?.id ?? '', draft.playerId, draft.offer) : undefined
+  const committed = bid?.committed ?? 0
+  const buyerTax = (draft.kind === 'club' || draft.kind === 'free') && upfront > 0
+    ? computeBuyerTransferTax({ amount: upfront, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })
+    : null
+  const taxAmount = buyerTax?.totalTax ?? 0
+  const cashCost = bid
+    ? bid.cost
     : stage === 'club'
-      ? upfront
-      : (draft.kind === 'pre-contract' ? offeredSigningFee : upfront + offeredSigningFee)
-  const quickCashTotal = upfront + offeredSigningFee
-  const canPay = boardTransfer + balance - committed >= cashCost
-  const canPayQuick = boardTransfer + balance - committed >= quickCashTotal
+      ? upfront + taxAmount
+      : (draft.kind === 'pre-contract' ? offeredSigningFee : upfront + offeredSigningFee + taxAmount)
+  const quickCashTotal = upfront + offeredSigningFee + taxAmount
+  const availableFunds = boardTransfer + balance - committed
+  const canPay = availableFunds >= cashCost
+  const canPayQuick = availableFunds >= quickCashTotal
   const wageCheck = quote?.wage !== undefined
     ? checkWageCapForAmount(game, quote.wage, !!quote.player.youthOrigin)
     : fullPlayer
@@ -677,7 +687,7 @@ export function renderNegotiationOverlay(): string {
   const clubAccepted = clubPreview ? (!clubPreview.club.blocked && clubPreview.club.chance >= 0.99) : false
   const canQuickSign = stage === 'club' && draft.kind === 'club' && canPayQuick && wageCheck.ok && (evaluated ? evaluated.valid : true) && clubAccepted && terms.chance >= 0.99
   const quickDisabledReason = !canPayQuick
-    ? '可用资金不足（含签字费）'
+    ? `可用资金不足（含税与签字费需 ${quickCashTotal.toLocaleString()}，当前可用 ${availableFunds.toLocaleString()}）`
     : !wageCheck.ok
       ? (wageCheck.error ?? '工资超帽')
       : evaluated && !evaluated.valid
@@ -704,6 +714,7 @@ export function renderNegotiationOverlay(): string {
         <label for="nego-offer">${draft.isProxyBid ? '代理心理上限（系统自动按最小增幅领跑至此封顶）' : '出价'}（最低 ${draft.asking.toLocaleString()}，${fundingLabel}）</label>
         <input id="nego-offer" type="number" min="${draft.asking}" step="1000" value="${draft.offer}" data-nego-offer>
       </div>
+      <p class="hint">含税预留 ${cashCost.toLocaleString()} · 其他竞拍已占 ${committed.toLocaleString()}，成交时按实际价格计税。</p>
       <label class="check-field"><input type="checkbox" data-nego-proxy ${draft.isProxyBid ? 'checked' : ''}>启用「代理最高封顶自动跟价」模式</label>`
     : stage === 'club'
       ? `${clubPreview ? `<div class="nego-club">
@@ -714,6 +725,7 @@ export function renderNegotiationOverlay(): string {
           <label for="nego-upfront">全现金出价（${fundingLabel}）</label>
           <input id="nego-upfront" type="number" min="0" step="1000" value="${upfront}" data-nego-field="upfront">
         </div>
+        ${buyerTax && buyerTax.totalTax > 0 ? `<p class="hint">预计买方转会税 <b>${buyerTax.totalTax.toLocaleString()}</b>（印花税 ${buyerTax.stampTax.toLocaleString()}${buyerTax.seasonalSurtax > 0 ? ` + 赛季超额奢侈税 ${buyerTax.seasonalSurtax.toLocaleString()}` : ''}）· 含税首付 <b>${(upfront + buyerTax.totalTax).toLocaleString()}</b>${offeredSigningFee > 0 ? ` · 含签字费总现金 <b>${quickCashTotal.toLocaleString()}</b>` : ''}</p>` : ''}
         <div class="nego-preset-summary">
           <span>默认个人条款${terms.chance >= 0.99 ? tag('已自动达标', 'good') : tag(`满足度 ${Math.round(terms.chance * 100)}%`, 'warn')}：<b>${SQUAD_ROLE_LABELS[draft.role]}</b> · <b>${SEASON_GOAL_LABELS[draft.goal]}</b> · 周薪 <b>${offeredWage.toLocaleString()}/轮</b>${offeredSigningFee > 0 ? ` + 签字费 <b>${offeredSigningFee.toLocaleString()}</b>` : ''}${offeredClause ? ` · 解约金 <b>${offeredClause.toLocaleString()}</b>` : ''}</span>
         </div>
@@ -772,7 +784,7 @@ export function renderNegotiationOverlay(): string {
         ${draft.kind !== 'bid' ? `<div class="nego-chance ${chance >= 99 ? 'good' : chance >= 50 ? 'warn' : 'bad'}"><span>${stage === 'club' ? '俱乐部接受度' : '球员条款满足度'}</span><b>${chance.toFixed(0)}%</b><span class="nego-bar"><i style="width:${Math.min(100, chance)}%"></i></span></div>` : ''}
         ${stage === 'player' && draft.kind !== 'bid' && terms.chance < 0.99 ? `<ul class="nego-reasons">${reasons}</ul>` : ''}
         ${draft.message ? `<p class="warn-text">${esc(draft.message)}</p>` : ''}
-        ${!canPay ? `<p class="warn-text small">${boardTransfer > 0 ? '转会预算与余额合计' : '余额'}不够本次首付/签字费现金。</p>` : ''}
+        ${!canPay ? `<p class="warn-text small">${boardTransfer > 0 ? '转会预算与余额合计' : '余额'}${bid ? `不足以覆盖含税出价（需 ${cashCost.toLocaleString()}）。` : `不足以覆盖本次含税现金支出（需 ${cashCost.toLocaleString()}，当前可用 ${availableFunds.toLocaleString()}）。`}</p>` : ''}
         ${!wageCheck.ok ? `<p class="warn-text small">${esc(wageCheck.error)}</p>` : ''}
         <div class="btn-row">
           ${stage === 'club' && draft.kind === 'club'

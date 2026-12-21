@@ -98,8 +98,9 @@ export function formationRows(
     const ny = spot?.y ?? slot.y
     const override = slotPositions?.[slot.id]
     const pitchPosition = resolveSpotPosition({ x: nx, y: ny }, override, slot.position === 'GK')
-    // 旧 7 人制阵型保持与参考基准逐位一致；11 人制有自定义摆位/边界手动切换或影锋槽位时，按实况分区同步更新线位与角色。
-    const usePitchLine = !formation.legacy && (override !== undefined || spot !== undefined || pitchPosition === 'SS')
+    // 旧 7 人制阵型保持与参考基准逐位一致；11 人制阵型统一按实况 13 分区映射线位与角色，
+    // 避免默认坐标跨过旧硬编码阈值后发生阵型变形（如 4-4-2 边前卫跳成边锋、4-2-3-1 双后腰跳成中前卫）。
+    const usePitchLine = !formation.legacy
     let line = usePitchLine ? LINE_BY_PITCH_POSITION[pitchPosition] : lineOf(slot.position, slot.x)
     const role = usePitchLine ? roleOfPitchPosition(pitchPosition) : roleOf(slot.position, slot.x, slot.y)
     // 三中卫里居中的那个更靠后（拖后中卫）

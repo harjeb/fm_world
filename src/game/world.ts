@@ -908,12 +908,11 @@ export function reconcileWorldStars(input: {
         if (newStarAvailableDay !== undefined) recovered.marketAvailableDay = newStarAvailableDay
         marketPool.push(recovered)
         marketStarCount++
-      } else if (marketStarCount < 250) {
+      } else {
+        // 补回或转生缺失球星直接进入自由市场，不再因市场超过 250 人而滞留后备池。
         recovered.releasedToMarket = true
         marketPool.push(recovered)
         marketStarCount++
-      } else {
-        reserveStars.push(recovered)
       }
       presentKeys.add(seed.id)
       recoveredStars++

@@ -1886,6 +1886,10 @@ export async function payFfpTaxArrearsOnline(): Promise<GameState> {
   return onlineGameAction('/api/ffp/pay-arrears', {})
 }
 
+export async function payTransferDebtArrearsOnline(): Promise<GameState> {
+  return onlineGameAction('/api/transfer/pay-debt-arrears', {})
+}
+
 export async function requestExtraBudgetOnline(): Promise<GameState> {
   return onlineGameAction('/api/board/extra-budget', {})
 }
@@ -1974,6 +1978,26 @@ export async function proxyBidOnline(playerId: string, maxBid: number): Promise<
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ playerId, maxBid }),
+  })
+  applyMarket(data)
+  return data
+}
+
+export async function listPlayerOnMarketOnline(playerId: string, askingPrice?: number): Promise<{ ok: boolean; error?: string; auction?: Auction }> {
+  const data = await requestJson<{ ok: boolean; error?: string; auction?: Auction } & MarketMessage>('/api/market/list-player', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ playerId, ...(askingPrice !== undefined ? { askingPrice } : {}) }),
+  })
+  applyMarket(data)
+  return data
+}
+
+export async function cancelPlayerListingOnline(playerId: string): Promise<{ ok: boolean; error?: string }> {
+  const data = await requestJson<{ ok: boolean; error?: string } & MarketMessage>('/api/market/cancel-listing', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ playerId }),
   })
   applyMarket(data)
   return data
@@ -2245,6 +2269,15 @@ export async function classicCupOnline(action?: import('./game/events/classic-cu
     action ? { method: 'POST', body: JSON.stringify(action) } : { cache: 'no-store' })
   syncServerClock(data.serverTime)
   return data.cup
+}
+
+export async function pitchCardLeaderboardOnline(): Promise<import('./game/events/pitch-cards/index.ts').PitchCardLeaderboardView> {
+  const data = await requestJson<{ leaderboard: import('./game/events/pitch-cards/index.ts').PitchCardLeaderboardView; serverTime: number }>(
+    '/api/season-events/pitch-cards/leaderboard',
+    { cache: 'no-store' },
+  )
+  syncServerClock(data.serverTime)
+  return data.leaderboard
 }
 
 export async function seasonEventActionOnline(
@@ -2593,6 +2626,10 @@ export async function upgradeFacilityOnline(facilityId: import('./game/types.ts'
 
 export async function upgradePositionWingOnline(wing: import('./game/types.ts').PositionFacilityId): Promise<GameState> {
   return protectedGameAction('/api/club/position-complex/upgrade', () => ({ wing, baseRevision: onlineState.revision }))
+}
+
+export async function unlockPositionBuilderOnline(): Promise<GameState> {
+  return protectedGameAction('/api/club/position-complex/unlock-builder', () => ({ baseRevision: onlineState.revision }))
 }
 
 export async function nextWorldSeasonOnline(): Promise<GameState> {

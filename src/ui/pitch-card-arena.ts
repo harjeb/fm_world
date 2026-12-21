@@ -52,9 +52,13 @@ export function renderPitchArena(match: PitchCardMatchState, selected: number | 
   const hint = !canPlay ? (match.pending.length ? '本回合已无可出牌，倒计时结束自动翻牌。可撤回重选。' : '没有可出的牌，倒计时结束自动翻牌。')
     : teaching ? coachHint(match, selected) : card ? `${card.name} · 【${effectLabel(card)}】${card.desc}　点一路放置，预估分数不含对手暗牌。`
     : '点亮起的手牌，再选一路。赢下两路就赢！'
+  const oppIsHuman = !teaching && (match.opponentIsHuman ?? match.opponentGhostId.startsWith('ghost:'))
+  const oppBadge = teaching
+    ? ''
+    : `<em class="pc-opp-tag ${oppIsHuman ? 'is-human' : 'is-preset'}">${oppIsHuman ? '真人牌组' : '名帅幽灵'}${match.opponentMmr !== undefined ? ` · ${match.opponentMmr}分` : ''}</em>`
   return `<section class="pc-lane-arena">
     <div class="pc-ribbon pc-match-strip"><strong>${teaching ? '新手教学' : match.mode === 'practice' ? '练习' : '天梯'} · 第 ${match.round} / ${PITCH_CARDS_MAX_ROUNDS} 回合</strong>
-      <span class="pc-match-score"><span>我方</span><b>${mine} : ${theirs}</b><span>${esc(rival.ownerName)}</span><small>${match.pending.length ? '预计' : ''}领先路数</small></span>
+      <span class="pc-match-score"><span>我方</span><b>${mine} : ${theirs}</b><span class="pc-opp-name">${esc(rival.ownerName)}${oppBadge}</span><small>${match.pending.length ? '预计' : ''}领先路数</small></span>
       ${teaching ? '<button class="btn small" data-action="pc-lesson-exit">退出教学</button>' : match.ended ? '' : '<button class="btn small" data-action="pc-forfeit">认输</button>'}
     </div>
     <div class="pc-routes">${lanes}</div>

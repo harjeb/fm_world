@@ -120,5 +120,23 @@ describe('satisfaction player panel', () => {
     expect(html).not.toContain('定位承诺 0/0 场')
     expect(html).toContain('已提转会请求，拒绝常规续约')
     expect(html).toContain('>拒续约</button>')
+    expect(html).toContain('data-action="open-satisfaction"')
+    expect(html).toContain('名球员待沟通')
+  })
+
+  it('makes 待沟通 tag clickable and promotes urgent satisfaction panel above profile-grid', () => {
+    const player = game.roster[0]
+    ensureSatisfaction(game)
+    const state = game.satisfaction![player.id]
+    openSatisfactionConcern(state, { kind: 'ambition', rootCauseId: 'goal:5', sourceEventId: 'season:5', respondByMatches: 2 })
+    const tagHtml = satisfactionSummaryTag(player)
+    expect(tagHtml).toContain('data-action="open-satisfaction"')
+    expect(tagHtml).toContain('待沟通')
+    ui.detailPlayerId = player.id
+    const detailHtml = renderDetailOverlay()
+    const satIdx = detailHtml.indexOf('profile-satisfaction--urgent')
+    const gridIdx = detailHtml.indexOf('class="profile-grid"')
+    expect(satIdx).toBeGreaterThan(-1)
+    expect(gridIdx).toBeGreaterThan(satIdx)
   })
 })

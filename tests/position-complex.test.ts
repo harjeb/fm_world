@@ -10,12 +10,15 @@ import {
   POSITION_FACILITY_MAX_LEVEL,
   POSITION_WING_COSTS,
   POSITION_WING_HOURS,
+  positionComplexActiveJobs,
   positionComplexBonusFor,
+  positionComplexBuilders,
   positionComplexSnapshot,
   positionComplexTotalLevel,
   positionWingLevel,
   settlePositionComplex,
   startPositionWingUpgrade,
+  unlockPositionBuilder,
 } from '../src/game/position-complex.ts'
 import { renderClub } from '../src/ui/screens/club.ts'
 import { setGame, ui } from '../src/ui/state.ts'
@@ -157,5 +160,53 @@ describe('S6 绿茵专项训练综合体（Position Performance Complex）', () 
       ui.facilityCollapsed = previousCollapse
       ui.clubTab = prevTab
     }
+  })
+
+  it('支持付费解锁第 2 支（300 万）与第 3 支（500 万）施工队，最多 3 座场馆并行施工与分别完工结算', () => {
+    const game = createInitialGame(60606, '三施工队俱乐部')
+    game.season.index = 6
+    game.economy.balance = 12_000_000
+    const t0 = 1_800_000_000_000
+
+    expect(positionComplexBuilders(game.economy.positionComplex)).toBe(1)
+    expect(startPositionWingUpgrade(game, 'st', t0).ok).toBe(true)
+    expect(startPositionWingUpgrade(game, 'cb', t0).ok).toBe(false)
+
+    // 解锁第 2 支施工队：扣 300 万
+    const balBefore2 = game.economy.balance
+    const u2 = unlockPositionBuilder(game)
+    expect(u2.ok).toBe(true)
+    expect(u2.builders).toBe(2)
+    expect(u2.cost).toBe(3_000_000)
+    expect(game.economy.balance).toBe(balBefore2 - 3_000_000)
+
+    // 同一场馆不可重复并发；不同场馆可同时施工 2 座
+    expect(startPositionWingUpgrade(game, 'st', t0 + 1_000).ok).toBe(false)
+    expect(startPositionWingUpgrade(game, 'cb', t0 + 1_000).ok).toBe(true)
+    expect(startPositionWingUpgrade(game, 'cm', t0 + 1_000).ok).toBe(false)
+    expect(positionComplexActiveJobs(game.economy.positionComplex)).toHaveLength(2)
+
+    // 解锁第 3 支施工队：扣 500 万，之后不可再解锁
+    const balBefore3 = game.economy.balance
+    const u3 = unlockPositionBuilder(game)
+    expect(u3.ok).toBe(true)
+    expect(u3.builders).toBe(3)
+    expect(u3.cost).toBe(5_000_000)
+    expect(game.economy.balance).toBe(balBefore3 - 5_000_000)
+    expect(unlockPositionBuilder(game).ok).toBe(false)
+
+    // 可并行施工第 3 座场馆，第 4 座被拦
+    expect(startPositionWingUpgrade(game, 'cm', t0 + 2_000).ok).toBe(true)
+    expect(startPositionWingUpgrade(game, 'w', t0 + 2_000).ok).toBe(false)
+    expect(positionComplexActiveJobs(game.economy.positionComplex)).toHaveLength(3)
+
+    // 到达完工时间后全部结算升至 LV1
+    const settled = settlePositionComplex(game.economy, t0 + 3 * HOUR_MS)
+    expect(settled.completed).toBe(true)
+    expect(settled.completedJobs).toHaveLength(3)
+    expect(positionWingLevel(game.economy.positionComplex, 'st')).toBe(1)
+    expect(positionWingLevel(game.economy.positionComplex, 'cb')).toBe(1)
+    expect(positionWingLevel(game.economy.positionComplex, 'cm')).toBe(1)
+    expect(positionComplexActiveJobs(game.economy.positionComplex)).toHaveLength(0)
   })
 })

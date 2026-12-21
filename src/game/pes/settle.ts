@@ -84,7 +84,7 @@ interface Extra {
   /** 最近一次成功传球（助攻用）：传球人 pid 和时间 */
   lastPass: { passer: number; t: number } | null
   /** 单独追踪创造机会，防止复用助攻状态导致反弹射门重复计数。旧存档缺省表示不完整。 */
-  keyPass?: { passer: number; receiver: number; t: number; cross: boolean } | null
+  keyPass?: { passer: number; receiver: number; t: number; cross: boolean; wingDelivery?: true } | null
   /** 最近一脚射门的细节（进球战报用） */
   lastShot: { pid: number; t: number; xg: number; /** 这脚射门已经写进文字直播 */ logged: boolean; meta: Record<string, number | string | boolean>; keyPasser?: number; keeperXgRecorded?: boolean } | null
   /** 新战术实验快照保存已触发的单场一次体力技能，旧快照保持原结构。 */
@@ -559,6 +559,14 @@ export class PesSettlement implements ContactModel {
   }
 
   /* ---------- 射门 ---------- */
+  private keyPassFor(m: PesMatch, pid: number, at: number) {
+    const pass = this.extra.keyPass
+    if (!pass || pass.receiver !== pid || pass.passer === pid || at < pass.t || at - pass.t > 8) return null
+    if (this.mp[pass.passer]?.side !== this.mp[pid].side) return null
+    const aerial = pass.cross && m.ball.meta?.cross === true && m.ball.meta.from === pass.passer
+    return m.ball.lastTouch === pid || aerial ? pass : null
+  }
+
   shot(m: PesMatch, shooter: PesPlayer, req: ShotRequest): ShotVerdict {
     this.begin(m)
     const player = this.mp[shooter.pid]
@@ -575,6 +583,7 @@ export class PesSettlement implements ContactModel {
         header: req.header,
         penalty: req.penalty,
         freeKick: req.freeKick,
+        wingDelivery: !shooter.boxCarryCount && this.keyPassFor(m, shooter.pid, m.time)?.wingDelivery,
         imprint: {
           now: this.now(m),
           inside: play.insideShot(player, point, this.now(m)),
@@ -732,7 +741,13 @@ export class PesSettlement implements ContactModel {
     const flight = m.ball.meta
     const second = !!flight && (flight.type === 'clear' || flight.type === 'blocked' && flight.deflected !== false)
     const candidates = this.kernel.looseBallContestants([home, away], this.toGame(m, m.ball), () => m.rng.float(), second && home.players.length > 0 && away.players.length > 0)
-    if (!candidates.length) return claimants[0].pid
+    if (!candidates.length) {
+      // 等距 / 无候选时旧规则固定取 claimants[0]（主队先遍历），开关打开时在并列者里均匀抽签。
+      if (m.rules.symmetricKickoffTieBreak === true && claimants.length > 1) {
+        return claimants[Math.floor(m.rng.float() * claimants.length)].pid
+      }
+      return claimants[0].pid
+    }
     const roll = m.rng.float() * totalWeight(candidates)
     return this.pidOf(pickByWeight(candidates, roll).player)
   }
@@ -790,7 +805,17 @@ export class PesSettlement implements ContactModel {
           passer.stats.passesCompleted++
           team.passesCompleted++
           this.extra.lastPass = { passer: e.actors[0], t: e.t }
-          if (this.extra.keyPass !== undefined) this.extra.keyPass = { passer: e.actors[0], receiver: e.actors[1], t: e.t, cross: e.meta?.kind === 'cross' }
+          if (this.extra.keyPass !== undefined) {
+            const cross = e.meta?.kind === 'cross'
+            const flight = m.ball.meta
+            const to = flight?.plannedTarget ? this.toGame(m, flight.plannedTarget) : this.mp[e.actors[1]]
+            const wingDelivery = passer.position === 'W' && this.teamOf(e.ti).positionComplex?.w &&
+              !e.meta?.setPiece && !flight?.setPiece && (cross || (!flight?.loft && to && play.isBylineCutback(passer, passer, to)))
+            this.extra.keyPass = {
+              passer: e.actors[0], receiver: e.actors[1], t: e.t, cross,
+              ...(wingDelivery ? { wingDelivery: true } : {}),
+            }
+          }
         } else {
           this.extra.lastPass = null
           if (this.extra.keyPass !== undefined) this.extra.keyPass = null
@@ -812,10 +837,8 @@ export class PesSettlement implements ContactModel {
         const onTarget = result === 'goal' || result === 'save'
         if (onTarget) team.shotsOnTarget++
         recordShot(shooter.stats, e.xg ?? 0, onTarget)
-        const pass = this.extra.keyPass
-        const passer = pass && pass.receiver === e.actors[0] && pass.passer !== e.actors[0] && e.t >= pass.t && e.t - pass.t <= 8
-          && this.mp[pass.passer]?.side === shooter.side && (m.ball.lastTouch === e.actors[0] || pass.cross && m.ball.meta?.cross === true && m.ball.meta.from === pass.passer)
-          && e.meta?.penalty !== true && e.meta?.freeKick !== true ? this.mp[pass.passer] : undefined
+        const pass = this.keyPassFor(m, e.actors[0], e.t)
+        const passer = pass && !e.meta?.penalty && !e.meta?.freeKick ? this.mp[pass.passer] : undefined
         if (passer) recordChance(passer.stats, e.xg ?? 0)
         if (this.extra.keyPass !== undefined) this.extra.keyPass = null
         this.extra.lastShot = { pid: e.actors[0], t: e.t, xg: e.xg ?? 0, logged: result === 'block' || result === 'miss', meta: { ...e.meta }, ...(passer ? { keyPasser: pass!.passer } : {}) }
@@ -893,7 +916,10 @@ export class PesSettlement implements ContactModel {
         if (this.extra.keyPass !== undefined && ball?.type === 'pass' && ball.cross && ball.from >= 0) {
           const passer = this.mp[ball.from], receiver = this.mp[e.actors[0]]
           this.extra.keyPass = passer && receiver && passer.side === receiver.side && passer !== receiver
-            ? { passer: ball.from, receiver: e.actors[0], t: e.t, cross: true } : null
+            ? {
+                passer: ball.from, receiver: e.actors[0], t: e.t, cross: true,
+                ...(!ball.setPiece && passer.position === 'W' && this.teamOf(e.ti).positionComplex?.w ? { wingDelivery: true } : {}),
+              } : null
         }
         break
       }

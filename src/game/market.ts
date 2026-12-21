@@ -24,6 +24,7 @@ import {
   transferWindowOpen,
   type ReleaseAssessment,
   computeBuyerTransferTax,
+  creditSeasonTransferSale,
   recordSeasonTransferSpend,
   requiredFreeSigningFee,
   seasonTransferSpendOf,
@@ -620,6 +621,7 @@ export function settleMarket(game: GameState, round: number): number {
   }
   economy.balance += proceeds
   creditTransferSale(game, proceeds)
+  if (proceeds > 0) creditSeasonTransferSale(game, proceeds)
   // 卖出去就是卖出去：他练出来的卡全部销毁，人回到原始属性，买回来也是白板，且永久失去忠臣青训资格。
   for (const listing of sold) {
     archiveDepartingLegend(game, listing.player, 'departed')

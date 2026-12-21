@@ -38,6 +38,8 @@ describe('MCP 与 Agent API 完整同步校验', () => {
         'bid_free_agent',
         'proxy_bid_free_agent',
         'direct_sign_free_agent',
+        'list_player_market',
+        'cancel_player_market_listing',
         'get_world',
         'get_chat',
         'send_chat',
@@ -334,6 +336,60 @@ describe('MCP 与 Agent API 完整同步校验', () => {
         { name: 'delete_training_book_preset', arguments: { id: 1 } },
       ]
 
+      for (const [index, request] of requests.entries()) {
+        const res = await client.callTool(request)
+        expect(res.isError, `${request.name} failed: ${JSON.stringify(res)}`).toBeFalsy()
+        const [, init] = fetchMock.mock.calls[index] as unknown as [string, RequestInit]
+        expect(JSON.parse(String(init.body))).toEqual({ action: request.name, ...request.arguments })
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(requests.length)
+    } finally {
+      await close()
+    }
+  })
+
+  it('S6 新增 MCP 工具与参数（专项馆、默契锁、名人堂、传奇超联、绿茵牌局、换人托管、市场挂牌）完整透传', async () => {
+    const { client, fetchMock, close } = await connectMcp()
+    try {
+      const requests = [
+        { name: 'upgrade_position_complex', arguments: { wing: 'st' } },
+        { name: 'set_chemistry_locks', arguments: { playerId: 'p1', partnerIds: ['p2', 'p3'] } },
+        { name: 'set_chemistry_locks', arguments: { playerId: 'p1', partnerId: 'p4', locked: true } },
+        { name: 'hall_of_fame_action', arguments: { hofAction: 'induct', playerId: 'p1', tribute: '永远的队长' } },
+        { name: 'hall_of_fame_action', arguments: { hofAction: 'retire_number', playerId: 'p1', number: 10, note: '传奇十号' } },
+        { name: 'hall_of_fame_action', arguments: { hofAction: 'unretire_number', number: 10 } },
+        { name: 'tour_action', arguments: { tour: { mode: 'sparring', type: 'begin', slot: 0, players: ['p1', 'p2'] } } },
+        { name: 'tour_action', arguments: { tour: { mode: 'sparring', type: 'play', segment: true, mentality: 'attack' } } },
+        { name: 'season_event_action', arguments: { event: { action: 'pitch_cards_claim_daily_packs' } } },
+        { name: 'season_event_action', arguments: { event: { action: 'pitch_cards_open_pack', count: 1 } } },
+        { name: 'season_event_action', arguments: { event: { action: 'pitch_cards_start', mode: 'ranked' } } },
+        {
+          name: 'season_event_action',
+          arguments: {
+            event: {
+              action: 'pitch_cards_move',
+              move: { type: 'play_card', handIndex: 0, zone: 1, matchId: 'm1', round: 1, pendingCount: 0 },
+            },
+          },
+        },
+        { name: 'season_event_action', arguments: { event: { action: 'pitch_cards_dismiss_match' } } },
+        { name: 'get_pitch_cards_leaderboard', arguments: {} },
+        { name: 'get_pitch_cards_catalog', arguments: {} },
+        { name: 'list_player_market', arguments: { playerId: 'p1', askingPrice: 500_000 } },
+        { name: 'cancel_player_market_listing', arguments: { playerId: 'p1' } },
+        {
+          name: 'set_auto_subs',
+          arguments: {
+            plan: {
+              timed: [],
+              staminaBelow: null,
+              onInjury: true,
+              strictProficiency: true,
+              delegation: { enabled: true, mode: 'half', remainingMatches: 3 },
+            },
+          },
+        },
+      ]
       for (const [index, request] of requests.entries()) {
         const res = await client.callTool(request)
         expect(res.isError, `${request.name} failed: ${JSON.stringify(res)}`).toBeFalsy()

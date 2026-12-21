@@ -7,7 +7,8 @@
  * - 把赛前喊话计划转换成比赛引擎的预约喊话；
  * - 转会/竞拍/报价时按模型给的目标顺序挑人，资金上限与普通 AI 完全同规则。
  */
-import type { FacilityId, Lineup, Player, ScheduledMatchShout, ShoutKind, TierId } from './types.ts'
+import { BENCH_SIZE } from './squad.ts'
+import type { AutoSubPlan, FacilityId, Lineup, Player, ScheduledMatchShout, ShoutKind, TierId } from './types.ts'
 import type { managerDefaults } from './super-ai-personality.ts'
 
 export const SUPER_AI_NAME = '超级AI'
@@ -16,6 +17,8 @@ export const SUPER_AI_MARK = '🤖'
 export const SUPER_AI_CHAT_PREFIX = 'super-ai:'
 export const SUPER_AI_DEFAULT_COUNT = 3
 export const SUPER_AI_MAX_COUNT = 12
+/** 超级AI 连续执教周期（每 3 个赛季整批轮换一次）。 */
+export const SUPER_AI_TENURE_SEASONS = 3
 export const SUPER_AI_MAX_SHOUTS = 6
 export const SUPER_AI_MAX_TARGETS = 5
 export const SUPER_AI_MAX_SELL = 3
@@ -24,6 +27,8 @@ export const SUPER_AI_LOG_LIMIT = 8
 export const SUPER_AI_TAUNT_LIMIT = 80
 export const SUPER_AI_SUMMARY_LIMIT = 100
 export const SUPER_AI_ANALYSIS_LIMIT = 240
+export const SUPER_AI_REPLY_LIMIT = 120
+export const SUPER_AI_MEMORY_LIMIT = 140
 export const SUPER_AI_DEFAULT_REST_BELOW = 65
 /** 预约喊话的最晚分钟（与直播喊话截止一致，留出结算时间）。 */
 export const SUPER_AI_LAST_SHOUT_MINUTE = 85
@@ -52,7 +57,14 @@ export type SuperAiClubRuntime = {
   /** 已经为哪一场（`赛季-轮次`）做过赛前决策。 */
   decisionKey?: string
   /** 本场锁阵时生效的赛前计划；过了开球时间自动失效。 */
-  plan?: { kickoffAt: number; restBelow: number; shouts: SuperAiShout[]; lineup?: Lineup }
+  plan?: {
+    kickoffAt: number
+    restBelow: number
+    shouts: SuperAiShout[]
+    lineup?: Lineup
+    autoSubs?: AutoSubPlan
+    conserveStamina?: boolean
+  }
   /** 转会窗口里按顺序追逐的目标（下一次决策前一直有效）。 */
   targets?: SuperAiTarget[]
   failures?: number
@@ -64,9 +76,48 @@ export type SuperAiClubRuntime = {
 export type SuperAiWorldState = {
   version: 1
   seasonIndex: number
+  /** 本届超级AI 开始执教的赛季（缺省兼容旧数据等于 seasonIndex）。 */
+  startSeason?: number
+  /** 本届超级AI 执教截止赛季（含，默认 startSeason + SUPER_AI_TENURE_SEASONS - 1）。 */
+  untilSeason?: number
   selectedAt: number
   clubIds: string[]
   clubs: Record<string, SuperAiClubRuntime>
+}
+
+export function superAiTenureWindow(state: Pick<SuperAiWorldState, 'seasonIndex' | 'startSeason' | 'untilSeason'>): {
+  startSeason: number
+  untilSeason: number
+} {
+  const startSeason = Number.isFinite(state.startSeason) ? Math.floor(state.startSeason!) : state.seasonIndex
+  const untilSeason = Number.isFinite(state.untilSeason)
+    ? Math.max(startSeason, Math.floor(state.untilSeason!))
+    : startSeason + SUPER_AI_TENURE_SEASONS - 1
+  return { startSeason, untilSeason }
+}
+
+export function isSuperAiInTenure(
+  state: Pick<SuperAiWorldState, 'seasonIndex' | 'startSeason' | 'untilSeason'> | undefined,
+  seasonIndex: number,
+): boolean {
+  if (!state) return false
+  const { startSeason, untilSeason } = superAiTenureWindow(state)
+  return seasonIndex >= startSeason && seasonIndex <= untilSeason
+}
+
+export type SuperAiChatAction =
+  | { type: 'send_offer'; playerId: string; amount: number }
+  | { type: 'withdraw_offer'; offerId: string }
+  | { type: 'bid_listing'; playerId: string; amount: number }
+  | { type: 'mark_for_sale'; playerId: string }
+  | { type: 'remove_from_sale'; playerId: string }
+  | { type: 'watch_target'; playerId: string; maxFee: number }
+
+export type SuperAiChatReply = {
+  reply: string
+  action?: SuperAiChatAction
+  memory?: string
+  memoryImportance?: 1 | 2 | 3
 }
 /** 写在电脑球队账本里的长期指令：培养重点、设施升级顺序、挂牌出售名单。 */
 export type SuperAiDirectives = {
@@ -197,7 +248,7 @@ export function parseSuperAiDecision(
     }
     if (!Array.isArray(lineup.bench)) lineup.bench = []
     lineup.starters = (lineup.starters as unknown[]).slice(0, 11)
-    lineup.bench = (lineup.bench as unknown[]).filter((id) => typeof id === 'string' && ctx.rosterIds.has(id)).slice(0, 12)
+    lineup.bench = (lineup.bench as unknown[]).filter((id) => typeof id === 'string' && ctx.rosterIds.has(id)).slice(0, BENCH_SIZE)
     // 只允许阵型、首发、替补、风格、比赛计划与自动喊话；其它高级字段一律丢弃，交给服务器沿用当前值。
     for (const key of Object.keys(lineup)) {
       if (!['formationId', 'starters', 'bench', 'tacticalStyle', 'matchPlan', 'autoShout'].includes(key)) delete lineup[key]
@@ -301,6 +352,59 @@ export function superAiShoutSchedule(
 /** 超级AI 的预约喊话 ID 前缀（界面用来高亮「超级AI 指令」）。 */
 export function isSuperAiShoutId(id: string | undefined): boolean {
   return typeof id === 'string' && id.startsWith('sai-')
+}
+
+/**
+ * 解析并清洗超级AI 在聊天中返回的 JSON：
+ * `{ reply, action?, memory?, memoryImportance? }`
+ * 仅做语法和字段类型清洗；业务合法性（权限、预算、FFP、估值上限、非卖品等）由服务器严格把关。
+ */
+export function parseSuperAiChatReply(raw: string): SuperAiChatReply | null {
+  const data = extractJsonObject(raw)
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+  const root = data as Record<string, unknown>
+  const reply = cleanSuperAiText(root.reply, SUPER_AI_REPLY_LIMIT)
+  if (!reply) return null
+
+  let action: SuperAiChatAction | undefined
+  const rawAction = asRecord(root.action)
+  const actionType = asString(rawAction.type)
+  if (actionType === 'send_offer') {
+    const playerId = asString(rawAction.playerId)
+    const amount = Math.round(Number(rawAction.amount) / 1000) * 1000
+    if (playerId && Number.isSafeInteger(amount) && amount > 0) {
+      action = { type: 'send_offer', playerId, amount }
+    }
+  } else if (actionType === 'withdraw_offer') {
+    const offerId = asString(rawAction.offerId)
+    if (offerId) action = { type: 'withdraw_offer', offerId }
+  } else if (actionType === 'bid_listing') {
+    const playerId = asString(rawAction.playerId)
+    const amount = Math.round(Number(rawAction.amount) / 1000) * 1000
+    if (playerId && Number.isSafeInteger(amount) && amount > 0) {
+      action = { type: 'bid_listing', playerId, amount }
+    }
+  } else if (actionType === 'mark_for_sale' || actionType === 'remove_from_sale') {
+    const playerId = asString(rawAction.playerId)
+    if (playerId) action = { type: actionType, playerId }
+  } else if (actionType === 'watch_target') {
+    const playerId = asString(rawAction.playerId)
+    const maxFee = Math.round(Number(rawAction.maxFee) / 1000) * 1000
+    if (playerId && Number.isSafeInteger(maxFee) && maxFee > 0) {
+      action = { type: 'watch_target', playerId, maxFee }
+    }
+  }
+
+  const memory = cleanSuperAiText(root.memory, SUPER_AI_MEMORY_LIMIT)
+  const rawImp = Number(root.memoryImportance)
+  const memoryImportance: 1 | 2 | 3 | undefined = rawImp === 3 ? 3 : rawImp === 2 ? 2 : rawImp === 1 ? 1 : undefined
+
+  return {
+    reply,
+    ...(action ? { action } : {}),
+    ...(memory ? { memory } : {}),
+    ...(memory && memoryImportance ? { memoryImportance } : {}),
+  }
 }
 
 /**

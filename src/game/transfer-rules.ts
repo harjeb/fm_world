@@ -86,8 +86,8 @@ export const TIER_SEASON_TRANSFER_ALLOWANCE: Record<TierId, number> = {
   division1: 12_000_000,
   champions: 20_000_000,
 }
-/** S6 单季累计引援超出免税额后的附加税率。 */
-export const SEASONAL_TRANSFER_SURTAX_RATE = 0.12
+/** S6 单季交易市场净花费超出免税额后的附加税率。 */
+export const SEASONAL_TRANSFER_SURTAX_RATE = 0.18
 /**
  * S6 博斯曼免签 / 自由市场签约按基础 CA（门将对等换算后）分档的硬性签字费比例：
  * - 基础等效 CA <= 250：0%（保护弱队低成本捡漏）
@@ -271,7 +271,7 @@ export function aiUntouchableIds(
 
 /** 俱乐部对这名球员的态度：主力/轮换/冷板凳、动态折扣/溢价、要价、非卖品（含 FFP/合同年/解约金解锁）。 */
 export function assessRelease(input: {
-  player: Pick<Player, 'id' | 'age' | 'contract' | 'retiringSeason'>
+  player: Pick<Player, 'id' | 'age' | 'contract' | 'retiringSeason' | 'acquiredMeta'>
   lineup: Pick<Lineup, 'starters' | 'bench'>
   minutes?: readonly number[]
   value: number
@@ -404,7 +404,23 @@ export function assessRelease(input: {
   }
 
   const value = Math.max(0, Math.round(input.value))
-  const rawAsking = required === null || value <= 0 ? null : roundPrice(value * (1 + required))
+  let rawAsking = required === null || value <= 0 ? null : roundPrice(value * (1 + required))
+  // 防高卖低买套利：AI 刚买入的新援（本季或上季，非危机/清洗且非合同年），底价保底不低于买入价的 1.15× / 1.05×。
+  const acqFee = input.player.acquiredMeta?.acquiredFee ?? 0
+  const acqSeason = input.player.acquiredMeta?.acquiredSeason
+  if (rawAsking !== null && acqFee > 0 && !input.fireSale && !input.clubCrisis && !contractLastYear) {
+    const seasonsSince = input.seasonIndex !== undefined && acqSeason !== undefined
+      ? Math.max(0, input.seasonIndex - acqSeason)
+      : 0
+    if (seasonsSince <= 1) {
+      const floorRatio = seasonsSince === 0 ? 1.15 : 1.05
+      const acquiredFloor = roundPrice(acqFee * floorRatio)
+      if (acquiredFloor > rawAsking) {
+        rawAsking = acquiredFloor
+        reasons.push(`新援买入成本保护：底价不低于买入价的 ${Math.round(floorRatio * 100)}%（${acquiredFloor.toLocaleString()}）`)
+      }
+    }
+  }
   const asking = rawAsking !== null && releaseClause && releaseClause > 0 ? Math.min(rawAsking, roundPrice(releaseClause)) : rawAsking
   return {
     status,
@@ -551,7 +567,7 @@ export function computeBuyerTransferStampTax(amount: number): number {
   return Math.round(total)
 }
 
-/** 计算买方综合转会税（单笔阶梯印花税 + 单季累计引援超额附加税），税款直接销毁退出循环。 */
+/** 计算买方综合转会税（单笔阶梯印花税 + 单季交易市场净花费超额附加税），税款直接销毁退出循环。 */
 export function computeBuyerTransferTax(input: {
   amount: number
   tier?: TierId
@@ -560,7 +576,7 @@ export function computeBuyerTransferTax(input: {
   const baseAmount = Math.max(0, Math.round(input.amount))
   const tier: TierId = input.tier ?? 'division2'
   const seasonAllowance = TIER_SEASON_TRANSFER_ALLOWANCE[tier] ?? TIER_SEASON_TRANSFER_ALLOWANCE.division2
-  const spentBefore = Math.max(0, Math.round(input.spentBefore ?? 0))
+  const spentBefore = Math.round(input.spentBefore ?? 0)
   const spentAfter = spentBefore + baseAmount
   const stampTax = computeBuyerTransferStampTax(baseAmount)
   const excessStart = Math.max(spentBefore, seasonAllowance)
@@ -580,15 +596,15 @@ export function computeBuyerTransferTax(input: {
   }
 }
 
-/** 读取玩家本赛季已累计的买人现金支出（换季自动归零）。 */
+/** 读取玩家本赛季交易市场净花费（买人现金支出 − 卖人实收现金，可为负；换季自动归零）。 */
 export function seasonTransferSpendOf(game: Pick<GameState, 'transferLedger' | 'season' | 'world'>): number {
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
   const record = game.transferLedger?.seasonTransferSpend
   if (!record || record.seasonIndex !== seasonIndex) return 0
-  return Math.max(0, Math.round(record.amount))
+  return Math.round(record.amount)
 }
 
-/** 累加玩家本赛季的买人现金支出（不含税款本身，按成交现金计入免税额消耗）。 */
+/** 累加玩家本赛季交易市场花费（不含税款本身，按成交现金计入净花费额度）。 */
 export function recordSeasonTransferSpend(
   game: Pick<GameState, 'transferLedger' | 'season' | 'world'>,
   amount: number,
@@ -604,9 +620,33 @@ export function recordSeasonTransferSpend(
     activeLoans: [],
   })
   const prev = ledger.seasonTransferSpend?.seasonIndex === seasonIndex
-    ? Math.max(0, Math.round(ledger.seasonTransferSpend.amount))
+    ? Math.round(ledger.seasonTransferSpend.amount)
     : 0
   const next = prev + add
+  ledger.seasonTransferSpend = { seasonIndex, amount: next }
+  return next
+}
+
+/** 扣减玩家本赛季交易市场花费额度（卖出球员实收现金会冲减已用额度，允许为负以累加剩余免税空间）。 */
+export function creditSeasonTransferSale(
+  game: Pick<GameState, 'transferLedger' | 'season' | 'world'>,
+  amount: number,
+): number {
+  const credit = Math.max(0, Math.round(amount))
+  if (credit <= 0) return seasonTransferSpendOf(game)
+  const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
+  const ledger = game.transferLedger ?? (game.transferLedger = {
+    installmentsOut: [],
+    installmentsIn: [],
+    addOnsPending: [],
+    sellOnClauses: [],
+    preContracts: [],
+    activeLoans: [],
+  })
+  const prev = ledger.seasonTransferSpend?.seasonIndex === seasonIndex
+    ? Math.round(ledger.seasonTransferSpend.amount)
+    : 0
+  const next = prev - credit
   ledger.seasonTransferSpend = { seasonIndex, amount: next }
   return next
 }
