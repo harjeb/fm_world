@@ -1,4 +1,5 @@
 import { scoutPreview } from '../season-features.ts'
+import { renderHomePredictionStrip } from './match-prediction.ts'
 import { pendingAchievementRewards } from '../achievement-rewards.ts'
 import { UNPAID_PERFORMANCE, economyOf, wageArrearsOf } from '../../game/economy.ts'
 import { FFP_START_SEASON, ffpOverviewAlert, previewGameFfp } from '../../game/ffp.ts'
@@ -664,6 +665,7 @@ export function renderHome(): string {
     ${renderPendingSatisfactionBanner()}
     ${boardAlert()}
     ${achievementAlert()}
+    ${renderHomePredictionStrip()}
     ${schedulePollCard()}
     <div class="dash">
       ${nextMatchPanel()}

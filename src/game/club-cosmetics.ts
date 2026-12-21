@@ -21,6 +21,8 @@ export const CLUB_TITLES: Readonly<Record<string, ClubTitleDef>> = {
   feat_rating_10: { name: '完美大师', source: '单场球员评分 10.0' },
   feat_gk_saves_12: { name: '叹息之墙', source: '单场门将 12 次扑救' },
   event_pitch_cards_saint: { name: '绿茵牌圣', source: '绿茵牌局 · 传奇牌圣段位' },
+  event_prediction_master: { name: '神机妙算', source: '每日赛事预测 · 累计 10 次三场全中' },
+  event_prediction_prophet: { name: '绿茵预言家', source: '每日赛事预测 · 单期胜平负与进球 6/6 全中' },
 }
 
 export const KIT_PATTERNS = KIT_PATTERN_CATALOG

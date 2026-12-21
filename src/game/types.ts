@@ -2201,6 +2201,7 @@ export type GameState = {
   cosmetics?: ClubCosmeticsState
   /** S3 起的赛季活动状态（S3 十二码之夜 / S4+ TCG 星秀轮抽杯）。 */
   seasonEvents?: import('./events/season-events.ts').SeasonEventsState
+  predictions?: import('./events/match-prediction.ts').PlayerPredictionState
   /** 单机活动赛区；联机版本保存在共享世界，不接受客户端上传。 */
   classicCup?: import('./events/classic-cup.ts').ClassicCup
   /** 单机国家队杯的开球快照用于跨会话回放。 */

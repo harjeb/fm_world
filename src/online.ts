@@ -2280,6 +2280,59 @@ export async function pitchCardLeaderboardOnline(): Promise<import('./game/event
   return data.leaderboard
 }
 
+export async function fetchPredictionsOnline(): Promise<{
+  slates: import('./game/events/match-prediction.ts').DailyPredictionSlate[]
+  leaderboard: import('./game/events/match-prediction.ts').PredictionLeaderboardSnapshot
+  game?: GameState
+}> {
+  const data = await requestJson<{
+    slates: import('./game/events/match-prediction.ts').DailyPredictionSlate[]
+    leaderboard: import('./game/events/match-prediction.ts').PredictionLeaderboardSnapshot
+    revision?: number
+    game?: GameState
+    serverTime: number
+  }>('/api/season-events/predictions', { cache: 'no-store' })
+  syncServerClock(data.serverTime)
+  if (typeof data.revision === 'number' && data.revision > onlineState.revision) {
+    onlineState.revision = data.revision
+  }
+  return { slates: data.slates ?? [], leaderboard: data.leaderboard, game: data.game }
+}
+
+export async function submitPredictionOnline(
+  slateId: string,
+  picks: readonly import('./game/events/match-prediction.ts').PlayerPredictionPick[],
+): Promise<{
+  slates: import('./game/events/match-prediction.ts').DailyPredictionSlate[]
+  leaderboard: import('./game/events/match-prediction.ts').PredictionLeaderboardSnapshot
+  ticket: import('./game/events/match-prediction.ts').PlayerPredictionTicket
+  deltaGold: number
+  game: GameState
+}> {
+  const data = await requestJson<{
+    ok: true
+    ticket: import('./game/events/match-prediction.ts').PlayerPredictionTicket
+    deltaGold: number
+    slates: import('./game/events/match-prediction.ts').DailyPredictionSlate[]
+    leaderboard: import('./game/events/match-prediction.ts').PredictionLeaderboardSnapshot
+    revision: number
+    game: GameState
+    serverTime: number
+  }>('/api/season-events/predictions/submit', {
+    method: 'POST',
+    body: JSON.stringify({ slateId, picks }),
+  })
+  syncServerClock(data.serverTime)
+  onlineState.revision = data.revision
+  return {
+    slates: data.slates ?? [],
+    leaderboard: data.leaderboard,
+    ticket: data.ticket,
+    deltaGold: data.deltaGold,
+    game: data.game,
+  }
+}
+
 export async function seasonEventActionOnline(
   body: import('./game/events/season-events.ts').SeasonEventActionBody,
   onOutcome?: (outcome: import('./game/events/season-events.ts').SeasonEventActionResult) => void,

@@ -15,6 +15,15 @@ import {
   type PitchCardGhostSnapshot,
   type PitchCardLeaderboardSeed,
 } from '../src/game/events/pitch-cards/index.ts'
+import {
+  buildPredictionLeaderboard,
+  isMatchPredictionUnlocked,
+  refreshWorldPredictionSlates,
+  settlePlayerPredictionTickets,
+  validateAndSubmitPredictionTicket,
+  type DailyPredictionSlate,
+  type PlayerPredictionPick,
+} from '../src/game/events/match-prediction.ts'
 import { healMinorInjury, personKey, useProMedicalTeam } from '../src/game/injury.ts'
 import {
   buildGameDelta,
@@ -2128,14 +2137,42 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return true
   }
 
+  function refreshPredictions(): boolean {
+    if (!isMatchPredictionUnlocked(sharedWorld.world.seasonIndex)) return false
+    const list = sharedWorld.predictions ?? (sharedWorld.predictions = [])
+    const humanClubIds = new Set(Object.keys(sharedWorld.owners))
+    const { changed } = refreshWorldPredictionSlates({
+      slates: list,
+      world: sharedWorld.world,
+      teams: sharedWorld.teams ?? {},
+      humanClubIds,
+      now: now(),
+    })
+    if (changed) persistWorld({ world: false, teams: false, matchBook: false, incremental: true, parts: ['meta'] })
+    return changed
+  }
+
+  function predictionLeaderboardFor(selfAccountId: string | undefined, at: number) {
+    const seasonIndex = sharedWorld.world.seasonIndex
+    const participants = db.accounts
+      .filter((acct) => acct.game && !isVacantSeat(acct.id))
+      .map((acct) => ({
+        accountId: acct.id,
+        clubName: acct.game.clubName || acct.username,
+        stats: acct.game.predictions?.stats,
+      }))
+    return buildPredictionLeaderboard(participants, seasonIndex, selfAccountId, at)
+  }
+
   function advanceSharedWorld(): boolean {
     const changed = matchScheduler.refresh(now())
     const activityChanged = refreshClassicActivity()
+    const predictionsChanged = refreshPredictions()
     const aiYouthChanged = settleSharedAIYouth(now())
     advanceSharedAIClubs()
     const newsPublished = updateRoundNews()
     const bestXIPublished = updateDailyBestXI()
-    return changed || aiYouthChanged || newsPublished || bestXIPublished || activityChanged
+    return changed || aiYouthChanged || newsPublished || bestXIPublished || activityChanged || predictionsChanged
   }
 
   /**
@@ -5676,8 +5713,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const rested = settleAccountConditions(account)
       const energySettled = settleSquadEnergy(account.game, now(), 1)
       const positionComplexSettled = settlePositionComplex(account.game.economy, now()).completed
+      const predictionsSettled = settlePlayerPredictionTickets(account.game, sharedWorld.predictions ?? [], now()).length > 0
       let durableChanged = achResult.changed
         || positionComplexSettled
+        || predictionsSettled
         || compensationMoney > 0
         || boardMultiplierWaived
         || boardTrustProcessed
@@ -9114,6 +9153,63 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/season-events/predictions' && req.method === 'GET') {
+      const t = now()
+      refreshPredictions()
+      advanceAccount(account)
+      const slates: DailyPredictionSlate[] = (sharedWorld.predictions ?? [])
+        .filter((s) => s.seasonIndex === sharedWorld.world.seasonIndex)
+        .slice(-8)
+      const leaderboard = predictionLeaderboardFor(account.id, t)
+      await sendJson(200, { slates, leaderboard, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+      return
+    }
+
+    if (url.pathname === '/api/season-events/predictions/submit' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) {
+        return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      }
+      const t = now()
+      refreshPredictions()
+      advanceAccount(account)
+      const slateId = typeof body.slateId === 'string' ? body.slateId : ''
+      const slate = (sharedWorld.predictions ?? []).find((s) => s.slateId === slateId && s.seasonIndex === sharedWorld.world.seasonIndex)
+      if (!slate) {
+        await sendJson(404, { error: '未找到对应期次的赛事预测题目，请刷新后重试' }, true)
+        return
+      }
+      const picks = Array.isArray(body.picks) ? (body.picks as PlayerPredictionPick[]) : []
+      const staged = structuredClone(account.game)
+      const outcome = validateAndSubmitPredictionTicket(staged, slate, picks, t)
+      if (!outcome.ok) {
+        await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+        return
+      }
+      account.game = staged
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = t
+      pendingAccountCommits.set(account.id, Symbol('predictions-commit'))
+      persistAccount(account)
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      const slates = (sharedWorld.predictions ?? [])
+        .filter((s) => s.seasonIndex === sharedWorld.world.seasonIndex)
+        .slice(-8)
+      const leaderboard = predictionLeaderboardFor(account.id, t)
+      await sendJson(200, {
+        ok: true,
+        ticket: outcome.ticket,
+        deltaGold: outcome.deltaGold,
+        slates,
+        leaderboard,
+        revision: account.revision,
+        game: publicGame(account),
+        serverTime: t,
+      }, true)
+      return
+    }
+
     if (url.pathname === '/api/season-events/action' && req.method === 'POST') {
       const body = await readJsonBody(req)
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
@@ -9916,6 +10012,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       } else {
         body.game.seasonEvents = structuredClone(account.game.seasonEvents)
       }
+      body.game.predictions = structuredClone(account.game.predictions)
       const serverEco = account.game.economy
       const incomingEco = body.game.economy
       if (incomingEco && serverEco) {

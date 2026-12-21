@@ -1,0 +1,451 @@
+/* S7 每日赛事预测（Match Prediction）UI 样式
+ * 严格遵循 FM World 石墨底 + 3px 硬朗方角 + 强调色体系，深浅双主题自适应。
+ */
+.mp-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.mp-hero-left {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mp-hero-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mp-hero-title h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.mp-hero-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.mp-stats-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.mp-stat-tile {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.mp-stat-tile > span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.mp-stat-tile > b {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.mp-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.mp-slot-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mp-slot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.mp-slot-btn:hover {
+  border-color: var(--line-2);
+  background: var(--hover);
+  color: var(--text);
+}
+
+.mp-slot-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.mp-slot-btn .mp-slot-status {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 2px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+
+.mp-slot-btn .mp-slot-status.is-open {
+  border-color: color-mix(in srgb, var(--good) 45%, var(--line));
+  color: var(--good);
+}
+
+.mp-slot-btn .mp-slot-status.is-locked {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+  color: var(--warn);
+}
+
+.mp-slot-btn .mp-slot-status.is-settled {
+  border-color: color-mix(in srgb, var(--info) 45%, var(--line));
+  color: var(--info);
+}
+
+/* 3 场焦点战卡片网格 */
+.mp-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.mp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  min-width: 0;
+}
+
+.mp-card.is-picked {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.mp-card.is-hit {
+  border-color: color-mix(in srgb, var(--good) 55%, var(--line));
+}
+
+.mp-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.mp-matchup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+
+.mp-team {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mp-team.is-away {
+  text-align: right;
+  justify-items: end;
+}
+
+.mp-team-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mp-team.is-away .mp-team-id {
+  flex-direction: row-reverse;
+}
+
+.mp-team-id b {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mp-team-meta {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mp-form-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.mp-form-dots i {
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 2px;
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 700;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.mp-form-dots i[data-r="W"] {
+  border-color: color-mix(in srgb, var(--good) 50%, var(--line));
+  color: var(--good);
+}
+
+.mp-form-dots i[data-r="L"] {
+  border-color: color-mix(in srgb, var(--bad) 50%, var(--line));
+  color: var(--bad);
+}
+
+.mp-vs {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  font-family: var(--font-num);
+  font-weight: 700;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.mp-vs .mp-score {
+  font-size: 18px;
+  color: var(--text);
+  letter-spacing: 0.04em;
+}
+
+.mp-env {
+  font-size: 11px;
+  color: var(--text-3);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mp-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-bottom: 4px;
+}
+
+/* 1X2 胜平负按钮 */
+.mp-1x2 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.mp-odd-btn {
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+  padding: 6px 4px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 11.5px;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.mp-odd-btn b {
+  font-family: var(--font-num);
+  font-size: 13px;
+  color: var(--text);
+}
+
+.mp-odd-btn:hover:not(:disabled) {
+  border-color: var(--line-2);
+  background: var(--hover);
+}
+
+.mp-odd-btn.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.mp-odd-btn.is-selected b {
+  color: var(--accent);
+}
+
+.mp-odd-btn.is-correct {
+  border-color: var(--good);
+  background: color-mix(in srgb, var(--good) 14%, var(--panel-2));
+}
+
+.mp-odd-btn.is-correct b {
+  color: var(--good);
+}
+
+/* 进球区间 & 注码档位 */
+.mp-chips {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.mp-chip {
+  padding: 5px 4px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.mp-chip:hover:not(:disabled) {
+  border-color: var(--line-2);
+  background: var(--hover);
+}
+
+.mp-chip.is-selected {
+  border-color: var(--info);
+  background: color-mix(in srgb, var(--info) 14%, var(--panel-2));
+  color: var(--text);
+  font-weight: 600;
+}
+
+.mp-chip.is-correct {
+  border-color: var(--good);
+  background: color-mix(in srgb, var(--good) 14%, var(--panel-2));
+  color: var(--good);
+  font-weight: 600;
+}
+
+/* 底部提交汇总条 */
+.mp-checkout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.mp-checkout-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.mp-checkout-info b {
+  color: var(--text);
+}
+
+.mp-result-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border: 1px solid color-mix(in srgb, var(--good) 45%, var(--line));
+  border-left: 3px solid var(--good);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--good) 8%, var(--panel));
+  font-size: 12.5px;
+}
+
+/* 首页轻量提醒条 */
+.mp-home-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--panel);
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.mp-home-strip-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mp-home-strip b {
+  color: var(--text);
+}
+
+@media (max-width: 980px) {
+  .mp-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mp-stats-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

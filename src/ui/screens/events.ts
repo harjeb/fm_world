@@ -1,5 +1,6 @@
 import '../events.css'
 import { renderClassicCup } from './classic-cup.ts'
+import { renderMatchPredictionScreen } from './match-prediction.ts'
 import { renderPitchCardsScreen } from './pitch-cards.ts'
 import type { ElevenFormationId, Position, SkillBookId } from '../../game/types.ts'
 import { caOf } from '../../game/ca.ts'
@@ -70,6 +71,11 @@ const EVENT_TITLES: Record<SeasonEventMode, { name: string; tag: string; desc: s
   pitch_cards: {
     name: '绿茵牌局',
     tag: '异步卡牌天梯 TCG',
+    desc: '',
+  },
+  match_prediction: {
+    name: '每日赛事预测',
+    tag: '每日 2 期 · 14:00 & 22:00',
     desc: '',
   },
 }
@@ -566,6 +572,7 @@ export function renderSeasonEvents(): string {
   if (ui.pitchCardsPracticeOpen && featuredEventForSeason(game.season.index) !== 'pitch_cards') {
     return renderPitchCardsScreen({ showBackToEvents: true })
   }
+  if (featuredEventForSeason(game.season.index) === 'match_prediction') return renderMatchPredictionScreen()
   if (featuredEventForSeason(game.season.index) === 'pitch_cards') return renderPitchCardsScreen()
   if (featuredEventForSeason(game.season.index) === 'classic') return renderClassicCup()
   const now = isOnlineMode() ? serverNow() : Date.now()

@@ -183,6 +183,7 @@ import { applyLoadedCupSeason, applyLoadedMatchRecords, inductHallOfFameOnline, 
 import { renderChallenge } from './screens/challenge.ts'
 import { renderSeasonEvents } from './screens/events.ts'
 import { handlePitchCardsUiAction, leavePitchCardsScreen, refreshPitchCardsLeaderboard, shouldPollPitchCardsLeaderboard } from './screens/pitch-cards.ts'
+import { handleMatchPredictionAction, refreshPredictionsAsync, shouldRefreshPredictions } from './screens/match-prediction.ts'
 import { createRevealTimer } from './pitch-card-countdown.ts'
 import { installCardTilt } from './pitch-card-art.ts'
 import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, selectClassicSlot, setClassicPreview, shouldPollClassicView } from './screens/classic-cup.ts'
@@ -2966,6 +2967,14 @@ document.addEventListener('click', async (event) => {
       pitchMovePending = false
       render()
     }
+    return
+  }
+  if (action.startsWith('mp-')) {
+    await handleMatchPredictionAction(action, actionEl, {
+      rerender: render,
+      save: () => { commitOfflineTransaction(() => ({ ok: true })) },
+      showNotice,
+    })
     return
   }
   switch (action) {
@@ -8481,6 +8490,9 @@ window.setInterval(() => {
   }
   if (ui.screen === 'events' && (isSeasonEventModeEnabled('pitch_cards', game.season.index) || ui.pitchCardsPracticeOpen) && !ui.completing && shouldPollPitchCardsLeaderboard()) {
     void refreshPitchCardsLeaderboard().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
+  }
+  if ((ui.screen === 'events' || ui.screen === 'home') && isSeasonEventModeEnabled('match_prediction', game.season.index) && !ui.completing && shouldRefreshPredictions(at)) {
+    refreshPredictionsAsync(() => { if (ui.screen === 'events' || ui.screen === 'home') render() })
   }
   if (isOnlineMode() && !scoutRefreshPending && !cardActionPending && !trainingStartPending && at - lastScoutRefreshAttempt >= 30_000 &&
       ((game.scoutReports ?? []).some(report => report.readyAt <= at && !report.estimatedAttrs) ||
