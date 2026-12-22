@@ -97,6 +97,7 @@ import {
 import {
   estimateSuperAiTokens,
   SUPER_AI_DEFAULT_MAX_CONTEXT_TOKENS,
+  SUPER_AI_DEFAULT_THREAD_TTL_MS,
   type SuperAiCompleter,
   type SuperAiLlmMessage,
 } from './super-ai-llm.ts'
@@ -157,6 +158,8 @@ export type SuperAiDirectorDeps = {
   persistWorld: () => void
   memoryStore?: SuperAiMemoryStore
   threadStore?: SuperAiThreadStore
+  /** 单对话历史缓存保留窗口（毫秒），默认 1 小时；超过窗口的旧轮次自动裁剪，避免 KV 缓存过期后重复发送陈旧上下文。 */
+  threadTtlMs?: number
   getSpeaker?: (accountId: string) => SuperAiSpeakerContext | undefined
   getMarketClub?: (clubId: string, at: number) => MarketClub | undefined
   allMarketClubs?: (at: number) => MarketClub[]
@@ -1120,6 +1123,8 @@ export function createSuperAiDirector(deps: SuperAiDirectorDeps): SuperAiDirecto
     }
     return withClubLock(input.clubId, async () => {
       if (closed) return undefined
+      const now = deps.now()
+      const threadTtlMs = deps.threadTtlMs ?? SUPER_AI_DEFAULT_THREAD_TTL_MS
       const system = unifiedSystemPrompt(superAiPersonality(input.personalityKey), input.clubName)
       const maxContext = complete.maxContextTokens ?? SUPER_AI_DEFAULT_MAX_CONTEXT_TOKENS
       const compactTrigger = Math.min(maxContext - 80_000, Math.floor(maxContext * 0.92))
@@ -1127,6 +1132,25 @@ export function createSuperAiDirector(deps: SuperAiDirectorDeps): SuperAiDirecto
       const userTokens = estimateSuperAiTokens(input.userJson)
 
       let history = getThread(input.clubId)
+      if (threadTtlMs > 0 && history.length > 0) {
+        const cutoff = now - threadTtlMs
+        if (history[0].createdAt < cutoff) {
+          const fresh: { role: 'user' | 'assistant'; content: string; estTokens: number; seasonIndex: number; createdAt: number }[] = []
+          for (let i = 0; i + 1 < history.length; i += 2) {
+            const u = history[i]
+            const a = history[i + 1]
+            if (u.role !== 'user' || a.role !== 'assistant') continue
+            if (a.createdAt < cutoff) continue
+            fresh.push(
+              { role: 'user', content: u.content, estTokens: u.estTokens, seasonIndex: u.seasonIndex, createdAt: u.createdAt },
+              { role: 'assistant', content: a.content, estTokens: a.estTokens, seasonIndex: a.seasonIndex, createdAt: a.createdAt },
+            )
+          }
+          replaceThread(input.clubId, fresh)
+          lastKnownPromptTokens.delete(input.clubId)
+          history = getThread(input.clubId)
+        }
+      }
       const historyTokens = history.reduce((sum, m) => sum + (m.estTokens || estimateSuperAiTokens(m.content)), 0)
       const estTotal = systemTokens + historyTokens + userTokens
       const known = lastKnownPromptTokens.get(input.clubId)
@@ -1136,7 +1160,7 @@ export function createSuperAiDirector(deps: SuperAiDirectorDeps): SuperAiDirecto
 
       if (history.length > 0 && effectivePrompt >= compactTrigger) {
         console.info(`[super-ai] ${input.clubName} 对话接近上限（est=${effectivePrompt}/${maxContext}），执行滚动压缩`)
-        history = compactClubThread(input.clubId, input.seasonIndex, deps.now(), history, Math.floor(maxContext * 0.2), 16)
+        history = compactClubThread(input.clubId, input.seasonIndex, now, history, Math.floor(maxContext * 0.2), 16)
       }
 
       const buildMessages = (rows: readonly SuperAiThreadMessage[]): SuperAiLlmMessage[] => [

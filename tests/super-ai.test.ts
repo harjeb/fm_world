@@ -1187,5 +1187,28 @@ describe('超级AI 3赛季执教、SQLite 持久化记忆与聊天真实交易�
     // 溢出 1 次 + 压缩重试 1 次
     expect(callsA3).toHaveLength(5)
     expect(callsA3[4].messages[1].content).toContain('session_recap')
+
+    // 超过 1 小时未活跃：自动丢弃 1h 之前的旧对话历史，仅发 [system, u_new]，同时 SQLite 长期记忆仍在
+    clock += 61 * 60_000
+    await fetch(`${base2}/api/chat`, { method: 'POST', headers: headers2, body: JSON.stringify({ text: `@${clubA.name} 过了一小时再来聊聊` }) })
+    const callsA4 = calls.filter((c) => c.clubHint === clubA.name)
+    expect(callsA4).toHaveLength(6)
+    expect(callsA4[5].messages).toHaveLength(2)
+
+    // 40 分钟后再聊一条（仍在 1h 窗口内，前缀完整复用：[system, u_old, a_old, u_mid]）
+    clock += 40 * 60_000
+    await fetch(`${base2}/api/chat`, { method: 'POST', headers: headers2, body: JSON.stringify({ text: `@${clubA.name} 40分钟后继续聊` }) })
+    const callsA5 = calls.filter((c) => c.clubHint === clubA.name)
+    expect(callsA5).toHaveLength(7)
+    expect(callsA5[6].messages).toHaveLength(4)
+    expect(callsA5[6].messages.slice(0, 2)).toEqual(callsA4[5].messages)
+
+    // 再过 25 分钟：第一条（65 分钟前）过期被裁剪，仅保留 25 分钟前那条，共 [system, u_mid, a_mid, u_latest]
+    clock += 25 * 60_000
+    await fetch(`${base2}/api/chat`, { method: 'POST', headers: headers2, body: JSON.stringify({ text: `@${clubA.name} 再过25分钟验证部分过期裁剪` }) })
+    const callsA6 = calls.filter((c) => c.clubHint === clubA.name)
+    expect(callsA6).toHaveLength(8)
+    expect(callsA6[7].messages).toHaveLength(4)
+    expect(callsA6[7].messages[1]).toEqual(callsA5[6].messages[3])
   })
 })
