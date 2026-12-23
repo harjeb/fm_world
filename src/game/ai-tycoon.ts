@@ -1,4 +1,5 @@
-import type { AIClubState, TierId, WorldState } from './types.ts'
+import { caOf } from './ca.ts'
+import type { AIClubState, Player, Position, TierId, WorldState } from './types.ts'
 
 export const TYCOON_MIN_SEASON = 7
 export const TYCOON_TRIGGER_MIN_ROUND = 2
@@ -8,6 +9,10 @@ export const TYCOON_MAX_PER_TIER = 1
 export const TYCOON_DURATION_SEASONS = 2
 export const TYCOON_WILLINGNESS_MULTIPLIER = 1.12
 export const TYCOON_EXTRA_SIGNING_QUOTA = 2
+export const TYCOON_FOCUS_POSITION_COUNT = 2
+export const TYCOON_EXTRA_UPGRADES_PER_ROUND = 1
+
+const TYCOON_POSITION_ORDER: readonly Position[] = ['GK', 'CB', 'W', 'CM', 'ST']
 
 export const TYCOON_GRANT_BY_TIER: Readonly<Record<TierId, number>> = {
   division2: 15_000_000,
@@ -78,6 +83,41 @@ export function tycoonExtraSigningQuota(
   return isTycoonActive(state, seasonIndex) ? TYCOON_EXTRA_SIGNING_QUOTA : 0
 }
 
+/** Rank positions by mean base CA. Missing positions rank first. */
+export function tycoonWeakestPositions(
+  players: readonly Pick<Player, 'attrs' | 'baseAttrs' | 'positions' | 'basePositions'>[],
+  count = TYCOON_FOCUS_POSITION_COUNT,
+): Position[] {
+  const limit = Math.max(0, Math.min(TYCOON_POSITION_ORDER.length, Math.floor(count)))
+  const totals = new Map<Position, { sum: number; count: number }>()
+  for (const player of players) {
+    const positions = player.basePositions ?? player.positions
+    const gk = positions.GK > 0
+    let pos: Position = 'CM'
+    let bestScore = -1
+    for (const candidate of TYCOON_POSITION_ORDER) {
+      const score = positions[candidate] ?? 0
+      if (score > bestScore) {
+        bestScore = score
+        pos = candidate
+      }
+    }
+    const baseCa = caOf(player.baseAttrs ?? player.attrs, gk)
+    const entry = totals.get(pos) ?? { sum: 0, count: 0 }
+    entry.sum += baseCa
+    entry.count += 1
+    totals.set(pos, entry)
+  }
+  return TYCOON_POSITION_ORDER
+    .map((pos, order) => {
+      const entry = totals.get(pos)
+      return { pos, order, quality: entry && entry.count > 0 ? entry.sum / entry.count : -1 }
+    })
+    .sort((a, b) => a.quality - b.quality || a.order - b.order)
+    .slice(0, limit)
+    .map((entry) => entry.pos)
+}
+
 /** 清理已到期的财团蜜月期标记。 */
 export function pruneExpiredTycoons(
   aiClubs: Record<string, AIClubState> | undefined,
@@ -109,9 +149,12 @@ export function evaluateSeasonTycoonTakeovers(input: {
   seed: number
   ownedClubIds?: ReadonlySet<string>
   superAiClubIds?: ReadonlySet<string>
+  relegatedClubIds?: ReadonlySet<string>
 }): TycoonTakeoverEvent[] {
-  const { world, aiClubs, round, seed, ownedClubIds, superAiClubIds } = input
+  const { world, aiClubs, round, seed, ownedClubIds, superAiClubIds, relegatedClubIds } = input
   const seasonIndex = world.seasonIndex
+  const excludedRelegatedIds = new Set<string>(world.relegatedClubIds ?? [])
+  for (const id of relegatedClubIds ?? []) excludedRelegatedIds.add(id)
   pruneExpiredTycoons(aiClubs, seasonIndex)
 
   if (!isTycoonUnlocked(seasonIndex)) return []
@@ -150,7 +193,7 @@ export function evaluateSeasonTycoonTakeovers(input: {
           const rank = i + 1
           if (rank < minRank || rank > maxRank) continue
           const clubId = table[i].teamId
-          if (clubId === 'player' || ownedClubIds?.has(clubId) || superAiClubIds?.has(clubId)) continue
+          if (clubId === 'player' || ownedClubIds?.has(clubId) || superAiClubIds?.has(clubId) || excludedRelegatedIds.has(clubId)) continue
           const club = world.clubs.find((c) => c.id === clubId)
           if (!club || club.isPlayer) continue
           const st = aiClubs[clubId]

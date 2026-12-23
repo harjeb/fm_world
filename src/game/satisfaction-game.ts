@@ -27,6 +27,7 @@ import {
 } from './satisfaction-dialogue.ts'
 
 export type SatisfactionMatchSettlement = {
+  derby?: boolean
   matchId: string
   competition: 'league' | 'season-cup'
   result: 'win' | 'draw' | 'loss'
@@ -190,6 +191,7 @@ export function settleSatisfactionForOfficialMatch(game: GameState, input: Satis
     const played = exempt ? null : Math.max(0, Math.min(available, rawPlayed))
     const event: SatisfactionMatch = {
       id: input.matchId,
+      derby: input.derby,
       competition: input.competition,
       result: input.result,
       participation: exempt ? 'exempt' : 'eligible',

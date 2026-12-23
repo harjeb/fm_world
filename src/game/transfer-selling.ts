@@ -1,4 +1,5 @@
 import { analyzeAIDepth } from './ai-depth.ts'
+import { recordReleaseClausePoaching } from './rivalry.ts'
 import { tycoonWillingnessMultiplier } from './ai-tycoon.ts'
 import { staffSellPriceMultiplier } from './club-staff.ts'
 import { AI_SQUAD_LIMIT, aiBaseCa, aiTransferCashBudget, isRealStar, primaryPosition, recordAISigning, registerAIStar } from './ai-club.ts'
@@ -384,6 +385,14 @@ export function executePlayerSaleToAI(input: {
   const { game, player, buyer, grossUpfront, now, season, kind, offerValue, buyOptions } = input
   const instTotal = Math.max(0, Math.round(input.installmentsTotal ?? 0))
   const totalGross = grossUpfront + instTotal
+  const clause = player.contract?.releaseClause
+  if (kind === 'offer' && clause && clause > 0 && grossUpfront >= clause) {
+    recordReleaseClausePoaching(game, {
+      opponentId: buyer.id, opponentName: buyer.name, seasonIndex: season,
+      playerId: player.id, playerName: player.name,
+      wasStarter: game.lineup.starters.some(slot => slot.playerId === player.id),
+    })
+  }
 
   archiveDepartingLegend(game, player, 'departed', now)
   creditFfpRecycledCap(game, player)

@@ -82,8 +82,9 @@ import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
 import { acceptSponsorBounty, declineSponsorBounty, ensureSponsorBountyOffers } from '../src/game/sponsor-bounty.ts'
 import { evaluateSeasonTycoonTakeovers } from '../src/game/ai-tycoon.ts'
+import { recordCupElimination } from '../src/game/rivalry.ts'
 import { isYouthScoutRegionId, setYouthScoutRegion } from '../src/game/youth-regions.ts'
-import { dismissClubStaff, ensureStaffMarket, hireClubStaff, isStaffRoleId, renewClubStaff } from '../src/game/club-staff.ts'
+import { dismissClubStaff, ensureStaffMarket, hireClubStaff, isStaffRoleId, renewClubStaff, staffAwayComposureBonus, staffInjuryDurationMultiplier, staffInjuryRiskMultiplier } from '../src/game/club-staff.ts'
 import { isPositionFacilityId, positionComplexSnapshot, settlePositionComplex, startPositionWingUpgrade, unlockPositionBuilder } from '../src/game/position-complex.ts'
 import { rosterWageBill } from '../src/game/wages.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
@@ -1877,6 +1878,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       accountStore.recordOfficialMatchCareerStats([record], now())
       newsDesk?.capture(record)
     },
+    job => {
+      const pair = [job.home.team, job.away.team]
+      const coach = pair.find(team => superAiDirector.isSuperAi(team.id))
+      if (!coach) return
+      const opponent = coach === pair[0] ? pair[1] : pair[0]
+      const line = coach.tactics.press === 'high'
+        ? '从开场第一秒就压上去，看你们能不能把球带过半场！'
+        : '我们等的就是这一场，终场哨响再看谁能带走三分！'
+      postSeasonComment(coach.id, `${job.derbyLabel}，${opponent.name}准备好了吗？${line}`)
+    },
   )
   const CAREER_BACKFILL_KEY = 'player_career_backfill_v1'
   if (!accountStore.hasMetadataFlag(CAREER_BACKFILL_KEY)) {
@@ -2314,15 +2325,19 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       round,
       seed: sharedWorld.seed,
       ownedClubIds: new Set(Object.keys(sharedWorld.owners)),
+      superAiClubIds: new Set(superAiDirector.clubIds()),
     })
     if (tycoonEvents.length > 0) {
       changed = true
       sharedWorld.world.newsEditions ??= {}
       for (const ev of tycoonEvents) {
+        const division = sharedWorld.world.divisions.find(d => d.divisionId === ev.divisionId)
+        const coach = division?.clubIds?.find(id => superAiDirector.isSuperAi(id))
+        if (coach) postSeasonComment(coach, `${ev.clubName}有了新东家？转会窗可要热闹了。球员能买来，默契还得一场场踢出来。`)
         const grantWan = Math.round(ev.takeover.grantAmount / 10_000).toLocaleString()
         const edition = (sharedWorld.world.newsEditions[ev.divisionId] ??= {
           season: sharedWorld.world.seasonIndex,
-          round,
+          round: Math.max(0, settledRound - 1),
           matches: [],
           transfers: [],
         })
@@ -2552,6 +2567,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       ...(coachBond.length ? { coachBond } : {}),
       // 锁阵时冻结满意度执行效应；之后改阵/签约/沟通/新规则不会重写已开球的比赛。
       ...(game ? { satisfactionEffects: satisfactionMatchEffects(game) } : {}),
+      ...(game?.staff && serverSeason() >= 7 ? { staffEffects: {
+        awayComposureBonus: staffAwayComposureBonus(game),
+        injuryRiskMultiplier: staffInjuryRiskMultiplier(game),
+        injuryDurationMultiplier: staffInjuryDurationMultiplier(game),
+      } } : {}),
+      ...(game?.rivalries?.length ? { rivals: game.rivalries.map(({ opponentId, label }) => ({ opponentId, label })) } : {}),
       // 锁阵时冻结定位球 v2；旧阵容没有新字段时由旧 plan 迁移，旧锁定任务不受影响。
       ...(game ? { setPieceRoutines: routinesForLineup(game.lineup) } : {}),
       ...(game?.chemistryLocks ? { chemistryLocks: sanitizeChemistryLocks(game.chemistryLocks, new Set(game.roster.map(p => p.id))) } : {}),
@@ -2643,6 +2664,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           if (ownLocked.coachId === account.id) {
             ensureSatisfaction(game)
             settleSatisfactionForOfficialMatch(game, {
+              derby: !!input.derbyLabel,
               matchId,
               competition: 'league',
               result: record.result,
@@ -2684,7 +2706,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         const economy = economyOf(game)
         if (coached && due.round > economy.lastIncomeRound) {
           const lockedTeam = input.home.team.id === clubId ? input.home : input.away
-          awardRoundIncome(game, due.round, lockedTeam.ffpSnapshot)
+          awardRoundIncome(game, due.round, lockedTeam.ffpSnapshot, result.record.playerStats)
           // 先补欠薪再发本轮工资，钱不够的记成欠薪（欠薪期间球员只发挥一半，见 world.ts）。
           if (game.season.index > 1) payWageBill(economy, worldWageBill(game))
           settleGameRoundFfp(game, due.round, { evaluationOverride: lockedTeam.ffpSnapshot, clubId, accountId: account.id })
@@ -2710,6 +2732,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (locked.coachId === account.id) {
         const record = recordForClub(input, result, clubId)
         if (!applied.has(fixture.matchId)) {
+          if (cup.id !== 'promotion' && cup.id !== 'd1-promotion' && fixture.stage !== 'group' &&
+              fixture.leg !== 1 && fixture.winnerId && fixture.winnerId !== clubId) {
+            recordCupElimination(game, {
+              opponentId: fixture.winnerId, cupId: cup.id, seasonIndex: input.season,
+              round: round.round, leg: fixture.leg, fixtureId: fixture.id,
+            })
+          }
           if (isAutoSubDelegated(locked.autoSubs)) consumeAutoSubDelegation(game.autoSubs)
           const gains = awardStyleImprintXp(game.roster, record, locked === input.home ? 'home' : 'away')
           if (gains.length) record.styleImprintGains = gains
@@ -3822,6 +3851,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       chatMessages.splice(0, chatMessages.length - CHAT_HISTORY_LIMIT)
     }
     broadcastChatAppend(message)
+  }
+
+  function postSeasonComment(clubId: string, text: string): void {
+    const club = sharedWorld.world.clubs.find(c => c.id === clubId)
+    if (!club) return
+    const at = now()
+    appendPublicChat({
+      id: chatId(at), at, accountId: superAiChatAccountId(clubId), username: SUPER_AI_NAME,
+      clubId, clubName: club.name, clubColor: sanitizeChatColor(club.color), text,
+    })
   }
 
   function answerChatQuestion(account: Account, text: string, assistantTokens: readonly ChatMentionMatch[], share?: ChatAttachment): { error?: string; done?: Promise<void> } {
@@ -5748,10 +5787,19 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const rested = settleAccountConditions(account)
       const energySettled = settleSquadEnergy(account.game, now(), 1)
       const positionComplexSettled = settlePositionComplex(account.game.economy, now()).completed
-      const predictionsSettled = settlePlayerPredictionTickets(account.game, sharedWorld.predictions ?? [], now()).length > 0
+      const settledTickets = settlePlayerPredictionTickets(account.game, sharedWorld.predictions ?? [], now())
+      for (const ticket of settledTickets) {
+        if (!ticket.settled?.perfectSweep) continue
+        const at = now()
+        appendPublicChat({
+          id: chatId(at), at, accountId: CHAT_ASSISTANT_ID, username: CHAT_ASSISTANT_NAME,
+          clubId: '', clubName: CHAT_ASSISTANT_NAME, clubColor: '#2684c7',
+          text: `恭喜${account.game.clubName}在 ${ticket.dateKey} 的赛事预测中六项全中，达成「绿茵预言家」！`,
+        })
+      }
       let durableChanged = achResult.changed
         || positionComplexSettled
-        || predictionsSettled
+        || settledTickets.length > 0
         || compensationMoney > 0
         || boardMultiplierWaived
         || boardTrustProcessed
@@ -10205,6 +10253,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       body.game.predictions = structuredClone(account.game.predictions)
       body.game.sponsorBounty = structuredClone(account.game.sponsorBounty)
       body.game.rivalries = structuredClone(account.game.rivalries)
+      body.game.rivalryLedger = structuredClone(account.game.rivalryLedger)
       body.game.staff = structuredClone(account.game.staff)
       const serverEco = account.game.economy
       const incomingEco = body.game.economy

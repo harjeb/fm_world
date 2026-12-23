@@ -8,6 +8,7 @@ import { emptyCupRow, sortCupTable, updateCupTable } from './cup-table.ts'
 import { archivePastCups } from './pve-season.ts'
 import { LOGIC_MATCH_SECONDS } from './match/time.ts'
 import { applyCupCeilingReward } from './cup-rewards.ts'
+import { recordCupElimination } from './rivalry.ts'
 
 const ROUND_ORDER: CupRound[] = ['r16', 'qf', 'sf', 'final']
 
@@ -172,7 +173,26 @@ function finishCup(game: GameState, run: CupRun, champion: boolean): void {
   run.status = champion ? 'champion' : 'eliminated'
   run.stage = 'done'
   preserveRound(run)
-  if (!champion) return
+  if (!champion) {
+    const ties = [...(run.rounds?.at(-1)?.ties ?? []), ...(run.knockout?.ties ?? [])]
+    const elimination = ties.find((tie) =>
+      !!tie.winnerId && tie.winnerId !== 'player'
+      && tie.legs.some((leg) => leg.homeId === 'player' || leg.awayId === 'player'),
+    )
+    const firstLeg = elimination?.legs[0]
+    if (elimination && firstLeg) {
+      const opponentId = firstLeg.homeId === 'player' ? firstLeg.awayId : firstLeg.homeId
+      recordCupElimination(game, {
+        opponentId,
+        opponentName: run.participants[opponentId]?.name,
+        cupId: run.cupId,
+        seasonIndex: run.seasonIndex,
+        round: elimination.round,
+        fixtureId: elimination.id,
+      })
+    }
+    return
+  }
   const leg = run.knockout!.ties[0].legs[0]
   run.finalMatchId = leg.matchId
   const opponentId = leg.homeId === 'player' ? leg.awayId : leg.homeId

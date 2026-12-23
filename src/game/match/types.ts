@@ -96,6 +96,7 @@ export type MatchPlayerState = {
 }
 
 export type MatchTeamState = {
+  derby?: boolean
   side: MatchSide
   id: string
   name: string
@@ -165,6 +166,12 @@ export type MatchTeamState = {
   autoSubs?: AutoSubPlan
   /** 开球时冻结的传奇教练俱乐部，旧回放没有此字段。 */
   legendCoachClubId?: string
+  /** Away execution bonus. */
+  awayComposureBonus?: number
+  /** Injury risk multiplier. */
+  injuryRiskMultiplier?: number
+  /** Recovery time multiplier. */
+  injuryDurationMultiplier?: number
   /** 是否开启离线/未观赛自动喊话兜底。 */
   autoShout?: boolean
   /** 本场已使用的喊话次数。 */
@@ -454,6 +461,12 @@ export type MatchTeamInput = {
   slotPreferences?: Partial<Record<string, SlotActionPreferences>>
   /** 锁阵时冻结的满意度效应；键为球员 id。 */
   satisfactionEffects?: Readonly<Record<string, import('../satisfaction-effects.ts').SatisfactionMatchEffect>>
+  /** Away execution bonus. */
+  awayComposureBonus?: number
+  /** Injury risk multiplier. */
+  injuryRiskMultiplier?: number
+  /** Recovery time multiplier. */
+  injuryDurationMultiplier?: number
   starters: { player: Player; role: RoleId; slotId: string }[]
   bench: Player[]
 }

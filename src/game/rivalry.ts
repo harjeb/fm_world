@@ -2,9 +2,58 @@ import type { GameState } from './types.ts'
 
 export const RIVALRY_MIN_SEASON = 7
 export const MAX_ACTIVE_RIVALRIES = 3
+export const RIVALRY_MAX_TITLE_SEASONS = 8
+export const RIVALRY_MAX_HISTORY_EVENTS = 80
 
 export type RivalryHeat = 1 | 2 | 3
 export type RivalryReason = 'classic' | 'title_race' | 'cup_grudge' | 'poaching'
+
+export type RivalryTitleRaceSeason = {
+  seasonIndex: number
+  playerRank: number
+  playerPoints: number
+  opponentRank: number
+  opponentPoints: number
+  pointGap: number
+}
+
+export type RivalryCupElimination = {
+  seasonIndex: number
+  cupId: string
+  round?: number | string
+  leg?: 1 | 2
+  fixtureId?: string
+  opponentId: string
+  opponentName?: string
+  eventKey: string
+}
+
+export type RivalryPoachKind = 'release_clause' | 'bosman'
+
+export type RivalryPoachEvent = {
+  seasonIndex: number
+  kind: RivalryPoachKind
+  opponentId: string
+  opponentName?: string
+  playerId?: string
+  playerName?: string
+  eventKey: string
+}
+
+export type RivalrySeasonSnapshot = {
+  seasonIndex: number
+  divisionId?: string
+  playerRank: number
+  playerPoints: number
+  top4: Array<{ teamId: string; rank: number; points: number }>
+}
+
+export type RivalryLedger = {
+  version: 1
+  seasonSnapshots: RivalrySeasonSnapshot[]
+  cupEliminations: RivalryCupElimination[]
+  poachEvents: RivalryPoachEvent[]
+}
 
 export type ClubRivalry = {
   opponentId: string
@@ -17,6 +66,12 @@ export type ClubRivalry = {
   draws: number
   losses: number
   grudgeCount?: number
+  /** S7: seasons in which both clubs finished top four within 6 points. */
+  titleRaceSeasons?: RivalryTitleRaceSeason[]
+  /** S7: official cup knockout eliminations suffered against this opponent. */
+  cupEliminations?: RivalryCupElimination[]
+  /** S7: release-clause / Bosman poaching events involving this opponent. */
+  poachEvents?: RivalryPoachEvent[]
 }
 
 export type DerbyMatchInfo = {
@@ -86,6 +141,10 @@ export function derbyWinFanBonusRate(_heat: RivalryHeat): number {
   return 0.4
 }
 
+export function rivalryH2HSummary(record: { wins: number; draws: number; losses: number }): string {
+  return `${record.wins}胜 ${record.draws}平 ${record.losses}负`
+}
+
 type ClubRef = { id?: string; squadKey?: string; name?: string }
 
 function matchesSide(ref: ClubRef, side: ClassicDerbyDef['a']): boolean {
@@ -107,7 +166,7 @@ export function findClassicDerby(a: ClubRef, b: ClubRef): { label: string; heat:
 }
 
 function playerClubRef(game: GameState): ClubRef {
-  const club = game.world?.clubs.find((c) => c.id === 'player')
+  const club = game.world?.clubs.find((c) => c.id === 'player' || c.isPlayer)
   return { id: 'player', squadKey: club?.squadKey, name: game.clubName || club?.name }
 }
 
@@ -121,10 +180,53 @@ function opponentClubRef(game: GameState, opponentId: string): ClubRef {
   }
 }
 
-function findStoredRivalry(game: GameState, opponentId: string, opponentSquadKey?: string): ClubRivalry | undefined {
-  const list = game.rivalries
-  if (!list?.length) return undefined
-  return list.find((r) => r.opponentId === opponentId || (opponentSquadKey && r.opponentId === opponentSquadKey))
+function canonicalTeamId(game: GameState, teamId: string): string {
+  if (!teamId) return teamId
+  if (teamId === 'player') return 'player'
+  const club = game.world?.clubs.find((c) => c.id === teamId || c.squadKey === teamId)
+  if (club) {
+    if (club.id === 'player' || club.isPlayer) return 'player'
+    return club.squadKey ?? club.id
+  }
+  return teamId
+}
+
+function resolveOpponent(game: GameState, opponentId: string): { id: string; name: string } | null {
+  const canonical = canonicalTeamId(game, opponentId)
+  if (!canonical || canonical === 'player') return null
+  const ref = opponentClubRef(game, opponentId)
+  return { id: canonical, name: ref.name ?? opponentId }
+}
+
+function findRivalryAgainst(game: GameState, opponentId: string): ClubRivalry | undefined {
+  const canonical = canonicalTeamId(game, opponentId)
+  const club = game.world?.clubs.find((c) => c.id === opponentId || c.squadKey === opponentId)
+  const aliases = new Set([opponentId, canonical, club?.id, club?.squadKey].filter((id): id is string => !!id))
+  return game.rivalries?.find((r) => aliases.has(r.opponentId))
+}
+
+function ensureRivalryLedger(game: GameState): RivalryLedger {
+  return game.rivalryLedger ??= { version: 1, seasonSnapshots: [], cupEliminations: [], poachEvents: [] }
+}
+
+function upsertSeasonSnapshot(ledger: RivalryLedger, snapshot: RivalrySeasonSnapshot): void {
+  const idx = ledger.seasonSnapshots.findIndex((s) => s.seasonIndex === snapshot.seasonIndex)
+  if (idx >= 0) ledger.seasonSnapshots[idx] = snapshot
+  else ledger.seasonSnapshots.push(snapshot)
+  ledger.seasonSnapshots.sort((a, b) => a.seasonIndex - b.seasonIndex)
+  if (ledger.seasonSnapshots.length > RIVALRY_MAX_TITLE_SEASONS) {
+    ledger.seasonSnapshots = ledger.seasonSnapshots.slice(-RIVALRY_MAX_TITLE_SEASONS)
+  }
+}
+
+function mergeTitleRaceSeasons(
+  existing: RivalryTitleRaceSeason[] | undefined,
+  records: RivalryTitleRaceSeason[],
+): RivalryTitleRaceSeason[] {
+  const bySeason = new Map<number, RivalryTitleRaceSeason>()
+  for (const item of existing ?? []) bySeason.set(item.seasonIndex, item)
+  for (const item of records) bySeason.set(item.seasonIndex, item)
+  return [...bySeason.values()].sort((a, b) => a.seasonIndex - b.seasonIndex).slice(-RIVALRY_MAX_TITLE_SEASONS)
 }
 
 /**
@@ -134,9 +236,10 @@ function findStoredRivalry(game: GameState, opponentId: string, opponentSquadKey
 export function resolveDerbyInfo(game: GameState, opponentId: string): DerbyMatchInfo | null {
   const seasonIndex = game.world?.seasonIndex ?? game.season.index
   if (!isRivalryUnlocked(seasonIndex) || !opponentId || opponentId === 'player') return null
+  if (canonicalTeamId(game, opponentId) === 'player') return null
   const me = playerClubRef(game)
   const opp = opponentClubRef(game, opponentId)
-  const stored = findStoredRivalry(game, opponentId, opp.squadKey)
+  const stored = findRivalryAgainst(game, opponentId)
   const classic = findClassicDerby(me, opp)
   if (!stored && !classic) return null
   const heat: RivalryHeat = stored && classic
@@ -260,32 +363,233 @@ export function recordRivalryMatchResult(
   return info
 }
 
+function canonicalTop4(game: GameState, table: Array<{ teamId: string; points: number }>): RivalrySeasonSnapshot['top4'] {
+  return table.slice(0, 4).map((row, index) => ({
+    teamId: canonicalTeamId(game, row.teamId),
+    rank: index + 1,
+    points: row.points,
+  }))
+}
+
+function finalTop4ForSeason(game: GameState, seasonIndex: number): RivalrySeasonSnapshot['top4'] | undefined {
+  const historyEntry = [...(game.seasonHistory ?? [])]
+    .reverse()
+    .find((season) => season?.index === seasonIndex && Array.isArray(season.table) && season.table.length > 0)
+  if (historyEntry) return canonicalTop4(game, historyEntry.table)
+  const snapshot = game.rivalryLedger?.seasonSnapshots.find((item) => item.seasonIndex === seasonIndex)
+  return snapshot?.top4
+}
+
 /**
- * 赛季末判定「争冠死敌」：若玩家排名前 4，与同赛区前 4 且分差 <= 6 分的最近对手建立/升级宿敌关系。
+ * Both clubs must finish in the top four within six points for two consecutive seasons.
+ * Do not raise the heat twice for the same season.
  */
 export function evaluateSeasonEndRivalries(game: GameState): ClubRivalry[] {
   const seasonIndex = game.world?.seasonIndex ?? game.season.index
   if (!isRivalryUnlocked(seasonIndex) || !game.season.finished) return []
-  const table = game.season.table
-  const myIdx = table.findIndex((r) => r.teamId === 'player')
-  if (myIdx < 0 || myIdx >= 4) return []
-  const myPts = table[myIdx].points
-  const created: ClubRivalry[] = []
-  for (let i = 0; i < Math.min(4, table.length); i += 1) {
-    if (i === myIdx) continue
-    const row = table[i]
-    if (Math.abs(row.points - myPts) <= 6) {
-      const oppRef = opponentClubRef(game, row.teamId)
-      const rival = registerDynamicRivalry(game, {
-        opponentId: oppRef.squadKey ?? row.teamId,
-        opponentName: oppRef.name ?? row.teamId,
-        reason: 'title_race',
-        seasonIndex,
-        label: '争冠宿敌战',
-      })
-      if (rival) created.push(rival)
-      break
-    }
+  const ledger = ensureRivalryLedger(game)
+  const currentTop = canonicalTop4(game, game.season.table)
+  const playerCurrent = currentTop.find((row) => row.teamId === 'player')
+  if (!playerCurrent) return []
+  upsertSeasonSnapshot(ledger, {
+    seasonIndex,
+    ...(game.season.divisionId ? { divisionId: game.season.divisionId } : {}),
+    playerRank: playerCurrent.rank,
+    playerPoints: playerCurrent.points,
+    top4: currentTop,
+  })
+
+  const previousTop = finalTop4ForSeason(game, seasonIndex - 1)
+  if (!previousTop?.length) return []
+  const playerPrevious = previousTop.find((row) => row.teamId === 'player')
+  if (!playerPrevious) return []
+
+  const candidates = currentTop
+    .filter((row) => row.teamId !== 'player' && Math.abs(row.points - playerCurrent.points) <= 6)
+    .map((row) => {
+      const prev = previousTop.find((item) => item.teamId === row.teamId)
+      if (!prev) return null
+      const prevGap = Math.abs(playerPrevious.points - prev.points)
+      if (prevGap > 6) return null
+      return {
+        current: row,
+        previous: prev,
+        currentGap: Math.abs(row.points - playerCurrent.points),
+        previousGap: prevGap,
+      }
+    })
+    .filter((item): item is NonNullable<typeof item> => !!item)
+    .sort((a, b) =>
+      a.currentGap - b.currentGap
+      || a.previousGap - b.previousGap
+      || a.current.rank - b.current.rank,
+    )
+  if (!candidates.length) return []
+
+  const chosen = candidates[0]
+  const rawOpponentId = game.season.table.find((row) => canonicalTeamId(game, row.teamId) === chosen.current.teamId)?.teamId
+  const opponent = resolveOpponent(game, rawOpponentId ?? chosen.current.teamId)
+  if (!opponent) return []
+
+  const seasonRecords: RivalryTitleRaceSeason[] = [
+    {
+      seasonIndex: seasonIndex - 1,
+      playerRank: playerPrevious.rank,
+      playerPoints: playerPrevious.points,
+      opponentRank: chosen.previous.rank,
+      opponentPoints: chosen.previous.points,
+      pointGap: chosen.previousGap,
+    },
+    {
+      seasonIndex,
+      playerRank: playerCurrent.rank,
+      playerPoints: playerCurrent.points,
+      opponentRank: chosen.current.rank,
+      opponentPoints: chosen.current.points,
+      pointGap: chosen.currentGap,
+    },
+  ]
+
+  const existing = findRivalryAgainst(game, opponent.id)
+  if (existing?.titleRaceSeasons?.some((item) => item.seasonIndex === seasonIndex)) {
+    return [existing]
   }
-  return created
+  const rival = registerDynamicRivalry(game, {
+    opponentId: opponent.id,
+    opponentName: opponent.name,
+    reason: 'title_race',
+    seasonIndex,
+    label: '争冠宿敌战',
+  })
+  if (!rival) return []
+  rival.titleRaceSeasons = mergeTitleRaceSeasons(rival.titleRaceSeasons, seasonRecords)
+  return [rival]
+}
+
+export type CupEliminationInput = {
+  opponentId: string
+  opponentName?: string
+  cupId: string
+  seasonIndex?: number
+  round?: number | string
+  leg?: 1 | 2
+  fixtureId?: string
+}
+
+function cupEliminationEventKey(record: Omit<RivalryCupElimination, 'eventKey'>): string {
+  return `${record.seasonIndex}|${record.cupId}|${record.round ?? ''}|${record.leg ?? ''}|${record.fixtureId ?? ''}|${record.opponentId}`
+}
+
+/**
+ * Only consecutive knockout losses against the same opponent count.
+ * A replayed settlement must not raise the heat again.
+ */
+export function recordCupElimination(game: GameState, input: CupEliminationInput): ClubRivalry | null {
+  const seasonIndex = input.seasonIndex ?? (game.world?.seasonIndex ?? game.season.index)
+  if (!isRivalryUnlocked(seasonIndex) || !input.cupId || input.leg === 1) return null
+  const opponent = resolveOpponent(game, input.opponentId)
+  if (!opponent) return null
+  const base: Omit<RivalryCupElimination, 'eventKey'> = {
+    seasonIndex,
+    cupId: input.cupId,
+    ...(input.round !== undefined ? { round: input.round } : {}),
+    ...(input.leg !== undefined ? { leg: input.leg } : {}),
+    ...(input.fixtureId ? { fixtureId: input.fixtureId } : {}),
+    opponentId: opponent.id,
+    opponentName: input.opponentName || opponent.name,
+  }
+  const eventKey = cupEliminationEventKey(base)
+  const ledger = ensureRivalryLedger(game)
+  const duplicate = ledger.cupEliminations.find((item) => item.eventKey === eventKey)
+  if (duplicate) return findRivalryAgainst(game, opponent.id) ?? null
+  const record: RivalryCupElimination = { ...base, eventKey }
+  ledger.cupEliminations.push(record)
+  if (ledger.cupEliminations.length > RIVALRY_MAX_HISTORY_EVENTS) {
+    ledger.cupEliminations = ledger.cupEliminations.slice(-RIVALRY_MAX_HISTORY_EVENTS)
+  }
+  const events = ledger.cupEliminations
+  const last = events[events.length - 1]
+  const previous = events[events.length - 2]
+  if (!last || !previous || last.opponentId !== previous.opponentId) return null
+  const rival = registerDynamicRivalry(game, {
+    opponentId: opponent.id,
+    opponentName: opponent.name,
+    reason: 'cup_grudge',
+    seasonIndex,
+    label: '杯赛复仇战',
+  })
+  if (rival) {
+    rival.cupEliminations = events.filter(item => item.opponentId === opponent.id)
+  }
+  return rival
+}
+
+export type PoachingRivalryInput = {
+  opponentId: string
+  opponentName?: string
+  kind: RivalryPoachKind
+  playerId?: string
+  playerName?: string
+  seasonIndex?: number
+  /** Only a main/first-team player triggers a grudge; defaults to true when unspecified. */
+  wasStarter?: boolean
+}
+
+function poachEventKey(record: Omit<RivalryPoachEvent, 'eventKey'>): string {
+  return `${record.seasonIndex}|${record.kind}|${record.opponentId}|${record.playerId ?? record.playerName ?? 'player'}`
+}
+
+/**
+ * Track a starter lost to a release clause or a Bosman move.
+ * Record each departure once.
+ */
+export function recordPoachingRivalry(game: GameState, input: PoachingRivalryInput): ClubRivalry | null {
+  const seasonIndex = input.seasonIndex ?? (game.world?.seasonIndex ?? game.season.index)
+  if (!isRivalryUnlocked(seasonIndex)) return null
+  if (input.wasStarter === false) return null
+  const opponent = resolveOpponent(game, input.opponentId)
+  if (!opponent) return null
+  const base: Omit<RivalryPoachEvent, 'eventKey'> = {
+    seasonIndex,
+    kind: input.kind,
+    opponentId: opponent.id,
+    ...(input.opponentName || opponent.name ? { opponentName: input.opponentName || opponent.name } : {}),
+    ...(input.playerId ? { playerId: input.playerId } : {}),
+    ...(input.playerName ? { playerName: input.playerName } : {}),
+  }
+  const eventKey = poachEventKey(base)
+  const ledger = ensureRivalryLedger(game)
+  if (ledger.poachEvents.some((item) => item.eventKey === eventKey)) {
+    return findRivalryAgainst(game, opponent.id) ?? null
+  }
+  const record: RivalryPoachEvent = { ...base, eventKey }
+  ledger.poachEvents.push(record)
+  if (ledger.poachEvents.length > RIVALRY_MAX_HISTORY_EVENTS) {
+    ledger.poachEvents = ledger.poachEvents.slice(-RIVALRY_MAX_HISTORY_EVENTS)
+  }
+  const label = input.kind === 'bosman' ? '免签挖角之仇' : '违约金挖角之仇'
+  const rival = registerDynamicRivalry(game, {
+    opponentId: opponent.id,
+    opponentName: opponent.name,
+    reason: 'poaching',
+    seasonIndex,
+    label,
+  })
+  if (!rival) return null
+  rival.poachEvents = ledger.poachEvents.filter(item => item.opponentId === opponent.id)
+  return rival
+}
+
+export function recordReleaseClausePoaching(
+  game: GameState,
+  input: Omit<PoachingRivalryInput, 'kind'>,
+): ClubRivalry | null {
+  return recordPoachingRivalry(game, { ...input, kind: 'release_clause' })
+}
+
+export function recordBosmanPoaching(
+  game: GameState,
+  input: Omit<PoachingRivalryInput, 'kind'>,
+): ClubRivalry | null {
+  return recordPoachingRivalry(game, { ...input, kind: 'bosman' })
 }

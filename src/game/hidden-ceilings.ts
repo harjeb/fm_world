@@ -11,6 +11,7 @@ import { fmProfileFor } from './data/fm-profiles.generated.ts'
 import { fmLegendProfileFor } from './data/fm-legend-profiles.generated.ts'
 import { curatedProfileFor } from './data/profiles-curated.ts'
 import { tsubasaProfileFor } from './data/peak-boss-teams.ts'
+import { YOUTH_SCOUT_REGIONS } from './youth-regions.ts'
 import { explicitStyleWeights, seedById } from './data/players.ts'
 
 export type HiddenPotentialTier = 'elite' | 'high' | 'solid' | 'ordinary'
@@ -238,6 +239,19 @@ export function personalHiddenCeilingsOf(player: HiddenCeilingSubject): Partial<
     }
     const jitter = hashFraction(`${idKey}|hidden-ceil|${key}`)
     out[key] = hiddenAttrCeiling(profile[key], tier, jitter)
+  }
+  // Swap one pair of generated caps. This keeps the full distribution and any explicit upgrades intact.
+  const region = player.youthOrigin?.scoutRegion
+  const weights = region && YOUTH_SCOUT_REGIONS[region]?.potentialWeights
+  if (weights) {
+    const keys = ALL_ATTRIBUTES.filter(k => (out[k] ?? 0) > 0 && (player.ceilings?.[k] ?? 0) <= HIDDEN_ATTR_MAX)
+    const preferred = keys.filter(k => weights[k]).sort((a, b) => weights[b]! - weights[a]!)[0]
+    const donor = keys.filter(k => !weights[k]).sort((a, b) => out[b]! - out[a]!)[0]
+    if (preferred && donor && out[donor]! > out[preferred]!) {
+      const previous = out[preferred]
+      out[preferred] = out[donor]
+      out[donor] = previous
+    }
   }
   return out
 }

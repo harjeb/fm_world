@@ -80,6 +80,11 @@ export function matchEdition(season: SeasonState, names: Map<string, string>, fi
       sources?.set(candidate, f)
       return candidate
     }
+    if (season.index >= 7 && f.derbyLabel) {
+      const headline = story(12, margin ? (hg > ag ? '主场战报' : '客场战报') : '平局')
+      headline.title = `${f.derbyLabel}｜${h} ${hg}:${ag} ${a}`
+      return headline
+    }
     if (scorer && scorer.goals >= 3) return story(10, scorer.goals === 3 ? '射手特写' : '射手爆发', { p: scorer.name, n: scorer.goals })
     if (margin) {
       const wr = (ranks.get(wid) ?? 0) + (changes.get(wid) ?? 0), lr = (ranks.get(lid) ?? 0) + (changes.get(lid) ?? 0)

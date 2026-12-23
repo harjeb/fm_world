@@ -48,6 +48,7 @@ import { recordOfflineMatchPerfs, synthesizeOfflineAbstractMatchPerfs } from './
 import { ensureAIClubContracts, settleSeasonTransferLedger } from './transfer-contracts-loans.ts'
 import { applySatisfactionRenewal, endSatisfactionMembership, pruneSatisfactionMemberships, settleSatisfactionSeasonEnd } from './satisfaction-game.ts'
 import { announcePlayerPoolRetirements, announceSeasonRetirements, lockRetiringOffersAndListings, retirementChanceForNextAge } from './retirement.ts'
+import { settleStaffSeasonSalaries } from './club-staff.ts'
 
 export const WORLD_ROUNDS = 38
 const START_YEAR = 2026
@@ -2838,6 +2839,7 @@ export function advanceWorldSeason(
   const repaired = repairLineup(game.roster, game.lineup)
   if (repaired.changed && validateLineup(game.roster, repaired.lineup).valid) game.lineup = repaired.lineup
   game.economy = economyOf(game)
+  settleStaffSeasonSalaries(game, world.seasonIndex)
   game.economy.lastIncomeRound = 0
   migrateYouthLoyalty(game)
   const playerSquadKey = world.clubs.find((c) => c.id === 'player')?.squadKey ?? 'player'
@@ -3007,6 +3009,7 @@ export function advanceSharedAccountSeason(
     game.aiTeams = (game.season.clubIds ?? []).filter((id) => id !== 'player').map((id) => structuredClone(teams[id]))
   }
   game.economy = economyOf(game)
+  settleStaffSeasonSalaries(game, nextWorld.seasonIndex)
   game.economy.lastIncomeRound = 0
   migrateYouthLoyalty(game)
   game.ffp = rollFfpForNextSeason(game.ffp, nextWorld.seasonIndex, Boolean(nextWorld.promotedToChampionsIds?.includes(clubId))).next

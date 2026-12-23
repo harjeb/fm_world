@@ -51,7 +51,7 @@ import { AI_TARGET_SQUAD, FULL_SQUAD, refreshAILineup } from './squad.ts'
 import { cachedOwnerlessTeams } from './world.ts'
 import { aiBuyDayForRound, aiBuysLeft, aiPeriodBuysLeft, aiSaleReplacementCreditsOf, aiUntouchableIds, collectAIOfferCommitments, noteAIBuy } from './transfer-rules.ts'
 import { aiAvailabilityFromGame } from './ai-competitiveness.ts'
-import { evaluateSeasonTycoonTakeovers } from './ai-tycoon.ts'
+import { TYCOON_EXTRA_UPGRADES_PER_ROUND, evaluateSeasonTycoonTakeovers, isTycoonActive } from './ai-tycoon.ts'
 import { aiRecruitmentContext, rankAIRecruitmentCandidates, type AIRecruitmentPriority } from './ai-recruitment.ts'
 import { aiOfferCommitments } from './ai-transfer-commitments.ts'
 import { simulateAITrainingRound } from './ai-training.ts'
@@ -1581,8 +1581,9 @@ export function advanceAIClub(
   if (equipped && team) refreshAILineup(team)
 
   // 设施升级按级别限速：二级慢（约两轮升一次）、一级积极、顶级最快；名额按轮累计，钱不够就作废。
-  // 设施升级须同时保留可用的转会留底和报价/竞拍已预留的资金。
-  state.upgradeProgress = (state.upgradeProgress ?? 0) + profile.upgradePerRound * rounds
+  // The extra allowance still respects transfer reservations.
+  const tycoonUpgradeBoost = isTycoonActive(state, seasonIndex) ? TYCOON_EXTRA_UPGRADES_PER_ROUND : 0
+  state.upgradeProgress = (state.upgradeProgress ?? 0) + (profile.upgradePerRound + tycoonUpgradeBoost) * rounds
   const allowance = Math.floor(state.upgradeProgress)
   state.upgradeProgress -= allowance
   const floor = aiUpgradeFloor(state, club.tier, seasonIndex, players?.length ?? 0, roundIndex) + Math.max(0, committed)
@@ -1861,11 +1862,17 @@ export function advanceAIClubs(
     const seed = splitSeed(game.seed, `ai-advance-${club.id}-${game.season?.round ?? 1}-${rounds}`)
     advanceAIClub(state, club, team, rounds, seed, !!own, game.world.seasonIndex, game.seed, game.world, game.season?.round ?? 1, committed.get(club.id) ?? 0)
   }
+  const superAiClubIds = new Set(
+    Object.entries(book)
+      .filter(([, state]) => Boolean(state?.superAi))
+      .map(([clubId]) => clubId),
+  )
   evaluateSeasonTycoonTakeovers({
     world: game.world,
     aiClubs: book,
     round: game.season?.round ?? 1,
     seed: game.seed,
+    superAiClubIds,
   })
   return true
 }

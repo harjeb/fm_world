@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { BEIJING_OFFSET_MS, DAY_MS, HOUR_MS } from '../src/game/calendar.ts'
 import { createWorldGame } from '../src/game/world.ts'
+import { economyOf } from '../src/game/economy.ts'
+import { achievementSummary, claimAchievement, ensureAchievements } from '../src/game/achievements.ts'
 import { featuredEventForSeason } from '../src/game/events/season-events.ts'
 import {
+  PREDICTION_ACHIEVEMENT_FIRST_SWEEP,
+  PREDICTION_ACHIEVEMENT_MASTER_SWEEP,
+  PREDICTION_ACHIEVEMENT_PERFECT_SWEEP,
   PREDICTION_FREE_HIT_GOLD,
   PREDICTION_FREE_SWEEP_GOLD,
   PREDICTION_FREE_SWEEP_SHOP_POINTS,
@@ -104,11 +109,12 @@ describe('S7 每日赛事预测（Match Prediction · 每日 2 期：14:00 & 22:
 
   it('封盘拦截、FFP 欠税仅限免费档、以及封盘前修改差额退补', () => {
     const { game, world, targetDate, now } = setupS7World(7003)
-    game.economy.balance = 500_000
+    const eco = economyOf(game)
+    eco.balance = 500_000
     const slate = selectPredictionSlateFromWorld({ world, teams: game.aiTeams, humanClubIds: new Set(['player']), dateKey: targetDate, slot: 'day', now })!
 
     // 1. 欠税俱乐部禁止使用金币档，但允许使用免费档
-    game.economy.ffpTaxArrears = 10_000
+    eco.ffpTaxArrears = 10_000
     const blockedPaid = validateAndSubmitPredictionTicket(game, slate, [
       { matchId: slate.fixtures[0].matchId, outcome: 'home', stake: 50_000 },
     ], now)
@@ -117,22 +123,22 @@ describe('S7 每日赛事预测（Match Prediction · 每日 2 期：14:00 & 22:
       { matchId: slate.fixtures[0].matchId, outcome: 'home', goalsBand: '2-3', stake: 0 },
     ], now)
     expect(allowedFree.ok).toBe(true)
-    expect(game.economy.balance).toBe(500_000)
+    expect(eco.balance).toBe(500_000)
 
     // 2. 清除欠税后升级为金币档，再改回低档原子退还差额
-    game.economy.ffpTaxArrears = 0
+    eco.ffpTaxArrears = 0
     const upPaid = validateAndSubmitPredictionTicket(game, slate, [
       { matchId: slate.fixtures[0].matchId, outcome: 'home', stake: 150_000 },
       { matchId: slate.fixtures[1].matchId, outcome: 'draw', stake: 50_000 },
     ], now)
     expect(upPaid.ok).toBe(true)
-    expect(game.economy.balance).toBe(300_000)
+    expect(eco.balance).toBe(300_000)
 
     const downPaid = validateAndSubmitPredictionTicket(game, slate, [
       { matchId: slate.fixtures[0].matchId, outcome: 'away', stake: 50_000 },
     ], now)
     expect(downPaid.ok).toBe(true)
-    expect(game.economy.balance).toBe(450_000)
+    expect(eco.balance).toBe(450_000)
 
     // 3. 到达封盘时刻（13:50）后严格禁止提交或修改
     const afterLock = validateAndSubmitPredictionTicket(game, slate, [
@@ -143,8 +149,10 @@ describe('S7 每日赛事预测（Match Prediction · 每日 2 期：14:00 & 22:
 
   it('幂等结算：免费档 6/6 完美预言家发放点券与称号，累计 10 次三场全中解锁神机妙算', () => {
     const { game, world, targetDate, now } = setupS7World(7004)
-    game.economy.balance = 100_000
+    const eco = economyOf(game)
+    eco.balance = 100_000
     const startPoints = game.shop?.points ?? 0
+    const startRefreshTickets = game.youthRefreshTickets ?? 0
     const slate = selectPredictionSlateFromWorld({ world, teams: game.aiTeams, humanClubIds: new Set(['player']), dateKey: targetDate, slot: 'day', now })!
 
     // 提交 3 场免费档，预设与稍后赛果完全一致（6/6 完美预言家）
@@ -183,16 +191,41 @@ describe('S7 每日赛事预测（Match Prediction · 每日 2 期：14:00 & 22:
     expect(res.bonusShopPoints).toBe(
       5 * 3 + PREDICTION_FREE_SWEEP_SHOP_POINTS + PREDICTION_GOALS_SWEEP_SHOP_POINTS + PREDICTION_PERFECT_SWEEP_SHOP_POINTS,
     )
-    expect(game.economy.balance).toBe(100_000 + res.payoutGold + res.bonusGold)
+    expect(res.bonusYouthRefreshTickets).toBe(1)
+    expect(game.youthRefreshTickets).toBe(startRefreshTickets + 1)
+    expect(eco.balance).toBe(100_000 + res.payoutGold + res.bonusGold)
     expect(game.shop!.points).toBe(startPoints + res.bonusShopPoints)
     expect(game.cosmetics?.unlockedTitles).toContain(PREDICTION_TITLE_PROPHET)
 
     // 幂等校验：再次调用不会重复发奖
-    const balanceAfter = game.economy.balance
+    const balanceAfter = eco.balance
     const pointsAfter = game.shop!.points
+    const refreshAfter = game.youthRefreshTickets ?? 0
     expect(settlePlayerPredictionTickets(game, [slate], slate.kickoffAt + 2 * HOUR_MS)).toHaveLength(0)
-    expect(game.economy.balance).toBe(balanceAfter)
+    expect(eco.balance).toBe(balanceAfter)
     expect(game.shop!.points).toBe(pointsAfter)
+    expect(game.youthRefreshTickets ?? 0).toBe(refreshAfter)
+
+    // Both achievements unlock on a perfect ticket. Claim rewards separately.
+    ensureAchievements(game, slate.kickoffAt + 2 * HOUR_MS)
+    const achBefore = achievementSummary(game)
+    const first = achBefore.items.find(i => i.id === PREDICTION_ACHIEVEMENT_FIRST_SWEEP)!
+    const perfect = achBefore.items.find(i => i.id === PREDICTION_ACHIEVEMENT_PERFECT_SWEEP)!
+    expect(first.unlocked).toBe(true)
+    expect(first.claimable).toBe(true)
+    expect(perfect.unlocked).toBe(true)
+    expect(perfect.claimable).toBe(true)
+    expect(perfect.reward.youthEliteGuidanceTickets).toBe(1)
+    const guidanceBefore = game.youthEliteGuidanceTickets ?? 0
+    const pointsBeforeAchievementClaims = game.shop!.points
+    const firstClaim = claimAchievement(game, PREDICTION_ACHIEVEMENT_FIRST_SWEEP, slate.kickoffAt + 2 * HOUR_MS)
+    expect(firstClaim.ok).toBe(true)
+    if (firstClaim.ok) expect(firstClaim.shopPoints).toBe(30)
+    const perfectClaim = claimAchievement(game, PREDICTION_ACHIEVEMENT_PERFECT_SWEEP, slate.kickoffAt + 2 * HOUR_MS)
+    expect(perfectClaim.ok).toBe(true)
+    expect(game.cosmetics?.unlockedTitles).toContain(PREDICTION_TITLE_PROPHET)
+    expect(game.youthEliteGuidanceTickets).toBe(guidanceBefore + 1)
+    expect(game.shop!.points).toBe(pointsBeforeAchievementClaims + 30)
 
     // 累计达到 10 次三场全中后解锁「神机妙算」称号
     const st = ensurePlayerPredictions(game)
@@ -214,6 +247,72 @@ describe('S7 每日赛事预测（Match Prediction · 每日 2 期：14:00 & 22:
     slate2.settledAt = now + DAY_MS
     settlePlayerPredictionTickets(game, [slate2], now + DAY_MS)
     expect(game.cosmetics?.unlockedTitles).toContain(PREDICTION_TITLE_MASTER)
+    ensureAchievements(game, now + DAY_MS)
+    const master = achievementSummary(game).items.find(i => i.id === PREDICTION_ACHIEVEMENT_MASTER_SWEEP)!
+    expect(master.unlocked).toBe(true)
+    expect(master.claimable).toBe(true)
+    expect(claimAchievement(game, PREDICTION_ACHIEVEMENT_MASTER_SWEEP, now + DAY_MS).ok).toBe(true)
+  })
+
+  it('首次三场全中单独解锁「预言新星」，未完美 6/6 时不触发「绿茵预言家」', () => {
+    const { game, world, targetDate, now } = setupS7World(7006)
+    const slate = selectPredictionSlateFromWorld({ world, teams: game.aiTeams, humanClubIds: new Set(['player']), dateKey: targetDate, slot: 'day', now })!
+    const plannedScores: [number, number][] = [[2, 1], [1, 1], [0, 1]]
+    const picks = slate.fixtures.map((f, i) => ({
+      matchId: f.matchId,
+      outcome: outcomeOfScore(plannedScores[i][0], plannedScores[i][1]),
+      goalsBand: '4+' as const, // Deliberately wrong goals band: outcome sweep only.
+      stake: 0,
+    }))
+    expect(validateAndSubmitPredictionTicket(game, slate, picks, now).ok).toBe(true)
+    slate.fixtures.forEach((f, i) => {
+      const match = world.divisions
+        .flatMap(d => d.fixtures)
+        .find(m => m.round === f.round && m.homeId === f.homeId && m.awayId === f.awayId)!
+      match.played = true
+      match.score = { home: plannedScores[i][0], away: plannedScores[i][1] }
+    })
+    settlePredictionSlateFromWorld(slate, world, slate.kickoffAt + HOUR_MS)
+    settlePlayerPredictionTickets(game, [slate], slate.kickoffAt + HOUR_MS)
+    ensureAchievements(game, slate.kickoffAt + HOUR_MS)
+    const items = new Map(achievementSummary(game).items.map(i => [i.id, i]))
+    expect(items.get(PREDICTION_ACHIEVEMENT_FIRST_SWEEP)?.unlocked).toBe(true)
+    expect(items.get(PREDICTION_ACHIEVEMENT_FIRST_SWEEP)?.target).toBe(1)
+    expect(items.get(PREDICTION_ACHIEVEMENT_PERFECT_SWEEP)?.unlocked).toBe(false)
+    expect(items.get(PREDICTION_ACHIEVEMENT_MASTER_SWEEP)?.unlocked).toBe(false)
+  })
+
+  it('题单包含确定性球探简报，已公布赛事结算回填复盘记录并可从卡片直达复盘', () => {
+    const { game, world, targetDate, now } = setupS7World(7007)
+    const slate = selectPredictionSlateFromWorld({ world, teams: game.aiTeams, humanClubIds: new Set(['player']), dateKey: targetDate, slot: 'day', now })!
+    const again = selectPredictionSlateFromWorld({ world, teams: game.aiTeams, humanClubIds: new Set(['player']), dateKey: targetDate, slot: 'day', now })!
+    expect(slate.fixtures.every(f => typeof f.briefing === 'string' && f.briefing.length > 0)).toBe(true)
+    expect(again.fixtures.map(f => f.briefing)).toEqual(slate.fixtures.map(f => f.briefing))
+
+    const replayIds = slate.fixtures.map((_, i) => `q-replay-prediction-${i}`)
+    slate.fixtures.forEach((f, i) => {
+      const match = world.divisions
+        .flatMap(d => d.fixtures)
+        .find(m => m.round === f.round && m.homeId === f.homeId && m.awayId === f.awayId)!
+      match.played = true
+      match.score = { home: 1, away: 0 }
+      match.matchId = replayIds[i]
+      match.scorers = [{ name: '测试射手', goals: 1, playerId: 'scorer' }]
+    })
+    expect(settlePredictionSlateFromWorld(slate, world, slate.kickoffAt + HOUR_MS)).toBe(true)
+    expect(slate.fixtures.map(f => f.replayRecordId)).toEqual(replayIds)
+    ;(game as typeof game & { offlinePredictionSlates?: DailyPredictionSlate[] }).offlinePredictionSlates = [slate]
+    const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      setGame(game)
+      const html = renderMatchPredictionScreen()
+      expect(html).toContain('球探简报')
+      expect(html).toContain('查看赛后复盘')
+      expect(html).toContain('测试射手 × 1')
+      expect(html).not.toContain('data-action="open-review"')
+    } finally {
+      dateSpy.mockRestore()
+    }
   })
 
   it('全服神预测榜排序与 S7 活动页 UI 渲染（双档期 14:00 & 22:00）', () => {

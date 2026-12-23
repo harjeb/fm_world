@@ -9,7 +9,7 @@ import { DETAILED_POSITIONS, DETAILED_TO_POSITION } from './detailed-positions.t
 import { settleCondition } from './condition.ts'
 import { refreshAILineup } from './squad.ts'
 import { youthStars } from './youth-rating.ts'
-import { pickYouthIntakePositions } from './youth-regions.ts'
+import { activeYouthScoutRegion, applyYouthRegionProfile, pickYouthIntakePositions, type YouthScoutRegionId } from './youth-regions.ts'
 
 export const YOUTH_CAPACITY = 8
 export const YOUTH_INITIAL_SIZE = 6
@@ -83,6 +83,8 @@ export type YouthOrigin = {
   aiIntake?: { clubId: string; seasonIndex: number; stars: number }
   /** 新版青训主属性平衡标记（1 = 已按均衡范围缩放）。 */
   attrBalanceVersion?: 1
+  /** Region at recruitment, independent of subsequent scouting assignments. */
+  scoutRegion?: YouthScoutRegionId
   /** 产出该青训的俱乐部稳定 ID（单机为 'player'，联机为注册球队 clubId；AI 青训沿用 aiIntake.clubId）。 */
   originClubId?: string
   /** 联机产出账号 ID（避免无主托管换手后错认）。 */
@@ -306,6 +308,7 @@ function generateYouth(
   target: IntakeStarTarget,
   profile: AcademyIntakeProfile,
   compensationId?: YouthCompensationId,
+  region: YouthScoutRegionId = 'balanced',
 ): YouthMember {
   const identity = `${game.createdAt}:${game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? game.clubName}`
   const rng = derivedRng(game.seed, 'youth-v1', identity, slot)
@@ -375,6 +378,9 @@ function generateYouth(
     continuousClubLoyalty: true,
   }
   capYouthTrainingCeilings(player, target)
+  if (region !== 'balanced' && !compensationId) {
+    applyYouthRegionProfile(player, region, { maxMainCeiling: youthMainCeilingCap(target) })
+  }
   const plan: YouthPlan = { position, focus: 'balanced' }
   const currentSeasonEnd = seasonEndAt(game.season.startedAt, game.season.clockShift ?? 0)
   return { balanceVersion: 2, ...(compensationId ? { compensationId } : {}), player, initialCa: youthCA(player), ceiling, tier, speed: speed ?? (0.8 + rng.float() * 0.4), initialAge: age, joinedSeason: game.season.index, enrolledAt: at, endsAt: Math.max(at, currentSeasonEnd) + (18 - age) * YOUTH_WEEK_MS, settledAt: at, calledUp: false, plan, plans: [{ at, plan: { ...plan } }], growth: [] }
@@ -384,15 +390,14 @@ function generateYouth(
  * 3.0★–4.0★ 满训集中在 1350–1520，4.5★ 在 1520–1620，5.0★ 可逼近 1650–1700，
  * 使 1750+ 巅峰档位仍主要由真实足坛球星与传奇主导。
  */
+export function youthMainCeilingCap(target: IntakeStarTarget | number): number {
+  if (typeof target === 'number') return target >= 230 ? 1480 : target >= 220 ? 1390 : 1270
+  return target === 'star50' ? 1480 : target === 'star45' ? 1390 : 1270
+}
 export function capYouthTrainingCeilings(player: Player, target: IntakeStarTarget | number): void {
   if (!player.ceilings) return
   const isGk = (player.basePositions?.GK ?? player.positions.GK) > 0
-  let maxMainCeiling: number
-  if (typeof target === 'number') {
-    maxMainCeiling = target >= 230 ? 1480 : target >= 220 ? 1390 : 1270
-  } else {
-    maxMainCeiling = target === 'star50' ? 1480 : target === 'star45' ? 1390 : 1270
-  }
+  const maxMainCeiling = youthMainCeilingCap(target)
   const mains: AttrKey[] = isGk
     ? ['reflexes', 'handling', 'rushing', 'oneOnOne', 'passing', 'composure']
     : ['passing', 'shooting', 'dribbling', 'tackling', 'strength', 'speed', 'acceleration']
@@ -410,6 +415,7 @@ function generateYouthBatch(
   positions: readonly DetailedPosition[],
   academyStage: number,
   preferSlotZero: boolean,
+  region: YouthScoutRegionId = 'balanced',
   compensationSlot0?: YouthCompensationId,
   retained: readonly YouthMember[] = [],
 ): YouthMember[] {
@@ -422,7 +428,7 @@ function generateYouthBatch(
   const profile = ACADEMY_INTAKE_PROFILES[academyLevelForStage(academyStage)]
   const planRng = derivedRng(game.seed, 'youth-intake-plan-v2', identity, batchKey)
   const targets = planIntakeTargets(planRng, positions.length, profile, preferSlotZero)
-  return positions.map((pos, i) => generateYouth(game, at, `${batchKey}-${i}`, pos, used, targets[i], profile, i === 0 ? compensationSlot0 : undefined))
+  return positions.map((pos, i) => generateYouth(game, at, `${batchKey}-${i}`, pos, used, targets[i], profile, i === 0 ? compensationSlot0 : undefined, region))
 }
 function usedNames(game: GameState): Set<string> {
   const pending = game.youth?.intake.candidates.find(candidate => candidate.compensationId === S4_YOUTH_COMPENSATION_ID)
@@ -462,9 +468,10 @@ export function refreshYouthIntake(game: GameState): void {
   const count = (intake.refreshCount ?? 0) + 1
   const at = youth.startedAt + intake.period * YOUTH_WEEK_MS
   const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const region = activeYouthScoutRegion(youth, seasonIndex)
   const compensation = intake.candidates.filter(candidate => candidate.compensationId && !intake.signed.includes(candidate.player.id))
   const candidates = generateYouthBatch(game, at, `intake-${intake.period}-refresh-${count}`,
-    intakePositions(youth, intake.period, seasonIndex), game.economy?.academy ?? 1, true, undefined, compensation)
+    intakePositions(youth, intake.period, seasonIndex), game.economy?.academy ?? 1, true, region, undefined, compensation)
   intake.candidates = [...compensation, ...candidates]
   intake.refreshCount = count
 }
@@ -1352,10 +1359,11 @@ export function settleYouth(game: GameState, now = Date.now(), options?: SettleY
     const at = youth.startedAt + period * YOUTH_WEEK_MS
     const stageAtIntake = [...youth.facilities].reverse().find(f => f.at <= at)?.stage ?? game.economy?.academy ?? 1
     const seasonIndex = game.world?.seasonIndex ?? game.season.index
+    const region = activeYouthScoutRegion(youth, seasonIndex)
     const positions = intakePositions(youth, period, seasonIndex)
     const grantDowntimeComp = Boolean(game.shared && !youth.compensations?.[YOUTH_DOWNTIME_COMPENSATION_ID])
     const s4Compensation = youth.intake.candidates.find(candidate => candidate.compensationId === S4_YOUTH_COMPENSATION_ID)
-    const candidates = generateYouthBatch(game, now, `intake-${period}`, positions, stageAtIntake, true, grantDowntimeComp ? YOUTH_DOWNTIME_COMPENSATION_ID : undefined)
+    const candidates = generateYouthBatch(game, now, `intake-${period}`, positions, stageAtIntake, true, region, grantDowntimeComp ? YOUTH_DOWNTIME_COMPENSATION_ID : undefined)
     youth.intake = { period, signed: [], candidates }
     if (grantDowntimeComp) {
       youth.compensations = { ...youth.compensations, [YOUTH_DOWNTIME_COMPENSATION_ID]: true }

@@ -24,6 +24,8 @@ export type StaffCandidate = {
 export type HiredStaff = StaffCandidate & {
   hiredSeason: number
   expiresSeason: number
+  /** Last season whose salary has been collected (inclusive). Missing on legacy saves = hiredSeason. */
+  paidThroughSeason?: number
 }
 
 export type ClubStaffState = {
@@ -78,6 +80,14 @@ const SCOUT_TIME_CUT_BY_STARS: Readonly<Record<StaffStars, number>> = {
   5: 0.3,
 }
 
+const SCOUT_PRECISION_IMPROVE_BY_STARS: Readonly<Record<StaffStars, number>> = {
+  1: 0.04,
+  2: 0.08,
+  3: 0.12,
+  4: 0.16,
+  5: 0.2,
+}
+
 const INJURY_DURATION_CUT_BY_STARS: Readonly<Record<StaffStars, number>> = {
   1: 0.05,
   2: 0.09,
@@ -120,8 +130,8 @@ export const STAFF_ROLE_META: Readonly<Record<StaffRoleId, StaffRoleMeta>> = {
   chief_scout: {
     id: 'chief_scout',
     title: '球探总监',
-    shortDesc: '缩短球探考察耗时，加速转会情报获取',
-    effectLabel: (stars) => `球探考察耗时 -${Math.round(SCOUT_TIME_CUT_BY_STARS[stars] * 100)}%`,
+    shortDesc: '缩短球探考察耗时，提升高潜识别精度',
+    effectLabel: (stars) => `考察耗时 -${Math.round(SCOUT_TIME_CUT_BY_STARS[stars] * 100)}% · 识别精度 +${Math.round(SCOUT_PRECISION_IMPROVE_BY_STARS[stars] * 100)}%`,
   },
   physio_director: {
     id: 'physio_director',
@@ -242,6 +252,7 @@ export function hireClubStaff(
     return { ok: false, error: '该候选教练已离开市场，请刷新查看。' }
   }
   const cand = state.market[idx]
+  if (state.slots[cand.role]) return { ok: false, error: '该席位已有教练，请先解约。' }
   const totalCost = cand.signingFee + cand.seasonSalary
   const balance = game.economy?.balance ?? 0
   if (balance < totalCost) {
@@ -252,6 +263,7 @@ export function hireClubStaff(
     ...cand,
     hiredSeason: seasonIndex,
     expiresSeason: seasonIndex + cand.contractSeasons - 1,
+    paidThroughSeason: seasonIndex,
   }
   state.slots[cand.role] = hired
   state.market.splice(idx, 1)
@@ -281,6 +293,7 @@ export function renewClubStaff(
   }
   if (game.economy) game.economy.balance -= cost
   current.expiresSeason += 1
+  current.paidThroughSeason = (current.paidThroughSeason ?? current.hiredSeason) + 1
   return { ok: true, staff: current, cost }
 }
 
@@ -306,10 +319,11 @@ export function dismissClubStaff(
 }
 
 function activeStaffOf(game: Pick<GameState, 'staff' | 'season' | 'world'>, role: StaffRoleId): HiredStaff | undefined {
-  const seasonIndex = game.world?.seasonIndex ?? game.season.index
-  if (!isClubStaffUnlocked(seasonIndex)) return undefined
+  const seasonIndex = game.world?.seasonIndex ?? game.season?.index
+  if (seasonIndex === undefined || !isClubStaffUnlocked(seasonIndex)) return undefined
   const hired = game.staff?.slots?.[role]
-  if (!hired || seasonIndex > hired.expiresSeason) return undefined
+  if (!hired || seasonIndex < hired.hiredSeason || seasonIndex > hired.expiresSeason) return undefined
+  if (hired.paidThroughSeason !== undefined && hired.paidThroughSeason < seasonIndex) return undefined
   return hired
 }
 
@@ -323,6 +337,12 @@ export function staffAwayComposureBonus(game: Pick<GameState, 'staff' | 'season'
 export function staffScoutingTimeMultiplier(game: Pick<GameState, 'staff' | 'season' | 'world'>): number {
   const s = activeStaffOf(game, 'chief_scout')
   return s ? 1 - SCOUT_TIME_CUT_BY_STARS[s.stars] : 1
+}
+
+/** Multiplier for uncertainty in scouting reports. */
+export function staffScoutPrecisionMultiplier(game: Pick<GameState, 'staff' | 'season' | 'world'>): number {
+  const s = activeStaffOf(game, 'chief_scout')
+  return s ? 1 - SCOUT_PRECISION_IMPROVE_BY_STARS[s.stars] : 1
 }
 
 /** 体能与医疗主管：轻伤恢复耗时倍率（1.0 → 0.80）。 */
@@ -347,4 +367,44 @@ export function staffBuyPriceMultiplier(game: Pick<GameState, 'staff' | 'season'
 export function staffSellPriceMultiplier(game: Pick<GameState, 'staff' | 'season' | 'world'>): number {
   const s = activeStaffOf(game, 'negotiation_director')
   return s ? 1 + SELL_PREMIUM_BY_STARS[s.stars] : 1
+}
+
+/** Current assistant level, or zero if inactive. */
+export function staffAssistantStars(game: Pick<GameState, 'staff' | 'season' | 'world'>): number {
+  return activeStaffOf(game, 'assistant_coach')?.stars ?? 0
+}
+
+/**
+ * Signing and renewal each prepay one season.
+ * Collect the remaining annual staff salaries outside the player wage cap.
+ */
+export function settleStaffSeasonSalaries(
+  game: Pick<GameState, 'staff' | 'season' | 'world' | 'economy'>,
+  seasonIndex = game.world?.seasonIndex ?? game.season?.index,
+): { charged: number; paid: Array<{ role: StaffRoleId; amount: number }> } {
+  const result = { charged: 0, paid: [] as Array<{ role: StaffRoleId; amount: number }> }
+  if (seasonIndex === undefined || !isClubStaffUnlocked(seasonIndex) || !game.staff) return result
+  const economy = game.economy
+  if (!economy || !Number.isSafeInteger(economy.balance)) return result
+  for (const role of STAFF_ROLE_ORDER) {
+    const hired = game.staff.slots[role]
+    if (!hired || !Number.isFinite(hired.expiresSeason)) continue
+    const paidThrough = Number.isFinite(hired.paidThroughSeason) ? Math.floor(hired.paidThroughSeason!) : hired.hiredSeason
+    const dueThrough = Math.min(seasonIndex, hired.expiresSeason)
+    if (dueThrough <= paidThrough) continue
+    const due = Math.max(0, hired.seasonSalary) * (dueThrough - paidThrough)
+    // An unpaid season suspends the benefit until the next successful payment.
+    if (!Number.isSafeInteger(due) || economy.balance < due) {
+      hired.paidThroughSeason = paidThrough
+      continue
+    }
+    const amount = due
+    if (amount > 0) {
+      economy.balance -= amount
+      result.charged += amount
+      result.paid.push({ role, amount })
+    }
+    hired.paidThroughSeason = dueThrough
+  }
+  return result
 }

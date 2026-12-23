@@ -88,6 +88,10 @@ export const PREDICTION_MASTER_SWEEP_TARGET = 10
 export const PREDICTION_TITLE_MASTER = 'event_prediction_master'
 export const PREDICTION_TITLE_PROPHET = 'event_prediction_prophet'
 
+export const PREDICTION_ACHIEVEMENT_FIRST_SWEEP = 'prediction_first_sweep'
+export const PREDICTION_ACHIEVEMENT_MASTER_SWEEP = 'prediction_master_sweep'
+export const PREDICTION_ACHIEVEMENT_PERFECT_SWEEP = 'prediction_perfect_sweep'
+
 const TIER_ORDER: readonly TierId[] = ['champions', 'division1', 'division2']
 const MAX_STORED_TICKETS = 40
 const MAX_STORED_SLATES = 16
@@ -113,6 +117,11 @@ export interface DailyPredictionFixture {
   homeForm: readonly ('W' | 'D' | 'L')[]
   awayForm: readonly ('W' | 'D' | 'L')[]
   envSummary?: string
+  /** Deterministic pre-match scouting briefing shown on the prediction card. */
+  briefing?: string
+  /** Published match record ID, filled after settlement so the card can link to the review screen. */
+  replayRecordId?: string
+  scorers?: { name: string; goals: number }[]
   odds: { home: number; draw: number; away: number }
   settled?: {
     homeGoals: number
@@ -151,6 +160,7 @@ export interface PlayerPredictionSettlement {
   sweepHit: boolean
   goalsSweepHit: boolean
   perfectSweep: boolean
+  bonusYouthRefreshTickets?: number
   claimedAt: number
 }
 
@@ -251,6 +261,38 @@ export function computePredictionOdds(homeRank: number, awayRank: number): { hom
   }
 }
 
+/** Use only the frozen pre-match snapshot. */
+export function buildPredictionBriefing(input: {
+  homeRank: number
+  awayRank: number
+  homePos: number
+  awayPos: number
+  homeFormPts: number
+  awayFormPts: number
+}): string {
+  const rankDiff = input.homeRank - input.awayRank
+  const power = Math.abs(rankDiff) <= 20
+    ? `双方首发战力几乎持平（${input.homeRank} 对 ${input.awayRank}）`
+    : rankDiff > 0
+      ? `主队首发战力略占上风（${input.homeRank} 对 ${input.awayRank}）`
+      : `客队首发战力略占上风（${input.homeRank} 对 ${input.awayRank}）`
+  const table = input.homePos === input.awayPos
+    ? `积分榜同列第 ${input.homePos} 位`
+    : `积分榜第 ${input.homePos} 对第 ${input.awayPos}`
+  const formDiff = input.homeFormPts - input.awayFormPts
+  const form = Math.abs(formDiff) <= 2
+    ? `近 5 轮状态接近（${input.homeFormPts} 分对 ${input.awayFormPts} 分）`
+    : formDiff > 0
+      ? `主队近 5 轮状态更佳（${input.homeFormPts} 分对 ${input.awayFormPts} 分）`
+      : `客队近 5 轮状态更佳（${input.homeFormPts} 分对 ${input.awayFormPts} 分）`
+  const zone = input.homePos <= 6 && input.awayPos <= 6
+    ? '争冠区焦点战：'
+    : input.homePos >= 15 && input.awayPos >= 15
+      ? '保级区关键战：'
+      : ''
+  return `${zone}${power}，${table}，${form}。`
+}
+
 export function createInitialPredictionState(): PlayerPredictionState {
   return {
     tickets: [],
@@ -306,6 +348,8 @@ interface CandidateMatch {
   awayPos: number
   homeForm: ('W' | 'D' | 'L')[]
   awayForm: ('W' | 'D' | 'L')[]
+  homeFormPts: number
+  awayFormPts: number
   closenessScore: number
   tieBreaker: number
 }
@@ -382,6 +426,8 @@ function buildCandidatesForHour(input: {
         awayPos: awayRow.pos,
         homeForm: homeRecent.form,
         awayForm: awayRecent.form,
+        homeFormPts: homeRecent.pts,
+        awayFormPts: awayRecent.pts,
         closenessScore: score,
         tieBreaker: tieSeed,
       })
@@ -423,6 +469,14 @@ function toPredictionFixture(
     homeForm: candidate.homeForm,
     awayForm: candidate.awayForm,
     envSummary: env ? officialEnvironmentSummary(env) : undefined,
+    briefing: buildPredictionBriefing({
+      homeRank: candidate.homeRank,
+      awayRank: candidate.awayRank,
+      homePos: candidate.homePos,
+      awayPos: candidate.awayPos,
+      homeFormPts: candidate.homeFormPts,
+      awayFormPts: candidate.awayFormPts,
+    }),
     odds: computePredictionOdds(candidate.homeRank, candidate.awayRank),
   }
 }
@@ -526,6 +580,10 @@ export function settlePredictionSlateFromWorld(
         awayGoals: match.score.away,
         outcome: outcomeOfScore(match.score.home, match.score.away),
         goalsBand: goalsBandOf(match.score.home + match.score.away),
+      }
+      if (match.scorers?.length) item.scorers = match.scorers.map(({ name, goals }) => ({ name, goals }))
+      if (typeof match.matchId === 'string' && match.matchId) {
+        item.replayRecordId = match.matchId
       }
       changed = true
     } else {
@@ -737,8 +795,11 @@ export function settlePlayerPredictionTickets(
     if (goalsSweepHit) {
       bonusShopPoints += PREDICTION_GOALS_SWEEP_SHOP_POINTS
     }
+    let bonusYouthRefreshTickets = 0
     if (perfectSweep) {
       bonusShopPoints += PREDICTION_PERFECT_SWEEP_SHOP_POINTS
+      bonusYouthRefreshTickets = 1
+      game.youthRefreshTickets = (game.youthRefreshTickets ?? 0) + bonusYouthRefreshTickets
     }
 
     eco.balance += payoutGold + bonusGold
@@ -754,6 +815,7 @@ export function settlePlayerPredictionTickets(
       sweepHit,
       goalsSweepHit,
       perfectSweep,
+      ...(bonusYouthRefreshTickets > 0 ? { bonusYouthRefreshTickets } : {}),
       claimedAt: now,
     }
 

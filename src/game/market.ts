@@ -30,7 +30,7 @@ import {
   seasonTransferSpendOf,
 } from './transfer-rules.ts'
 export { isSwapOnlySquadBlock, sellerSquadError, transferWindowOpen } from './transfer-rules.ts'
-import { aiTermsForTarget } from './transfer-negotiation.ts'
+import { aiTermsForTarget, applyStaffBuyDiscount } from './transfer-negotiation.ts'
 import { wageForPlayer, worldTransferTeams } from './world.ts'
 import { CONTRACT_RENEWAL_MAX_YEARS, CONTRACT_RENEWAL_MIN_YEARS, previewContractRenewal } from './wages.ts'
 import { derivedRng } from './rng.ts'
@@ -191,7 +191,7 @@ function isDepthShortage(
  * 出场时间用存档里记下的最近 20 场；没有记录就按他在阵容里的角色估算。
  */
 export function clubSaleTerms(
-  game: Pick<GameState, 'appearances' | 'cards'> & Partial<Pick<GameState, 'season' | 'world' | 'aiClubs'>>,
+  game: Pick<GameState, 'appearances' | 'cards'> & Partial<Pick<GameState, 'season' | 'world' | 'aiClubs' | 'staff'>>,
   team: Pick<AITeam, 'lineup'> & { players?: Player[]; id?: string },
   player: Player,
   depth?: AIDepth,
@@ -206,6 +206,7 @@ export function clubSaleTerms(
         season: game.season as GameState['season'],
         world: game.world,
         aiClubs: game.aiClubs,
+        staff: game.staff,
       },
       team as AITeam,
       player,
@@ -258,7 +259,7 @@ export type ClubTransferOffer = {
  * 每人带着俱乐部的态度和要价；非卖品 asking 为 null。手动界面和 Agent 共用这份列表。
  */
 export function aiTransferOffers(
-  game: Pick<GameState, 'aiTeams' | 'cards' | 'appearances'> & Partial<Pick<GameState, 'season' | 'world' | 'aiClubs'>>,
+  game: Pick<GameState, 'aiTeams' | 'cards' | 'appearances'> & Partial<Pick<GameState, 'season' | 'world' | 'aiClubs' | 'staff'>>,
   isManaged: (clubId: string) => boolean = () => false,
 ): ClubTransferOffer[] {
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index
@@ -652,7 +653,7 @@ export function buyFromClub(game: GameState, clubId: string, playerId: string): 
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player })
   if (ffpErr) return fail(ffpErr)
   if (aiUntouchableIds(team).has(player.id)) return fail(`${player.name} 是${team.name}的非卖品`)
-  const price = clubAsking(game, player)
+  const price = applyStaffBuyDiscount(game, clubAsking(game, player)) ?? 0
   if (!positive(price)) return fail('该球员目前是非卖品')
   const economy = economyOf(game)
   if (!validBalance(economy.balance)) return fail('余额数据无效')

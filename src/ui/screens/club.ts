@@ -1430,6 +1430,7 @@ function staffTab(): string {
         ${tag(`合约至 S${hired.expiresSeason}`, 'good')}
       </div>
       <div class="staff-effect">${esc(meta.effectLabel(hired.stars))}</div>
+      ${(hired.paidThroughSeason ?? seasonIndex) < seasonIndex ? '<div class="staff-cost">年薪未付，加成暂停。每轮联赛结算时将尝试补缴。</div>' : ''}
       <div class="staff-cost num-text">专长：${esc(hired.specialty)} · 续约年薪 ${hired.seasonSalary.toLocaleString()}</div>
       <div class="staff-card-foot">
         <button type="button" class="btn small primary" data-action="staff-renew" data-role="${esc(role)}" ${canRenew ? '' : 'disabled'}>续约 +1 季（${hired.seasonSalary.toLocaleString()}）</button>
@@ -1446,6 +1447,7 @@ function staffTab(): string {
       <h4 class="fm-h" style="margin:0 0 6px">${esc(meta.title)}候选</h4>
       <div class="staff-market-grid">${list.map((c) => {
         const total = c.signingFee + c.seasonSalary
+        const occupied = !!state.slots[role]
         const affordable = balance >= total
         return `<article class="staff-card">
           <div class="staff-card-head">
@@ -1456,7 +1458,7 @@ function staffTab(): string {
           <div class="staff-cost num-text">专长：${esc(c.specialty)} · 合同 ${c.contractSeasons} 季</div>
           <div class="staff-cost num-text">签约费 ${c.signingFee.toLocaleString()} + 首季年薪 ${c.seasonSalary.toLocaleString()}</div>
           <div class="staff-card-foot">
-            <button type="button" class="btn small primary" data-action="staff-hire" data-candidate-id="${esc(c.id)}" ${affordable ? '' : 'disabled'}>签约（${total.toLocaleString()}）</button>
+            <button type="button" class="btn small primary" data-action="staff-hire" data-candidate-id="${esc(c.id)}" ${affordable && !occupied ? '' : 'disabled'}>${occupied ? '请先解约现任教练' : '签约（' + total.toLocaleString() + '）'}</button>
           </div>
         </article>`
       }).join('')}</div>

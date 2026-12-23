@@ -43,6 +43,7 @@ import { sanitizeAutoSubPlan } from './match/management.ts'
 import { recordTransfer } from './transfer-news.ts'
 import { wageForPlayer } from './wages.ts'
 import { youthTransferBlocked } from './youth.ts'
+import { staffBuyPriceMultiplier } from './club-staff.ts'
 import type {
   AIClubState,
   AITeam,
@@ -189,8 +190,19 @@ export function isClubUnderFfpCrisis(aiClub: AIClubState | undefined): boolean {
   return lastTier >= 3
 }
 
+/** Discount the selling club asking price only. */
+export function applyStaffBuyDiscount(
+  game: Pick<GameState, 'staff' | 'season' | 'world'>,
+  asking: number | null,
+): number | null {
+  if (asking === null || !Number.isFinite(asking)) return asking
+  const multiplier = staffBuyPriceMultiplier(game)
+  if (multiplier === 1) return asking
+  return Math.max(1, Math.round(asking * multiplier))
+}
+
 export function aiTermsForTarget(
-  game: Pick<GameState, 'appearances' | 'cards' | 'season' | 'world' | 'aiClubs'>,
+  game: Pick<GameState, 'appearances' | 'cards' | 'season' | 'world' | 'aiClubs' | 'staff'>,
   team: AITeam,
   player: Player,
   aiClub?: AIClubState,
@@ -208,7 +220,7 @@ export function aiTermsForTarget(
   const clubCrisis = isClubRelegatedInWorld(game, team.id) || isClubUnderFfpCrisis(aiClub)
   const day = aiBuyDayOf(now, game.world?.clockShift ?? game.season?.clockShift ?? 0)
   const outflow = aiStarterSalesOf(aiClub, seasonIndex, day)
-  return assessRelease({
+  const terms = assessRelease({
     player,
     lineup: team.lineup,
     minutes: game.appearances?.[player.id],
@@ -223,6 +235,8 @@ export function aiTermsForTarget(
     starterOutflowSeason: outflow.seasonCount,
     starterOutflowDay: outflow.dayCount,
   })
+  const asking = applyStaffBuyDiscount(game, terms.asking)
+  return asking === terms.asking ? terms : { ...terms, asking }
 }
 
 export function enquireClubTransfer(
@@ -476,7 +490,8 @@ function reservationPriceWithSwap(
     starterOutflowSeason: outflow.seasonCount,
     starterOutflowDay: outflow.dayCount,
   })
-  return { asking: terms.asking, terms }
+  const asking = applyStaffBuyDiscount(game, terms.asking)
+  return { asking, terms: asking === terms.asking ? terms : { ...terms, asking } }
 }
 
 /** 发起并推进多轮谈判（阶段 1 俱乐部间谈判）。 */

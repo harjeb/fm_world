@@ -914,6 +914,9 @@ export function respondToOffer(
     ...buyer, season, settledRound: round, now, buyDay: buyOptions.day, ignoreDailyLimit: true, commitments,
   })
   const context = plan(ledger)
+  if (season >= FFP_START_SEASON && !aiFfpAllowsSigning(buyer.state, signing, Boolean(offer.forGap))) {
+    return { ok: false, error: `${buyer.name} 受 FFP 薪资帽限制，无法完成这笔引援`, ...(expired ? { stateChanged: true } : {}) }
+  }
   if (context.buysLeft(signing) <= 0) {
     return { ok: false, error: `${buyer.name} 本赛季的买人名额已经用完`, ...(expired ? { stateChanged: true } : {}) }
   }

@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { createPlayerFromSeed, PLAYER_SEEDS } from '../src/game/data/players.ts'
 import { LEGEND_CUP_TEAM_IDS, legendCupTeamById } from '../src/game/data/legend-cup-teams.ts'
@@ -221,11 +221,16 @@ it('真实服务器重启保存保留旧卡数值和 CA，旧/新课程版本不
   app = createAppServer({ dataDir: dir, tickMs: 0 })
   await new Promise<void>(resolve => app!.server.listen(0, '127.0.0.1', resolve))
   let base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
-  const registration = await fetch(`${base}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'hidden-compat', password: 'secret123' }) })
+  const registration = await fetch(`${base}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'hidden-compat', password: randomUUID().slice(0, 16) }) })
   const { token } = await registration.json() as { token: string }
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
   const get = async () => await (await fetch(`${base}/api/game`, { headers })).json() as { game: GameState; revision: number }
-  const save = (state: { game: GameState; revision: number }) => fetch(`${base}/api/game`, { method: 'PUT', headers, body: JSON.stringify({ game: state.game, baseRevision: state.revision }) })
+  // Drain large responses before restarting the local server to avoid blocking shutdown.
+  const save = async (state: { game: GameState; revision: number }) => {
+    const response = await fetch(`${base}/api/game`, { method: 'PUT', headers, body: JSON.stringify({ game: state.game, baseRevision: state.revision }) })
+    await response.arrayBuffer()
+    return response
+  }
   let state = await get()
   const oldPlayer = state.game.roster.find(p => p.positions.GK === 0)!
   const oldSession = createTrainingSession(oldPlayer, 91)
@@ -251,6 +256,7 @@ it('真实服务器重启保存保留旧卡数值和 CA，旧/新课程版本不
   expect(state.game.training[localPlayer.id].hiddenCeilingVersion).toBeUndefined()
   const newPlayer = state.game.roster.find(p => !p.positions.GK && p.id !== oldPlayer.id && p.id !== localPlayer.id)!
   const start = await fetch(`${base}/api/training/start`, { method: 'POST', headers, body: JSON.stringify({ playerId: newPlayer.id, bookKeys: [], points: 0 }) })
+  await start.arrayBuffer()
   expect(start.status).toBe(200)
   state = await get()
   expect(state.game.training[newPlayer.id].hiddenCeilingVersion).toBe(2)

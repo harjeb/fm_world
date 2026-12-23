@@ -148,6 +148,13 @@ function renderFixtureCard(
   const hitOutcome = Boolean(settled && draft.outcome && settled.outcome === draft.outcome)
   const hitGoals = Boolean(settled && draft.goalsBand && settled.goalsBand === draft.goalsBand)
   const cardCls = `mp-card${settled ? (hitOutcome ? ' is-hit' : '') : draft.outcome ? ' is-picked' : ''}`
+  const replayId = settled && game.matchHistory.some(r => r.id === fix.replayRecordId) ? fix.replayRecordId : undefined
+  const review = !settled ? '' : replayId
+    ? `<button type="button" class="btn small ghost" data-action="open-review" data-record="${esc(replayId)}">查看赛后复盘</button>`
+    : `<details class="mp-card-actions"><summary>查看赛后复盘</summary>
+        <p>${esc(fix.homeName)} ${settled.homeGoals} : ${settled.awayGoals} ${esc(fix.awayName)} · 总进球 ${settled.homeGoals + settled.awayGoals}</p>
+        ${fix.scorers?.length ? `<p>进球球员 · ${fix.scorers.map(s => esc(s.name) + ' × ' + s.goals).join('、')}</p>` : ''}
+      </details>`
 
   const formDots = (form: readonly ('W' | 'D' | 'L')[]) =>
     form.length
@@ -178,6 +185,7 @@ function renderFixtureCard(
       </div>
     </div>
     ${fix.envSummary ? `<div class="mp-env">${icon('weather', 13)}<span>${esc(fix.envSummary)}</span></div>` : ''}
+    ${fix.briefing ? `<div class="mp-env">${icon('search', 13)}<span><b>球探简报</b> · ${esc(fix.briefing)}</span></div>` : ''}
     <div>
       <div class="mp-section-label"><span>必选 · 胜平负（1X2）</span><span class="muted">固定参考赔率</span></div>
       <div class="mp-1x2">
@@ -212,6 +220,7 @@ function renderFixtureCard(
         }).join('')}
       </div>
     </div>
+    ${review}
   </article>`
 }
 
@@ -258,6 +267,7 @@ function renderSlateView(slates: readonly DailyPredictionSlate[], now: number): 
         <div class="num-text">
           实得 <b class="up">+${(existingTicket.settled.payoutGold + existingTicket.settled.bonusGold).toLocaleString()}</b> 金币
           ${existingTicket.settled.bonusShopPoints > 0 ? ` · <b class="up">+${existingTicket.settled.bonusShopPoints}</b> 商店点券` : ''}
+          ${(existingTicket.settled.bonusYouthRefreshTickets ?? 0) > 0 ? ` · +${existingTicket.settled.bonusYouthRefreshTickets} 青训招募刷新券` : ''}
         </div>
       </div>`
     : ''

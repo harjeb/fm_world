@@ -6,6 +6,15 @@ import { KIT_ACHIEVEMENTS } from './data/kit-achievements.ts'
 import { ACHIEVEMENT_KIT_REWARDS } from './data/kit-rewards.ts'
 import { CLASSIC_LEGEND_TEAMS, LEGEND_TEAMS, isHighLegendTier } from './data/legend-teams.ts'
 import { availableFacilityIds, awardFans, economyOf, facilityLevel } from './economy.ts'
+import {
+  PREDICTION_ACHIEVEMENT_FIRST_SWEEP,
+  PREDICTION_ACHIEVEMENT_MASTER_SWEEP,
+  PREDICTION_ACHIEVEMENT_PERFECT_SWEEP,
+  PREDICTION_MASTER_SWEEP_TARGET,
+  MATCH_PREDICTION_MIN_SEASON,
+  PREDICTION_TITLE_MASTER,
+  PREDICTION_TITLE_PROPHET,
+} from './events/match-prediction.ts'
 import { addLegendBook, hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
 import { ensureShop } from './shop.ts'
 import type {
@@ -90,6 +99,8 @@ export function hasAchievementReward(reward: AchievementReward): boolean {
 }
 
 export type AchievementContext = {
+  predictionSweeps: number
+  predictionPerfectSweeps: number
   peakCleared: number
   legendWins: number
   classicLegendWins: number
@@ -109,6 +120,7 @@ export type AchievementContext = {
 }
 
 export type AchievementDef = {
+  minSeason?: number
   id: string
   category: AchievementCategory
   title: string
@@ -550,7 +562,11 @@ export function buildAchievementContext(game: GameState): AchievementContext {
 
   const matches = deduplicatedMatches(game)
   const seasons = allSeasons(game)
+  const predictionCount = (value: number | undefined) =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
   return {
+    predictionSweeps: predictionCount(game.predictions?.stats?.threeOfThreeCount),
+    predictionPerfectSweeps: predictionCount(game.predictions?.stats?.perfectSweepCount),
     peakCleared: Math.max(0, Math.floor(game.pve?.peak?.cleared ?? 0)),
     legendWins,
     classicLegendWins,
@@ -861,6 +877,44 @@ const BASE_ACHIEVEMENTS: readonly AchievementDef[] = [
     unit: '球',
     reward: { ceilingBonus: ACHIEVEMENT_CEILING_BONUSES.feat_five_goals_player },
     progressOf: (ctx) => ctx.match.maxPlayerGoals,
+  },
+
+  // Daily predictions
+  {
+    id: PREDICTION_ACHIEVEMENT_FIRST_SWEEP,
+    minSeason: MATCH_PREDICTION_MIN_SEASON,
+    category: 'honors',
+    title: '预言新星',
+    desc: '首次在每日赛事预测中达成单期 3 场胜平负全中（三串一）',
+    target: 1,
+    unit: '次',
+    reward: { shopPoints: 30 },
+    progressOf: (ctx) => ctx.predictionSweeps,
+  },
+  {
+    id: PREDICTION_ACHIEVEMENT_MASTER_SWEEP,
+    minSeason: MATCH_PREDICTION_MIN_SEASON,
+    category: 'honors',
+    title: '神机妙算',
+    desc: `累计达成 ${PREDICTION_MASTER_SWEEP_TARGET} 次单期 3 场胜平负全中`,
+    target: PREDICTION_MASTER_SWEEP_TARGET,
+    unit: '次',
+    reward: { clubTitle: PREDICTION_TITLE_MASTER },
+    progressOf: (ctx) => ctx.predictionSweeps,
+  },
+  {
+    id: PREDICTION_ACHIEVEMENT_PERFECT_SWEEP,
+    minSeason: MATCH_PREDICTION_MIN_SEASON,
+    category: 'honors',
+    title: '绿茵预言家',
+    desc: '单期达成 3 场胜平负 + 3 场总进球区间全中（6/6 完美预言）',
+    target: 1,
+    unit: '次',
+    reward: {
+      clubTitle: PREDICTION_TITLE_PROPHET,
+      youthEliteGuidanceTickets: 1,
+    },
+    progressOf: (ctx) => ctx.predictionPerfectSweeps,
   },
 
   /* ===================== 隐藏高难挑战成就（47 项，奖励待后续配置） ===================== */
@@ -1542,13 +1596,18 @@ function bestAchievementProgress(ctx: AchievementContext, def: AchievementDef, s
   return Math.max(progressValue(def.progressOf(ctx)), progressValue(state?.bestProgress?.[def.id]))
 }
 
-/** 持久化最高进度与解锁时间，防止战报裁剪、换季或球员离队后纪录下降。不改领取状态。 */
+function achievementAvailable(game: GameState, def: AchievementDef): boolean {
+  return !def.minSeason || (game.world?.seasonIndex ?? game.season?.index ?? 1) >= def.minSeason
+}
+
+/** Persist best progress and unlock dates independently of reward claims. */
 export function syncUnlockedAchievements(game: GameState, now = Date.now()): boolean {
   const state = game.achievements
   if (!state) return false
   const ctx = buildAchievementContext(game)
   let changed = false
   for (const def of ACHIEVEMENTS) {
+    if (!achievementAvailable(game, def)) continue
     changed = syncAchievementProgress(state, def, def.progressOf(ctx), now, achievementTarget(def, ctx)) || changed
   }
   return changed
@@ -1558,6 +1617,8 @@ function defaultAIContext(state: AIClubState, team?: Pick<AITeam, 'players'>, se
   const openFacilities = availableFacilityIds(seasonIndex)
   const levels = openFacilities.map((id) => facilityLevel(state.economy[id] ?? 1))
   return {
+    predictionSweeps: 0,
+    predictionPerfectSweeps: 0,
     peakCleared: 0,
     legendWins: 0,
     classicLegendWins: 0,
@@ -1763,7 +1824,7 @@ export function evaluateAchievements(game: GameState): AchievementItemView[] {
   const claimedMap = game.achievements?.claimed ?? {}
   const unlockedMap = game.achievements?.unlocked ?? {}
   const ctx = buildAchievementContext(game)
-  return ACHIEVEMENTS.map((def) => {
+  return ACHIEVEMENTS.filter(def => achievementAvailable(game, def)).map((def) => {
     const target = achievementTarget(def, ctx)
     const desc = achievementDesc(def, ctx)
     const best = bestAchievementProgress(ctx, def, game.achievements)
@@ -1879,7 +1940,7 @@ export function publicAchievementSummary(game: GameState): AchievementSummary {
 export function claimableAchievementCount(game: GameState): number {
   const claimedMap = game.achievements?.claimed ?? {}
   const unlockedMap = game.achievements?.unlocked ?? {}
-  const rewardDefs = ACHIEVEMENTS.filter((def) => hasAchievementReward(def.reward) && !claimedMap[def.id])
+  const rewardDefs = ACHIEVEMENTS.filter((def) => achievementAvailable(game, def) && hasAchievementReward(def.reward) && !claimedMap[def.id])
   if (rewardDefs.length === 0) return 0
   const ctx = buildAchievementContext(game)
   let count = 0
@@ -1958,7 +2019,7 @@ function claimAchievements(game: GameState, defs: readonly AchievementDef[], now
 /** 领取单个已解锁但尚未领取的成就奖励。 */
 export function claimAchievement(game: GameState, id: string, now = Date.now()): AchievementClaimResult {
   const def = ACHIEVEMENT_BY_ID.get(id)
-  if (!def) return { ok: false, error: '找不到该成就' }
+  if (!def || !achievementAvailable(game, def)) return { ok: false, error: '找不到该成就' }
   if (game.achievements?.claimed?.[id]) return { ok: false, error: '该成就奖励已经领取过了' }
   if (!hasAchievementReward(def.reward)) return { ok: false, error: '纯荣誉纪录，无需领取' }
   ensureAchievements(game, now)
@@ -1972,5 +2033,5 @@ export function claimAllAchievements(game: GameState, now = Date.now()): Achieve
   ensureAchievements(game, now)
   const state = game.achievements!
   return claimAchievements(game, ACHIEVEMENTS.filter(def =>
-    state.unlocked?.[def.id] !== undefined && !state.claimed[def.id] && hasAchievementReward(def.reward)), now)
+    achievementAvailable(game, def) && state.unlocked?.[def.id] !== undefined && !state.claimed[def.id] && hasAchievementReward(def.reward)), now)
 }

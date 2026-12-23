@@ -2,6 +2,7 @@ import type { Chemistry, GameState, Lineup, MatchContext, MatchRecord, MatchTeam
 import { chemistryBondSnapshot, chemistrySnapshot, inferPlayerPrimaryRole, sanitizeChemistryLocks } from '../chemistry.ts'
 import { isPositionComplexUnlocked, positionComplexSnapshot, settlePositionComplex } from '../position-complex.ts'
 import { GAME_DAY_MS } from '../calendar.ts'
+import { findClassicDerby, isRivalryUnlocked, resolveDerbyInfo } from '../rivalry.ts'
 import type { AITeam } from '../types.ts'
 import type { MatchTeamInput } from './types.ts'
 import { FORMATIONS } from '../data/formations.ts'
@@ -25,6 +26,7 @@ import { isFacilityAvailable, matchPerformanceOf } from '../economy.ts'
 import { performanceRating, performanceRoleFor } from './performance.ts'
 import { legendCoachClubId, legendCoachForClub } from '../legend-coaches.ts'
 import { coachBondIdsFor } from '../legend-coach-bond.ts'
+import { staffAwayComposureBonus, staffInjuryDurationMultiplier, staffInjuryRiskMultiplier } from '../club-staff.ts'
 
 // Shared by automatic league fixtures and AI matches, not by saved replays or PES.
 const ABSTRACT_MATCH_BALANCE = {
@@ -295,6 +297,9 @@ export function simulateAIvsAIState(
     rulesVersion: 2,
     ...ABSTRACT_MATCH_BALANCE,
   })
+  if (isRivalryUnlocked(seasonIndex ?? 0) && findClassicDerby(home, away)) {
+    for (const team of engine.state.teams) team.derby = true
+  }
   prepareMatchInjuries(engine.state, injuries, now)
   return engine.simulate()
 }
@@ -507,6 +512,13 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
     },
   )
   playerInput.autoSubs = structuredClone(prepared.autoSubs ?? game.autoSubs ?? emptyAutoSubs())
+  // Freeze staff effects for this match.
+  const assistantAwayBonus = context.homeAway === 'away' && (context.isLeague || context.mode === 'cup') ? staffAwayComposureBonus(game) : 0
+  if (assistantAwayBonus > 0) playerInput.awayComposureBonus = assistantAwayBonus
+  const staffRisk = staffInjuryRiskMultiplier(game)
+  if (staffRisk !== 1) playerInput.injuryRiskMultiplier = staffRisk
+  const staffDuration = staffInjuryDurationMultiplier(game)
+  if (staffDuration !== 1) playerInput.injuryDurationMultiplier = staffDuration
   // 对手是电脑球队：体能低于 80 的先休息，并按俱乐部战术室阶段（或阵容强度估算）计算战术熟练度。
   const aiClubTactics = game.aiClubs?.[ai.id]?.economy.tactics
   const aiInjured = new Set(
@@ -546,6 +558,7 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
       if (aiComplex) aiInput.positionComplex = aiComplex
     }
   }
+  const derby = context.isLeague && resolveDerbyInfo(game, context.opponentId)
   if (rulesVersion === undefined) {
     const pes = new PesEngine({
       seed: context.seed,
@@ -559,6 +572,7 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
       offside: context.offside ?? false,
       noInjuries: context.noInjuries ?? challenge,
     })
+    if (derby) for (const team of pes.state.teams) team.derby = true
     if (!challenge && !context.noInjuries) prepareMatchInjuries(pes.state, game.injuries, now)
     return pes
   }
@@ -575,6 +589,7 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
     ...ABSTRACT_MATCH_BALANCE,
     ...(rulesVersion === undefined ? {} : { rulesVersion }),
   })
+  if (derby) for (const team of engine.state.teams) team.derby = true
   if (!challenge && !context.noInjuries) prepareMatchInjuries(engine.state, game.injuries, now)
   return engine
 }

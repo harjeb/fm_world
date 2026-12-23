@@ -4,7 +4,7 @@ import { displayClock } from '../../game/match/time.ts'
 import { tacticCommentaryText, type CommentaryTeamNames } from '../../game/match/commentary.ts'
 import { shotPositionText } from '../../game/match/shooting.ts'
 import { formatPlayerMatchDetailLine } from '../../game/match/performance.ts'
-import { buildAssistantDiagnosis, buildMatchPlayerSummaries, buildReview, extractMatchHighlights, type MatchPlayerRatingsSummary, type MatchPlayerSummary } from '../../game/review.ts'
+import { buildAssistantDiagnosisForGame, buildMatchPlayerSummaries, buildReview, extractMatchHighlights, type MatchPlayerRatingsSummary, type MatchPlayerSummary } from '../../game/review.ts'
 import { PLAYER_TEAM_ID } from '../../game/season.ts'
 import { RATING_STOPS, bookTitle, clubLook, clubName, compareRow, crest, distinctKit, emptyState, heatLegend, icon, matchPositionBadge, matchRatingBadge, pageHead, panel, recordResult, resultPill, staffAvatar, styledClubName, tag } from '../components.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
@@ -134,7 +134,7 @@ function renderReplay(record: MatchRecord): string {
 
 function renderAssistantDiagnosis(record: MatchRecord): string {
   if (record.detailDeferred) return ''
-  const list = buildAssistantDiagnosis(record)
+  const list = buildAssistantDiagnosisForGame(record, game)
   if (list.length === 0) return ''
   const cards = list.map((item, idx) => {
     const toneTag = item.tone === 'bad' ? 'bad' : item.tone === 'warn' ? 'warn' : 'good'

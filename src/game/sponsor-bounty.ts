@@ -1,5 +1,5 @@
-import { isYouthTrainee } from './youth.ts'
-import type { GameState, TierId } from './types.ts'
+import { isLoyalHomegrown } from './ffp.ts'
+import type { GameState, MatchRecord, Player, TierId } from './types.ts'
 
 export const SPONSOR_BOUNTY_MIN_SEASON = 7
 export const SPONSOR_BOUNTY_TRIGGER_ROUNDS = [3, 9, 15, 21, 27, 33] as const
@@ -30,7 +30,7 @@ export type SponsorBountyContract = SponsorBountyOffer & {
   startRound: number
   endRound: number
   progress: number
-  /** 仅用于 giant_killer：标记是否在对阵前 6 时输球。 */
+  /** A required unbeaten match or youth appearance was missed. */
   failedEarly?: boolean
   lastProcessedRound: number
   status: 'active' | 'completed' | 'failed'
@@ -112,9 +112,9 @@ const BOUNTY_TEMPLATES: readonly BountyTemplate[] = [
   {
     kind: 'youth_showcase',
     title: '青春风暴',
-    description: '接下来 3 轮联赛累计 2 场保持不败且安排 U21/青训首发',
+    description: '接下来 3 轮联赛每场保持不败，且每场至少 1 名 U21 或本队青训球员出场满 45 分钟',
     windowRounds: 3,
-    target: 2,
+    target: 3,
     difficulty: 'standard',
     rewardWeight: 0.6,
   },
@@ -163,6 +163,11 @@ function currentLeagueRound(game: GameState): number {
   return Math.max(1, game.season.round ?? 1)
 }
 
+function qualifiesForYouthShowcase(game: GameState, player: Player): boolean {
+  const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
+  return (player.age ?? 99) <= 21 || isLoyalHomegrown(player, clubId)
+}
+
 function templateEligible(game: GameState, tpl: BountyTemplate, fromRound: number): boolean {
   const maxRound = Math.max(38, game.season.fixtures.reduce((m, f) => Math.max(m, f.round), 0))
   if (fromRound + tpl.windowRounds - 1 > maxRound) return false
@@ -180,7 +185,7 @@ function templateEligible(game: GameState, tpl: BountyTemplate, fromRound: numbe
     })
   }
   if (tpl.kind === 'youth_showcase') {
-    return game.roster.some((p) => (p.age ?? 99) <= 21 || isYouthTrainee(p))
+    return game.roster.some(p => qualifiesForYouthShowcase(game, p))
   }
   return true
 }
@@ -228,7 +233,10 @@ export function ensureSponsorBountyOffers(game: GameState, completedRound?: numb
   const triggerRound = [...SPONSOR_BOUNTY_TRIGGER_ROUNDS]
     .reverse()
     .find((r) => refRound >= r && refRound <= r + 1)
-  if (!triggerRound) return state.offers
+  if (!triggerRound) {
+    state.offers = []
+    return state.offers
+  }
   if (state.lastOfferedRound === triggerRound) return state.offers
 
   const eligible = BOUNTY_TEMPLATES.filter((tpl) => templateEligible(game, tpl, refRound))
@@ -264,7 +272,7 @@ export function acceptSponsorBounty(
   if (state.active) {
     return { ok: false, error: '当前已有执行中的赞助商悬赏合约。' }
   }
-  const offer = state.offers.find((item) => item.id === offerId)
+  const offer = ensureSponsorBountyOffers(game).find((item) => item.id === offerId)
   if (!offer) {
     return { ok: false, error: '该悬赏邀约已失效或不存在。' }
   }
@@ -296,9 +304,14 @@ export type SponsorBountyRoundEvent = {
   failed?: SponsorBountyContract
 }
 
-function playerUsedYouthInLineup(game: GameState): boolean {
-  const starterIds = new Set((game.lineup?.starters ?? []).map((s) => s.playerId))
-  return game.roster.some((p) => starterIds.has(p.id) && ((p.age ?? 99) <= 21 || isYouthTrainee(p)))
+function youthPlayedHalf(game: GameState, isHome: boolean, stats?: MatchRecord['playerStats']): boolean {
+  const side = isHome ? 'home' : 'away'
+  return !!stats?.some(stat => {
+    if (stat.side !== side || !(stat.minutes >= 45)) return false
+    const id = stat.sourceId ?? stat.playerId.replace(/^(home|away):/, '')
+    const player = game.roster.find(p => p.id === id)
+    return player && qualifiesForYouthShowcase(game, player)
+  })
 }
 
 /**
@@ -312,6 +325,7 @@ export function advanceSponsorBountyOnRound(
     scored: number
     conceded: number
     isHome: boolean
+    stats?: MatchRecord['playerStats']
     opponentRank: number | null
     onReward?: (gold: number, fans: number) => void
   },
@@ -342,7 +356,8 @@ export function advanceSponsorBountyOnRound(
         if (!input.isHome && won) active.progress += 1
         break
       case 'youth_showcase':
-        if (unbeaten && playerUsedYouthInLineup(game)) active.progress += 1
+        if (unbeaten && youthPlayedHalf(game, input.isHome, input.stats)) active.progress += 1
+        else active.failedEarly = true
         break
       case 'giant_killer':
         if (input.opponentRank !== null && input.opponentRank <= 6) {

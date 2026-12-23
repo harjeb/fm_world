@@ -1661,6 +1661,7 @@ export type MatchInstruction = {
 }
 
 export type Fixture = {
+  derbyLabel?: string
   formations?: [string, string]
   round: number
   homeId: string
@@ -2329,6 +2330,7 @@ export type GameState = {
   hallOfFame?: ClubHallOfFame
   /** S7 宿敌与德比战关系列表（最多 3 个活跃宿敌）。 */
   rivalries?: import('./rivalry.ts').ClubRivalry[]
+  rivalryLedger?: import('./rivalry.ts').RivalryLedger
   /** S7 赞助商短期悬赏状态（当前邀约、进行中合约与历史记录）。 */
   sponsorBounty?: import('./sponsor-bounty.ts').SponsorBountyState
   /** S7 俱乐部教练组 / 助教团（4 大幕后席位与赛季候选市场）。 */

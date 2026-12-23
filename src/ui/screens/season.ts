@@ -1,4 +1,5 @@
 import { scoutPreview, seasonHonoursPanel } from '../season-features.ts'
+import { resolveDerbyInfo, rivalryH2HSummary, rivalryReasonLabel, type DerbyMatchInfo } from '../../game/rivalry.ts'
 import { PLAYER_TEAM_ID, currentRoundFixtures, inPostseason, matchdayCountdown, nextMatchCountdown, nextSeasonCountdown, playerFixture, roundKickoffAt, teamName } from '../../game/season.ts'
 import { computeTeamRankTrend } from '../../game/standings-history.ts'
 import { division2ZoneCount, hasDualD1, promotionSpotCount, worldDivisionLabel } from '../../game/world.ts'
@@ -40,15 +41,22 @@ type MyFixtureRow = {
   roundLabel: string
   home: boolean
   opponent: string
+  derby: DerbyMatchInfo | null
   played: boolean
   score?: { home: number; away: number }
   environment?: MatchEnvironment
+}
+
+function derbyForecastHtml(derby: DerbyMatchInfo | null): string {
+  if (!derby) return ''
+  return `<div class="derby-fixture-meta"><span class="derby-badge is-sm" title="${esc(`${derby.heatLabel} · ${rivalryReasonLabel(derby.reason)}`)}">🔥 ${esc(derby.label)}</span>${tag(esc(derby.heatLabel), derby.heat >= 3 ? 'bad' : 'gold')}<span class="muted small">历史交锋 ${esc(rivalryH2HSummary(derby.record))}</span></div>`
 }
 
 /** 我的联赛赛程：开赛时间跟赛季日历走，不受杯赛加赛影响。 */
 function myLeagueFixtures(): MyFixtureRow[] {
   return game.season.fixtures.filter((fixture) => fixture.isPlayer).map((fixture) => {
     const home = fixture.homeId === PLAYER_TEAM_ID
+    const opponent = home ? fixture.awayId : fixture.homeId
     return {
       key: `league-${fixture.round}`,
       kickoffAt: roundKickoffAt(game, fixture.round),
@@ -56,7 +64,8 @@ function myLeagueFixtures(): MyFixtureRow[] {
       competitionTone: '',
       roundLabel: `第 ${fixture.round} 轮`,
       home,
-      opponent: home ? fixture.awayId : fixture.homeId,
+      opponent,
+      derby: resolveDerbyInfo(game, opponent),
       played: fixture.played,
       score: fixture.score,
       environment: leagueRoundEnvironment(game.season, fixture.round),
@@ -75,6 +84,7 @@ function myCupFixtures(): MyFixtureRow[] {
       .filter((fixture) => fixture.homeId === ownId || fixture.awayId === ownId)
       .map((fixture) => {
         const home = fixture.homeId === ownId
+        const opponent = home ? fixture.awayId : fixture.homeId
         return {
           key: fixture.id,
           kickoffAt: Number.isFinite(fixture.kickoffAt) ? fixture.kickoffAt : cup.dates[round.round - 1] ?? 0,
@@ -82,7 +92,8 @@ function myCupFixtures(): MyFixtureRow[] {
           competitionTone: 'info',
           roundLabel: seasonCupRoundLabel(cup, round),
           home,
-          opponent: home ? fixture.awayId : fixture.homeId,
+          opponent,
+          derby: resolveDerbyInfo(game, opponent),
           played: fixture.played,
           score: fixture.score,
           environment: seasonCupRoundEnvironment(cup, round.round),
@@ -111,10 +122,19 @@ function myFixtures(): string {
       <td class="num-text dim">${esc(kickoffTimeLabel(fixture.kickoffAt))}</td>
       <td>${tag(esc(fixture.competition), fixture.competitionTone)} <small class="muted">${esc(fixture.roundLabel)}</small>${fixture.environment ? `<br>${fixtureEnvironmentIcons(fixture.environment)}` : ''}</td>
       <td class="dim">${fixture.home ? '主' : '客'}</td>
-      <td>${clubName(fixture.opponent)}</td>
+      <td>${clubName(fixture.opponent)}${derbyForecastHtml(fixture.derby)}</td>
       <td class="num">${result || '<span class="muted small">未赛</span>'}</td>
     </tr>`
   }).join('')}</tbody></table></div>`
+}
+
+function scheduleFixtureRow(item: Parameters<typeof fixtureRow>[0], environment?: MatchEnvironment): string {
+  const row = fixtureRow(item, { environment })
+  if (!item.isPlayer) return row
+  const opponentId = item.homeId === PLAYER_TEAM_ID ? item.awayId : item.homeId
+  const derby = resolveDerbyInfo(game, opponentId)
+  if (!derby) return row
+  return `<div class="derby-fixture-wrap">${row}${derbyForecastHtml(derby)}</div>`
 }
 
 function myRankTrendPanel(divisionLabel: string): string {
@@ -186,7 +206,7 @@ export function renderSeason(): string {
     <div class="grid season-grid">
       ${panel('积分榜', leagueTable(season.table, { tier: season.tier, ...worldLeagueZones(game.world), fixtures: season.fixtures, ratings: clubRatings(game) }), { flush: true })}
       <div class="dash-col">
-        ${panel(`第 ${viewRound} 轮赛程`, `<div class="fx-list">${roundFixtures.map((item) => fixtureRow(item, { environment: leagueRoundEnvironment(game.season, viewRound) })).join('') || emptyState('本轮没有比赛。')}</div>
+        ${panel(`第 ${viewRound} 轮赛程`, `<div class="fx-list">${roundFixtures.map((item) => scheduleFixtureRow(item, leagueRoundEnvironment(game.season, viewRound))).join('') || emptyState('本轮没有比赛。')}</div>
           ${viewRound === season.round && !fixture && !season.finished ? '<p class="hint pad">本轮没有你的比赛，等待服务器结算。</p>' : ''}`, {
           flush: true,
           aside: `<div class="pager-inline">

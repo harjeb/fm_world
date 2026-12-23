@@ -106,6 +106,7 @@ export function renderYouth(): string {
             </div>
             <p class="youth-region-desc">${esc(r.summary)}</p>
             <div class="youth-region-bias">${esc(r.positionBias)}</div>
+            <div class="youth-region-bias">${esc(r.attributeBias)}</div>
             <div class="youth-region-foot">${selected
               ? '<span class="muted small">已生效于下期招募与刷新</span>'
               : `<button type="button" class="btn small primary" data-action="youth-scout-region" data-region="${esc(id)}">${switchCost === 0 ? '免费派驻' : `切换（${switchCost.toLocaleString()}）`}</button>`}

@@ -1,9 +1,10 @@
-import type { EconomyState, FacilityId, GameState, TierId } from './types.ts'
+import type { EconomyState, FacilityId, GameState, MatchRecord, TierId } from './types.ts'
 import { opponentRankShare } from './club-rating.ts'
 import { checkFacilityBudget, spendFacilityBudget } from './board-budget.ts'
 import { computeRoundIncomeWithholding, ensureFfpState, evaluateClubFfp, isFfpActive, type FfpEvaluation } from './ffp.ts'
 import { observeYouthFacility } from './youth.ts'
 import { evaluateSeasonEndRivalries, recordRivalryMatchResult } from './rivalry.ts'
+import { settleStaffSeasonSalaries } from './club-staff.ts'
 import { advanceSponsorBountyOnRound } from './sponsor-bounty.ts'
 export type { EconomyState, FacilityId } from './types.ts'
 
@@ -433,7 +434,7 @@ export function awardSeasonPrize(game: GameState): number {
 }
 
 /** Call once for each completed round, in increasing order. Skipped rounds are not paid retroactively. */
-export function awardRoundIncome(game: GameState, round: number, ffpEvaluationOverride?: FfpEvaluation): number {
+export function awardRoundIncome(game: GameState, round: number, ffpEvaluationOverride?: FfpEvaluation, stats?: MatchRecord['playerStats']): number {
   const economy = economyOf(game)
   const seasonIndex = game.world?.seasonIndex ?? game.season.index
   if (!validEconomy(economy, seasonIndex) || !whole(round, 1, Number.MAX_SAFE_INTEGER) || round <= economy.lastIncomeRound) return 0
@@ -491,6 +492,7 @@ export function awardRoundIncome(game: GameState, round: number, ffpEvaluationOv
     const oppIdx = opponentId ? game.season.table.findIndex((r) => r.teamId === opponentId) : -1
     advanceSponsorBountyOnRound(game, {
       round,
+      stats: stats ?? (fixture.matchId ? game.matchHistory.find(m => m.id === fixture.matchId)?.playerStats : undefined),
       scored,
       conceded,
       isHome,
@@ -501,6 +503,7 @@ export function awardRoundIncome(game: GameState, round: number, ffpEvaluationOv
       },
     })
   }
+  settleStaffSeasonSalaries(game, seasonIndex)
   return netIncome
 }
 

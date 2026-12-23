@@ -7,7 +7,7 @@ import { NATURAL_STAR_POSITIONS } from './data/natural-star-positions.ts'
 import { createPlayerFromSeed, seedById } from './data/players.ts'
 import { mainDetailedPosition, POSITION_LINE_OF } from './detailed-positions.ts'
 import { activeFacilityStage, analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from './economy.ts'
-import { staffScoutingTimeMultiplier } from './club-staff.ts'
+import { staffScoutPrecisionMultiplier, staffScoutingTimeMultiplier } from './club-staff.ts'
 import { hiddenPotentialSummary, personalHiddenCeilingsOf, type HiddenPotentialSummary } from './hidden-ceilings.ts'
 import { basePlayerMarketValue } from './pricing.ts'
 import { initialDisplayCA } from './rating.ts'
@@ -88,6 +88,25 @@ export const SCOUT_LEVELS: readonly ScoutLevelConfig[] = [
 export function effectiveScoutFee(game: Pick<GameState, 'economy' | 'season'>, baseFee: number): number {
   const scale = analyticsScoutFeeScale(activeFacilityStage(game, 'analytics'))
   return scale === 1 ? baseFee : Math.round((baseFee * scale) / 100) * 100
+}
+
+/** Apply the scouting precision bonus to non-exact reports. */
+export function staffAdjustedScoutConfig(
+  game: Pick<GameState, 'staff' | 'season' | 'world'>,
+  config: ScoutLevelConfig,
+): ScoutLevelConfig {
+  const precision = staffScoutPrecisionMultiplier(game)
+  if (precision >= 1) return config
+  const shrinkError = (error: number | null): number | null => {
+    if (error === null || error <= 0) return error
+    return Math.max(1, Math.round(error * precision))
+  }
+  return {
+    ...config,
+    maxError: config.maxError > 0 ? config.maxError * precision : config.maxError,
+    peakCaError: config.peakCaError > 0 ? Math.max(1, Math.round(config.peakCaError * precision)) : config.peakCaError,
+    ceilingError: shrinkError(config.ceilingError),
+  }
 }
 
 export function formatScoutDuration(minutes: number): string {
@@ -493,10 +512,11 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
   if (!Number.isSafeInteger(economy.balance) || economy.balance < fee) return fail('余额不足或无效')
   const snapshot = ALL_ATTRIBUTES.map(key => player.attrs[key])
   const seedKey = JSON.stringify([player.id, target.source, clubId ?? null, config.level, player.version ?? 0, isGk, snapshot])
+  const effectiveConfig = staffAdjustedScoutConfig(game, config)
   const rng = derivedRng(game.seed, seedKey)
-  const estimatedAttrs = buildScoutEstimatedAttrs(player, isGk, config, rng)
+  const estimatedAttrs = buildScoutEstimatedAttrs(player, isGk, effectiveConfig, rng)
   const ceilingRng = derivedRng(game.seed, `${seedKey}:main-ceilings`)
-  const mainCeilings = buildScoutMainCeilings(player, isGk, config, ceilingRng)
+  const mainCeilings = buildScoutMainCeilings(player, isGk, effectiveConfig, ceilingRng)
   const ledger = game as GameState & { scoutReportSeq?: number }
   const sequence = Number.isSafeInteger(ledger.scoutReportSeq) && (ledger.scoutReportSeq ?? 0) >= 0 ? ledger.scoutReportSeq! + 1 : 1
   if (!Number.isSafeInteger(sequence)) return fail('球探报告编号已耗尽')
@@ -642,13 +662,14 @@ export function startScoutExpedition(
     picked.push(poolCopy.splice(chosenIdx, 1)[0])
   }
 
+  const effectiveScoutConfig = staffAdjustedScoutConfig(game, scoutConfig)
   const candidates: ScoutExpeditionCandidate[] = picked.map((raw) => {
     const base = untrainedPlayer(raw)
     const isGk = base.positions.GK > 0
     const snapshot = ALL_ATTRIBUTES.map((key) => base.attrs[key])
     const seedKey = JSON.stringify([base.id, 'expedition', expConfig.level, isGk, snapshot])
-    const estimatedAttrs = buildScoutEstimatedAttrs(base, isGk, scoutConfig, derivedRng(game.seed, seedKey))
-    const mainCeilings = buildScoutMainCeilings(base, isGk, scoutConfig, derivedRng(game.seed, `${seedKey}:main-ceilings`))
+    const estimatedAttrs = buildScoutEstimatedAttrs(base, isGk, effectiveScoutConfig, derivedRng(game.seed, seedKey))
+    const mainCeilings = buildScoutMainCeilings(base, isGk, effectiveScoutConfig, derivedRng(game.seed, `${seedKey}:main-ceilings`))
     const hiddenPotential = hiddenPotentialSummary(base, { includeLimits: scoutConfig.level >= 3 })
     const primaryDetailedPosition = mainDetailedPosition(base) ?? mainDetailedPosition(raw)
     return {

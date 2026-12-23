@@ -1,5 +1,6 @@
 import { aiRecruitmentAvailable, type AITeamAvailability } from './ai-competitiveness.ts'
 import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
+import { isTycoonActive, tycoonWeakestPositions } from './ai-tycoon.ts'
 import { aiCommittedFunds, type AITransferCommitment } from './ai-transfer-commitments.ts'
 import { caOf, PLAYABLE_PROFICIENCY } from './ca.ts'
 import { FORMATIONS } from './data/formations.ts'
@@ -121,6 +122,8 @@ export function aiRecruitmentContext({ team, state, season, tier, settledRound, 
   const getCurrentDepth = () => getDepth(usesPriorities ? getCurrentLong() : current, AI_RECRUITMENT_POLICY.coverageWithBackups)
   const getProjectedDepth = () => getDepth(usesPriorities ? getProjectedLong() : projected, AI_RECRUITMENT_POLICY.coverageWithBackups)
 
+  const tycoonActive = isTycoonActive(state, season)
+  const tycoonFocusPositions: string[] = tycoonActive ? tycoonWeakestPositions(projected) : []
   const committedFunds = aiCommittedFunds(commitments)
   const ordinaryBuysLeft = aiBuysLeft(state, season, commitments.length, { round, day, reserve: true, ignoreDaily: ignoreDailyLimit })
   const fillsStarting = (player: Player) => isAvailable(player) && getProjectedStarting().improves(player)
@@ -160,6 +163,7 @@ export function aiRecruitmentContext({ team, state, season, tier, settledRound, 
   return {
     team, tier: clubTier, usesPriorities, availabilityKnown, settledRoundKnown: roundKnown, settledRound: round,
     season, balance: state.economy.balance, seasonTargetCap: state.ffp?.seasonTargetCap,
+    tycoonActive, tycoonFocusPositions,
     current, projected, projectedIds, saleCredits, activeReplacementPositions,
     get projectedAvailable() { return getProjectedAvailable() },
     isAvailable,
@@ -217,13 +221,24 @@ export function rankAIRecruitmentCandidates<T extends Candidate>(context: Recrui
     ? context.projected.reduce((sum, player) => sum + caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0), 0) / context.projected.length
     : AI_FILL_MIN_CA
   const backupMinCa = Math.min(AI_FILL_MIN_CA, Math.max(150, Math.round(squadAvgBaseCa - 45)))
+  const focusWeakest = new Map<string, number>()
+  if (context.tycoonActive) {
+    for (const player of context.projected) {
+      const pos = primaryPosition(player)
+      const baseCa = caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0)
+      const prev = focusWeakest.get(pos)
+      if (prev === undefined || baseCa < prev) focusWeakest.set(pos, baseCa)
+    }
+  }
   return candidates.flatMap((candidate): { candidate: T; priority?: AIRecruitmentPriority; improvement: number }[] => {
     const { player, ca } = candidate
     if (context.projectedIds.has(player.id)) return []
     if (!context.usesPriorities) return [{ candidate, improvement: ca }]
     const isStar = Boolean(player.starKey || (player.era && player.era !== 'random'))
-    const matchesReplacementPos = context.activeReplacementPositions.has(primaryPosition(player))
-    const qualityScore = Math.round(ca) + (isStar ? 18 : 0) + (matchesReplacementPos ? 14 : 0)
+    const position = primaryPosition(player)
+    const tycoonFocus = context.tycoonActive && context.tycoonFocusPositions.includes(position)
+    const matchesReplacementPos = context.activeReplacementPositions.has(position)
+    const qualityScore = Math.round(ca) + (isStar ? 18 : 0) + (matchesReplacementPos ? 14 : 0) + (tycoonFocus ? 20 : 0)
     if (context.fillsStarting(player)) return [{ candidate, priority: 'starter', improvement: qualityScore }]
     if (context.currentStarting.improves(player) && context.projectedStarting.missing < context.currentStarting.missing) return []
     if (context.isAvailable(player, true) && context.depth.improves(player) && !isFinishedLowYouth(player, ca) && ca >= backupMinCa) {
@@ -240,13 +255,20 @@ export function rankAIRecruitmentCandidates<T extends Candidate>(context: Recrui
     const matching = starters.filter(slot => (player.positions.GK > 0) === (slot.position === 'GK')
       && detailedPositionValue(player, slot.position) >= PLAYABLE_PROFICIENCY)
     const upgrade = Math.max(0, ...matching.map(slot => ca - slot.ca))
+    const tycoonFocusUpgrade = tycoonFocus
+      && ca >= AI_FILL_MIN_CA
+      && ca > (focusWeakest.get(position) ?? 0) + 1
     const richUpgradeOk = ambitiousRich && isStar && ca >= 235 && matching.some(slot =>
       (ca >= 245 && ca - slot.ca >= 3)
       || (!slot.star && ca >= slot.ca - 3)
       || (ca >= 245 && slot.age >= 29 && (player.age ?? 24) <= 26 && ca >= slot.ca - 3))
-    if (!richUpgradeOk && upgrade < Math.max(AI_RECRUITMENT_POLICY.minimumUpgradeCa, ca * AI_RECRUITMENT_POLICY.minimumUpgradeRatio)) return []
+    if (!richUpgradeOk && !tycoonFocusUpgrade && upgrade < Math.max(AI_RECRUITMENT_POLICY.minimumUpgradeCa, ca * AI_RECRUITMENT_POLICY.minimumUpgradeRatio)) return []
     const eliteStarBonus = isStar && ca >= 260 ? Math.round((ca - 250) * 0.6) : 0
-    return [{ candidate, priority: 'upgrade', improvement: Math.max(upgrade, richUpgradeOk ? 4 : 0) + eliteStarBonus }]
+    return [{ candidate, priority: 'upgrade', improvement: Math.max(upgrade, richUpgradeOk ? 4 : 0, tycoonFocusUpgrade ? 3 : 0) + eliteStarBonus + (tycoonFocus ? 15 : 0) }]
   }).sort((a, b) => (a.priority && b.priority ? priorityOrder[a.priority] - priorityOrder[b.priority] : 0)
+    || (context.tycoonActive
+      ? Number(!context.tycoonFocusPositions.includes(primaryPosition(a.candidate.player)))
+        - Number(!context.tycoonFocusPositions.includes(primaryPosition(b.candidate.player)))
+      : 0)
     || b.improvement - a.improvement || a.candidate.price - b.candidate.price || a.candidate.player.id.localeCompare(b.candidate.player.id))
 }

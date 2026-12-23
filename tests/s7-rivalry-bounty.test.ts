@@ -13,7 +13,7 @@ import {
   declineSponsorBounty,
   ensureSponsorBountyOffers,
 } from '../src/game/sponsor-bounty.ts'
-import type { GameState } from '../src/game/types.ts'
+import type { GameState, PlayerMatchStats } from '../src/game/types.ts'
 
 function makeS7Game(seed = 202607, clubName = '皇家马德里'): GameState {
   const game = createWorldGame(seed, undefined, clubName)
@@ -111,17 +111,36 @@ describe('S7 Rivalry & Derby system', () => {
     expect(derbyAfter?.record).toEqual({ wins: 1, draws: 0, losses: 0 })
   })
 
-  it('creates a title-race rivalry at season end when finishing top-4 within 6 points', () => {
+  it('creates a title-race rivalry only after two consecutive top-4 seasons within 6 points', () => {
     const game = makeS7Game(1004, '银河联')
+    const opponentId = game.aiTeams[0].id
     game.season.finished = true
     game.season.table = [
       { teamId: 'player', played: 38, won: 26, drawn: 6, lost: 6, gf: 75, ga: 30, points: 84 },
-      { teamId: game.aiTeams[0].id, played: 38, won: 25, drawn: 6, lost: 7, gf: 70, ga: 32, points: 81 },
+      { teamId: opponentId, played: 38, won: 25, drawn: 6, lost: 7, gf: 70, ga: 32, points: 81 },
       { teamId: game.aiTeams[1].id, played: 38, won: 20, drawn: 8, lost: 10, gf: 58, ga: 40, points: 68 },
     ]
+    // A single top-4 season no longer creates a title-race rivalry.
+    expect(evaluateSeasonEndRivalries(game)).toEqual([])
+
+    const previous = structuredClone(game.season)
+    previous.index = 6
+    previous.table = [
+      { teamId: 'player', played: 38, won: 25, drawn: 6, lost: 7, gf: 72, ga: 31, points: 81 },
+      { teamId: opponentId, played: 38, won: 24, drawn: 6, lost: 8, gf: 68, ga: 34, points: 78 },
+      { teamId: game.aiTeams[1].id, played: 38, won: 19, drawn: 8, lost: 11, gf: 56, ga: 42, points: 65 },
+    ]
+    game.seasonHistory = [previous]
     const created = evaluateSeasonEndRivalries(game)
     expect(created.length).toBe(1)
     expect(created[0].reason).toBe('title_race')
+    expect(created[0].titleRaceSeasons?.map((item) => item.seasonIndex)).toEqual([6, 7])
+
+    // Idempotent: re-evaluating the same season does not inflate heat or duplicate history.
+    const heat = created[0].heat
+    evaluateSeasonEndRivalries(game)
+    expect(created[0].heat).toBe(heat)
+    expect(created[0].titleRaceSeasons).toHaveLength(2)
   })
 })
 
@@ -138,6 +157,39 @@ describe('S7 Sponsor Short-Term Bounties', () => {
     // Idempotent on second call
     const offersAgain = ensureSponsorBountyOffers(game)
     expect(offersAgain).toEqual(offers)
+  })
+
+  it('requires 45 actual minutes on the correct side in all three unbeaten rounds, including promoted graduates', () => {
+    const game = makeS7Game(2010)
+    const player = game.roster[0]
+    player.age = 24
+    player.youthOrigin = { club: game.clubName, enrolledAt: 1, promotedAt: 2, transferAfter: 3, continuousClubLoyalty: true }
+    const start = (round: number) => {
+      game.season.round = round
+      const offers = ensureSponsorBountyOffers(game)
+      const offer = offers[0]
+      Object.assign(offer, { kind: 'youth_showcase', target: 3, windowRounds: 3 })
+      expect(acceptSponsorBounty(game, offer.id).ok).toBe(true)
+    }
+    const play = (round: number, minutes: number, conceded = 0) => {
+      const stats = [
+        { side: 'away', sourceId: player.id, minutes },
+        { side: 'home', sourceId: player.id, minutes: 90 },
+      ] as PlayerMatchStats[]
+      return advanceSponsorBountyOnRound(game, { round, scored: 0, conceded, isHome: false, opponentRank: 4, stats })
+    }
+    start(3)
+    expect(play(3, 44).failed?.status).toBe('failed')
+    start(9)
+    expect(play(9, 45, 1).failed?.status).toBe('failed')
+    start(15)
+    play(15, 45)
+    play(16, 90)
+    expect(play(17, 45).completed?.progress).toBe(3)
+    game.season.round = 21
+    const stale = ensureSponsorBountyOffers(game)[0]
+    game.season.round = 23
+    expect(acceptSponsorBounty(game, stale.id).ok).toBe(false)
   })
 
   it('supports accept, round progress, idempotent payout, and zero-penalty failure', () => {

@@ -1,4 +1,5 @@
 import { analyzeAIDepth } from './ai-depth.ts'
+import { recordBosmanPoaching } from './rivalry.ts'
 import { aiRecruitmentContext } from './ai-recruitment.ts'
 import { checkTransferBudget, checkWageCapForSigning, spendTransferFunds } from './board.ts'
 import { caOf } from './ca.ts'
@@ -731,6 +732,11 @@ export function settleSeasonTransferLedger(input: {
       const buyer = teamById.get(pre.toClubId)
       const source = game.roster.find(p => p.id === pre.playerId)
       if (buyer && source && game.roster.length > MIN_SQUAD) {
+        recordBosmanPoaching(game, {
+          opponentId: buyer.id, opponentName: buyer.name, seasonIndex: nextSeasonIndex,
+          playerId: source.id, playerName: source.name,
+          wasStarter: game.lineup.starters.some(slot => slot.playerId === source.id),
+        })
         archiveDepartingLegend(game, source, 'departed')
         creditFfpRecycledCap(game, source)
         game.roster = game.roster.filter(p => p.id !== pre.playerId)

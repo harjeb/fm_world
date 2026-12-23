@@ -99,6 +99,7 @@ export type SatisfactionState = {
 }
 
 export type SatisfactionMatch = {
+  derby?: boolean
   id: string
   competition: 'league' | 'season-cup' | 'friendly' | 'pve'
   result: 'win' | 'draw' | 'loss'
@@ -413,7 +414,8 @@ export function settleSatisfactionMatch(previous: SatisfactionState, event: Sati
     state.leagueMatchesBySeason![season] = (state.leagueMatchesBySeason![season] ?? 0) + 1
   }
   const weight = played !== null && played > 0 ? 1 : 0.5
-  const delta = event.result === 'win' ? 2 : event.result === 'loss' ? -2 : 0
+  const derby = event.derby && (event.season ?? 0) >= 7
+  const delta = event.result === 'win' ? (derby ? 4 : 2) : event.result === 'loss' ? (derby ? -3 : -2) : 0
   state.factors.results = round(clamp(0.8 * state.factors.results + weight * delta, -8, 8))
 
   const minuteShare = event.participation === 'eligible' && played !== null && available !== null ? played / available : null
