@@ -2,6 +2,7 @@ import type { EconomyState, FacilityId, GameState, TierId } from './types.ts'
 import { opponentRankShare } from './club-rating.ts'
 import { checkFacilityBudget, spendFacilityBudget } from './board-budget.ts'
 import { computeRoundIncomeWithholding, ensureFfpState, evaluateClubFfp, isFfpActive, type FfpEvaluation } from './ffp.ts'
+import { FINANCIAL_WAGE_ARREARS_ROOT, resolveFinancialDistressSatisfaction } from './satisfaction-game.ts'
 import { observeYouthFacility } from './youth.ts'
 export type { EconomyState, FacilityId } from './types.ts'
 
@@ -515,5 +516,6 @@ export function payWageArrears(game: GameState): { ok: boolean; error?: string; 
   if (economy.balance < owed) return { ok: false, error: `余额不足：欠薪 ${owed.toLocaleString()}，还差 ${(owed - economy.balance).toLocaleString()}` }
   economy.balance -= owed
   delete economy.wageArrears
+  resolveFinancialDistressSatisfaction(game, FINANCIAL_WAGE_ARREARS_ROOT)
   return { ok: true, paid: owed }
 }

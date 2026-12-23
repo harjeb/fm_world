@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.5.7'
+export const APP_VERSION = 'v1.5.8'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,32 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.5.8',
+    date: '2026-12-23',
+    headline: '完善欠薪/欠税与球员满意度惩罚、关系破裂罢赛及 80% 强制挂牌机制，并全面升级托管 AI',
+    summary: '欠薪与长期 FFP 欠税现在会快速拉低更衣室满意度并显著影响场上发挥；承诺违约导致关系彻底破裂将触发个人罢赛与 80% 原身价强制挂牌；离线托管 AI 同步升级为 FFP 合规选卡与智能临场执教。',
+    items: [
+      {
+        badge: '财政与更衣室',
+        tone: 'warn',
+        title: '欠薪与 FFP 欠税联动球员满意度与场上能力',
+        desc: '俱乐部欠薪或长期拖欠 FFP 税款会持续拉低全队满意度，满意度跌入不满/危机后球员赛内能力明显下滑；连续多轮拖欠 FFP 税款将耗尽运营现金直至引发欠薪罢工（余额仍不会为负）。还清欠款后更衣室情绪将逐步恢复。',
+      },
+      {
+        badge: '承诺与转会',
+        tone: 'warn',
+        title: '关系彻底破裂触发个人罢赛与 80% 原身价强制挂牌',
+        desc: '若因承诺违约或长期定位不匹配导致球员持续陷入严重不满并激活转会请求，该球员将拒绝出战并自动解除非卖品保护，按原始身价 80% 强制挂牌出售，撤回转会请求前不可取消。签约与续约时请审慎评估定位与承诺。',
+      },
+      {
+        badge: '托管 AI',
+        tone: 'good',
+        title: '离线托管 AI 全面升级',
+        desc: '离线托管球队现在会按 FFP 薪资帽智能选配最强合规球员卡并优先清缴欠款，不再因盲目装配高星卡爆帽；同时升级联赛与杯赛的赛前排阵、体能轮换与临场自动换人策略。',
+      },
+    ],
+  },
   {
     version: 'v1.5.7',
     date: '2026-12-21',

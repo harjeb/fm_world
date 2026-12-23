@@ -13,6 +13,7 @@ import { aiFfpAllowsSigning, breakYouthLoyalty, creditFfpRecycledCap, ffpTransfe
 import { aiAcquisitionCapValue, marketValuation } from './market-valuation.ts'
 import { sanitizeAutoSubPlan, validateAutoSubPlan } from './match/management.ts'
 import { basePlayerMarketValue } from './pricing.ts'
+import { forcedStrikeListingPrice, isPlayerOnRelationshipStrike } from './satisfaction-game.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { archiveDepartingLegend } from './hall-of-fame.ts'
 import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
@@ -88,6 +89,12 @@ export function setPlayerTransferStatus(
   }
   if (isRetiringThisSeason(game, player) && status !== 'not-for-sale') {
     return { ok: false, error: retiringLockReason(player) }
+  }
+  if (isPlayerOnRelationshipStrike(game, playerId)) {
+    const forcedPrice = forcedStrikeListingPrice(player)
+    if (status !== 'listed' || (options?.askingPrice !== undefined && options.askingPrice > forcedPrice)) {
+      return { ok: false, error: `该球员因关系破裂/承诺未兑现正在罢赛并强制按原始身价 80%（${forcedPrice.toLocaleString()}）挂牌，撤回转会申请前不可设为非卖品或抬价` }
+    }
   }
   const prev = player.transferSettings
   player.transferSettings = {

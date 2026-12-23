@@ -60,7 +60,8 @@ export function addAmbitionContribution(
         .filter(entry => (entry.rootId ?? entry.sourceId) === effectiveRoot && entry.originalPoints < 0)
         .reduce((sum, entry) => sum + entry.originalPoints, 0)
     : 0
-  const bounded = points < 0 && effectiveRoot ? Math.max(-15 - rootNegTotal, points) : points
+  const rootNegFloor = effectiveRoot?.startsWith('financial:') ? -30 : -15
+  const bounded = points < 0 && effectiveRoot ? Math.max(rootNegFloor - rootNegTotal, points) : points
   return {
     ledger: {
       ...ledger,
@@ -120,7 +121,7 @@ function totalOf(ledger: AmbitionLedger): number {
     perRoot.set(root, (perRoot.get(root) ?? 0) + value)
   }
   let total = 0
-  for (const value of perRoot.values()) total += Math.max(-15, value)
+  for (const [root, value] of perRoot.entries()) total += Math.max(root.startsWith('financial:') ? -30 : -15, value)
   return round(total)
 }
 

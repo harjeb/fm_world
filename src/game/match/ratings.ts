@@ -21,6 +21,7 @@ import { opponentSide, skillTierMultiplier } from './team.ts'
 import { clamp, progressOf, wideZone } from './pitch.ts'
 import { reserveAuxAttrBonus } from './tactical-counters.ts'
 import { CLASSIC_CUP_REWARD_BOOK_ID, NATIONAL_BOND_ATTRS, NATIONAL_BOND_BASE_BONUS, NATIONAL_BOND_MAX_COMPATRIOTS } from '../data/legend-cup-skill.ts'
+import { satisfactionAttrMultiplier } from '../satisfaction-effects.ts'
 import type { MatchEventContext, MatchPlayerState, MatchSide, MatchState, MatchTeamState } from './types.ts'
 
 const NATIONAL_BOND_ATTR_SET: ReadonlySet<AttrKey> = new Set(NATIONAL_BOND_ATTRS)
@@ -162,6 +163,7 @@ export class MatchRatings {
     const bondedMain = player.coachBond === true && isMainAttr(key, gk)
     let value = effectiveAttr(player.attrs, ratio, player.detailedPosition ? detailedPositionValue(player, player.detailedPosition) : player.positions[player.position], key, gk)
     if (bondedMain) value *= COACH_BOND_ATTR_MULTIPLIER
+    if (player.satisfaction) value *= satisfactionAttrMultiplier(player.satisfaction)
     if (player.side === 'home') {
       const homeTeam = this.stateOf().teams[0]
       if (homeTeam?.stadiumStage && homeTeam.stadiumStage > 0) {

@@ -33,6 +33,7 @@ import { FFP_START_SEASON, aiFfpAllowsSigning, breakYouthLoyalty } from './ffp.t
 import { TIER_RANK, negotiationDemands } from './negotiation.ts'
 import { aiAcquisitionCapValue } from './market-valuation.ts'
 import { wageForPlayer } from './wages.ts'
+import { isPlayerOnRelationshipStrike } from './satisfaction-game.ts'
 import { executePlayerSaleToAI, playerTransferStatusOf, setPlayerTransferStatus } from './transfer-selling.ts'
 import { aiRenewContractsRound, ensureAIClubContracts, runAIBosmanTargetsOnPlayer } from './transfer-contracts-loans.ts'
 import { aiOfferCommitmentId, aiOfferCommitments, commitmentsAheadOfOffer, type AITransferCommitment } from './ai-transfer-commitments.ts'
@@ -519,14 +520,14 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
   const targets = game.roster
     .filter((player) => {
       const status = playerTransferStatusOf(game, player)
+      const onStrike = isPlayerOnRelationshipStrike(game, player.id)
       return !isTsubasaPlayer(player)
         && !isRetiringThisSeason(season, player)
         && !youthTransferBlocked(player, now)
         && !player.loan
         && !(game.training[player.id] && !game.training[player.id].completed)
         && !pendingPlayerIds.has(player.id)
-        && !notForSale.has(player.id)
-        && status !== 'not-for-sale'
+        && (onStrike || (!notForSale.has(player.id) && status !== 'not-for-sale'))
         && status !== 'loan-listed'
         && !(player.unhappy && player.unhappy.until > now)
     })
@@ -535,17 +536,18 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
       const flip = antiFlipCapForPlayer(game, player, val)
       const status = playerTransferStatusOf(game, player)
       const hasTransferRequest = game.satisfaction?.[player.id]?.transferRequest?.status === 'active'
+      const onStrike = isPlayerOnRelationshipStrike(game, player.id)
       const s5Caps = season >= FFP_START_SEASON
       return {
         source: player,
         player: untrainedPlayer(player),
         terms: humanSaleTerms(game, player),
         value: val,
-        ca: caOfPlayer(player) + (status === 'listed' ? 20 : 0) + (hasTransferRequest ? 18 : 0),
+        ca: caOfPlayer(player) + (status === 'listed' ? 20 : 0) + (hasTransferRequest ? 18 : 0) + (onStrike ? 25 : 0),
         status,
         hasTransferRequest,
         maxCap: s5Caps ? Math.min(aiAcquisitionCapValue(player, val), flip.maxAllowed) : Infinity,
-        blockedReason: s5Caps ? flip.blockedReason : null,
+        blockedReason: s5Caps && !onStrike ? flip.blockedReason : null,
       }
     })
     .filter(target => target.value > 0 && !target.blockedReason)

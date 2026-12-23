@@ -7,6 +7,7 @@ import {
   createSatisfaction,
   normalizeSatisfaction,
   openSatisfactionConcern,
+  recomputeSatisfaction,
   resolveSatisfactionConcern,
   SATISFACTION_FATIGUE_REST_CONDITION,
   settleSatisfactionMatch,
@@ -14,6 +15,7 @@ import {
   type SatisfactionMatch,
   type SatisfactionState,
 } from './satisfaction.ts'
+import { markRelationshipRootResolved } from './satisfaction-contributions.ts'
 import { createSeasonGoalPromise, createRenewalPromise, settleRenewalPromise } from './satisfaction-promises.ts'
 import { createReleasePromise, resolveReleasePromise, type ReleaseEvent } from './satisfaction-release.ts'
 import { applyBoardSatisfactionContribution, settleSatisfactionSeasonGoals } from './satisfaction-season.ts'
@@ -599,4 +601,154 @@ export function activeBlockedTransferConcern(game: GameState, playerId: string) 
 export function releaseTermsFromOffer(askingPrice: number): { minGuaranteedFee: number; minUpfrontFee: number; buyerRule: 'any-eligible'; allowLoan: false } {
   const price = Math.max(1, Math.round(askingPrice))
   return { minGuaranteedFee: price, minUpfrontFee: price, buyerRule: 'any-eligible', allowLoan: false }
+}
+
+export const FINANCIAL_WAGE_ARREARS_ROOT = 'financial:wage-arrears'
+export const FINANCIAL_FFP_ARREARS_ROOT = 'financial:ffp-arrears'
+/** 关系彻底破裂触发个人罢赛与 80% 原身价强制挂牌所需的连续危机场次。 */
+export const SATISFACTION_STRIKE_CRITICAL_STREAK = 3
+/** 关系破裂罢赛时的强制挂牌折扣比例（基于球员原始属性身价）。 */
+export const FORCED_STRIKE_LISTING_RATE = 0.8
+
+/** 球员是否已因承诺违约/关系彻底破裂触发个人罢赛（危机状态连续 ≥3 场且已激活转会申请）。 */
+export function isSatisfactionStrike(state: SatisfactionState | undefined): boolean {
+  return Boolean(
+    state
+    && state.version === 1
+    && state.transferRequest?.status === 'active'
+    && state.band === 'critical'
+    && (state.criticalStreak ?? 0) >= SATISFACTION_STRIKE_CRITICAL_STREAK,
+  )
+}
+
+export function isPlayerOnRelationshipStrike(
+  game: Pick<GameState, 'satisfaction'>,
+  playerId: string,
+): boolean {
+  return isSatisfactionStrike(game.satisfaction?.[playerId])
+}
+
+/** 返回当前处于关系破裂罢赛状态的全部球员 ID。 */
+export function relationshipStrikeIds(game: Pick<GameState, 'roster' | 'satisfaction'>): string[] {
+  if (!game.satisfaction || !Array.isArray(game.roster)) return []
+  const ids: string[] = []
+  for (const player of game.roster) {
+    if (isSatisfactionStrike(game.satisfaction[player.id])) ids.push(player.id)
+  }
+  return ids
+}
+
+/** 关系破裂罢赛时的强制挂牌价：原始身价的 80%。 */
+export function forcedStrikeListingPrice(player: Player): number {
+  const base = basePlayerMarketValue(player)
+  if (!(base > 0)) return 0
+  return Math.max(10_000, Math.round(base * FORCED_STRIKE_LISTING_RATE))
+}
+
+/**
+ * 同步关系破裂罢赛球员的俱乐部转会状态：
+ * - 自动解除「非卖品」保护；
+ * - 强制设为挂牌出售，且要价锁定为原始身价的 80%（清除自动拒价下限）。
+ */
+export function enforceRelationshipStrikeStatus(game: GameState): boolean {
+  if (!game.satisfaction || !Array.isArray(game.roster)) return false
+  let changed = false
+  const strikeSet = new Set(relationshipStrikeIds(game))
+  if (strikeSet.size === 0) return false
+  if (game.notForSalePlayerIds?.some(id => strikeSet.has(id))) {
+    const next = game.notForSalePlayerIds.filter(id => !strikeSet.has(id))
+    if (next.length > 0) game.notForSalePlayerIds = next
+    else delete game.notForSalePlayerIds
+    changed = true
+  }
+  for (const player of game.roster) {
+    if (!strikeSet.has(player.id)) continue
+    const price = forcedStrikeListingPrice(player)
+    const cur = player.transferSettings
+    if (
+      cur?.status !== 'listed'
+      || (price > 0 && cur.askingPrice !== price)
+      || cur?.autoRejectBelow !== undefined
+    ) {
+      player.transferSettings = {
+        status: 'listed',
+        ...(price > 0 ? { askingPrice: price } : {}),
+      }
+      changed = true
+    }
+  }
+  return changed
+}
+
+/** 还清欠薪或 FFP 欠税（或降帽合规）后解除对应财政负面事件的未解决锁，允许满意度逐步恢复。 */
+export function resolveFinancialDistressSatisfaction(
+  game: Pick<GameState, 'roster' | 'satisfaction'>,
+  rootId: typeof FINANCIAL_WAGE_ARREARS_ROOT | typeof FINANCIAL_FFP_ARREARS_ROOT,
+): boolean {
+  if (!game.satisfaction || !Array.isArray(game.roster)) return false
+  let changed = false
+  for (const player of game.roster) {
+    const state = game.satisfaction[player.id]
+    if (!state || state.version !== 1) continue
+    const nextLedger = markRelationshipRootResolved(state.ledgers.relationship, rootId)
+    if (nextLedger !== state.ledgers.relationship) {
+      state.ledgers.relationship = nextLedger
+      state.revision++
+      recomputeSatisfaction(state)
+      changed = true
+    }
+  }
+  return changed
+}
+
+/**
+ * 财政违约对全队满意度的每轮冲击：
+ * - 欠薪（wageArrears > 0）：每轮全队关系扣 10 分（未还清前不衰减，可累计至 -30）；
+ * - FFP 欠税且仍超帽（ffpTaxArrears > 0）：每轮全队关系扣 8 分（未还清或未降帽合规前不衰减，可累计至 -30）；
+ * - 欠款清零后自动解除锁定，随后续比赛逐步回暖。
+ */
+export function applyFinancialDistressSatisfaction(
+  game: GameState,
+  input: { season: number; round: number; hasWageArrears: boolean; hasFfpArrears: boolean },
+): boolean {
+  if (!Array.isArray(game.roster) || game.roster.length === 0) return false
+  let changed = false
+  if (input.hasWageArrears || input.hasFfpArrears) {
+    if (ensureSatisfaction(game)) changed = true
+  }
+  const store = game.satisfaction
+  if (!store) return changed
+  if (!input.hasWageArrears) {
+    if (resolveFinancialDistressSatisfaction(game, FINANCIAL_WAGE_ARREARS_ROOT)) changed = true
+  }
+  if (!input.hasFfpArrears) {
+    if (resolveFinancialDistressSatisfaction(game, FINANCIAL_FFP_ARREARS_ROOT)) changed = true
+  }
+  for (const player of game.roster) {
+    const state = store[player.id]
+    if (!state || state.version !== 1) continue
+    if (input.hasWageArrears) {
+      const ok = addRelationshipContribution(state, {
+        sourceId: `financial:wage-arrears:s${input.season}:r${input.round}`,
+        rootId: FINANCIAL_WAGE_ARREARS_ROOT,
+        points: -10,
+        eventId: `financial:wage-arrears:s${input.season}:r${input.round}`,
+        reasonCodes: ['wage-arrears'],
+        resolved: false,
+      })
+      if (ok) changed = true
+    }
+    if (input.hasFfpArrears) {
+      const ok = addRelationshipContribution(state, {
+        sourceId: `financial:ffp-arrears:s${input.season}:r${input.round}`,
+        rootId: FINANCIAL_FFP_ARREARS_ROOT,
+        points: -8,
+        eventId: `financial:ffp-arrears:s${input.season}:r${input.round}`,
+        reasonCodes: ['ffp-arrears'],
+        resolved: false,
+      })
+      if (ok) changed = true
+    }
+  }
+  return changed
 }
