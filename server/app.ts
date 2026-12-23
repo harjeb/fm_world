@@ -192,6 +192,7 @@ import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_LIMIT, CHAT_MENTIO
 import { createChatAssistant, type ChatLlmConfig } from './chat-assistant.ts'
 import { createSuperAiCompleter, type SuperAiCompleter, type SuperAiLlmConfig } from './super-ai-llm.ts'
 import { createSuperAiDirector } from './super-ai.ts'
+import { createAiCoachDirector } from './ai-coach-llm.ts'
 import { SUPER_AI_CHAT_PREFIX, SUPER_AI_DEFAULT_COUNT, SUPER_AI_NAME, superAiChatAccountId } from '../src/game/super-ai.ts'
 import { buildAssistantMatchEvidence } from './chat-assistant-match.ts'
 import { highestPublicCA } from './chat-assistant-public.ts'
@@ -318,6 +319,8 @@ export type AppServerOptions = {
   superAiCount?: number
   /** 测试注入的超级AI 模型调用函数（优先于 superAiLlm）。 */
   superAiCompleter?: SuperAiCompleter
+  /** 是否开启普通 AI 俱乐部主教练 LLM 战术复盘（生产默认开启；单测注入 superAiCompleter 时默认关闭，可显式打开）。 */
+  aiCoachLlmEnabled?: boolean
   /** 测试用前端构建标识；省略时自动从 staticDir/index.html 读取。 */
   buildToken?: string
 }
@@ -358,6 +361,7 @@ export type AppServer = {
   runMarketTick: () => void
   /** 驱动一次超级AI 赛前决策与定时发言检查（运维 / 测试）。 */
   runSuperAiTick: () => Promise<void>
+  runAiCoachTick: () => Promise<number>
   runSuperAiBanter: (complete: SuperAiCompleter) => Promise<number>
   /** 查询某支超级AI 存入 SQLite 的持久化记忆（运维 / 测试）。 */
   listSuperAiMemories: (clubId: string, options?: { counterpartAccountId?: string; limit?: number; minSeason?: number }) => import('./account-store.ts').SuperAiMemoryRecord[]
@@ -1933,11 +1937,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     log: sharedWorld.auctionLog ?? [],
     version: sharedWorld.marketVersion ?? 1,
   }
+  const sharedAiCompleter = options.superAiCompleter ?? createSuperAiCompleter(options.superAiLlm)
   const superAiDirector = createSuperAiDirector({
     sharedWorld,
     market,
     now,
-    completer: options.superAiCompleter ?? createSuperAiCompleter(options.superAiLlm),
+    completer: sharedAiCompleter,
     count: options.superAiCount ?? SUPER_AI_DEFAULT_COUNT,
     isOwned: (clubId) => Boolean(sharedWorld.owners[clubId] && !isVacantSeat(sharedWorld.owners[clubId])),
     ownerInfo: (clubId) => {
@@ -2015,6 +2020,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       sharedTeamsPublicVersion++
       persistWorld()
     },
+  })
+  const aiCoachLlmEnabled = options.aiCoachLlmEnabled
+    ?? (options.superAiCompleter ? false : process.env.FM_AI_COACH_LLM_ENABLED !== '0')
+  const aiCoachDirector = createAiCoachDirector({
+    sharedWorld,
+    now,
+    completer: sharedAiCompleter,
+    enabled: aiCoachLlmEnabled,
+    isOwned: (clubId) => Boolean(sharedWorld.owners[clubId] && !isVacantSeat(sharedWorld.owners[clubId])),
+    isSuperAi: (clubId) => superAiDirector.isSuperAi(clubId),
+    persistWorld,
   })
   let cachedSharedPlayerIndex: { key: string; byId: Map<string, Player> } | null = null
   function resolveSharedPlayer(playerId: string): Player | undefined {
@@ -10881,6 +10897,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         autoSweepIdleCoaches()
         aiAuctionTick()
         void superAiDirector.tick().catch((error) => console.warn('[super-ai] tick failed', error))
+        void aiCoachDirector.tick().catch((error) => console.warn('[ai-coach-llm] tick failed', error))
       }, tickMs)
     : null
   timer?.unref?.()
@@ -10928,6 +10945,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   lastIdleSweepAt = now()
   flushWorldSync()
   accountStore.flushSync()
+  const aiCoachStartupTimer = tickMs > 0 && aiCoachLlmEnabled && sharedAiCompleter
+    ? setTimeout(() => {
+        if (!closed) void aiCoachDirector.tick().catch((error) => console.warn('[ai-coach-llm] startup tick failed', error))
+      }, 5_000)
+    : null
+  aiCoachStartupTimer?.unref?.()
 
   let stopped: Promise<void> | null = null
   function stopServer(): Promise<void> {
@@ -10936,6 +10959,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     newsDesk?.close()
     chatAssistant.close()
     superAiDirector.close()
+    aiCoachDirector.close()
+    if (aiCoachStartupTimer) clearTimeout(aiCoachStartupTimer)
     invalidateChemistryIndex()
     if (timer) clearInterval(timer)
     if (matchTimer) clearInterval(matchTimer)
@@ -10999,6 +11024,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     runMatchQueue,
     runMarketTick: aiAuctionTick,
     runSuperAiTick: () => superAiDirector.tick(),
+    runAiCoachTick: () => aiCoachDirector.tick(),
     runSuperAiBanter: superAiDirector.banter,
     listSuperAiMemories: (clubId, opts) => accountStore.listSuperAiMemories(clubId, opts),
   }
