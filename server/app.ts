@@ -135,6 +135,8 @@ import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, r
 import { aiRenewContractsRound, ensureAIClubContracts, exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, payTransferDebtArrears, recallLoanOutPlayer, runAIBosmanTargetsOnPlayer, settleSeasonTransferLedger } from '../src/game/transfer-contracts-loans.ts'
 import type { PlayerTransferStatus, StructuredOffer } from '../src/game/types.ts'
 import { setPlayerDisplayPosition } from '../src/game/display-positions.ts'
+import { academyWindow, deliverTalentNews, drawAcademyTalents, drawMarketTalents, pruneTalents, settleTalentMatch, startTalentSeason, syncTalentGrants } from '../src/game/talents.ts'
+import { preserveTalents, publicTalentPlayer } from './talent-authority.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
 import { migrateGameSchedule, migrateWorldSchedule } from '../src/game/schedule.ts'
 import { aiBuyDayOf, aiBuysLeft, aiSaleReplacementCreditsOf, collectAIOfferCommitments, noteAIBuy } from '../src/game/transfer-rules.ts'
@@ -581,6 +583,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     offerFloodCleanupVersion: loadedWorld ? loadedWorld.offerFloodCleanupVersion : 1,
     youthAttrBalanceVersion: loadedWorld ? loadedWorld.youthAttrBalanceVersion : 1,
     s5ZoneFixtureRebalanceVersion: loadedWorld ? loadedWorld.s5ZoneFixtureRebalanceVersion : 1,
+    talentLedger: loadedWorld?.talentLedger,
     freeMarketDay: loadedWorld?.freeMarketDay,
     aiClubs: loadedWorld?.aiClubs,
     aiRound: loadedWorld?.aiRound,
@@ -1874,7 +1877,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     lockedTeamFor,
     () => persistWorld({ world: true, teams: true, matchBook: true, immediate: true }),
     options.seasonCups === true,
-    (record) => {
+    (record, job) => {
+      const ledger = sharedWorld.talentLedger
+      if (ledger && !job.classicFixtureId && job.season === ledger.season) {
+        if (record.isLeague) for (const side of [job.home, job.away]) {
+          if (!side.coachId || isVacantSeat(side.coachId)) continue
+          const coached = ledger.coached ??= {}
+          coached[side.team.id] = (coached[side.team.id] ?? 0) + 1
+        }
+        if (settleTalentMatch(ledger, record, job.home.team.players, job.away.team.players)) {
+          syncTalentGrants(ledger, worldTalentPlayers())
+        }
+      }
       accountStore.recordOfficialMatchCareerStats([record], now())
       newsDesk?.capture(record)
     },
@@ -2179,8 +2193,35 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return buildPredictionLeaderboard(participants, seasonIndex, selfAccountId, at)
   }
 
+  function worldTalentPlayers(): Player[] {
+    return [
+      ...Object.values(sharedWorld.teams ?? {}).flatMap(t => t.players),
+      ...Object.values(sharedWorld.aiClubs ?? {}).flatMap(ai => [...ai.signings, ...(ai.academyGraduates ?? [])]),
+      ...sharedWorld.freeStars, ...sharedWorld.reserveStars,
+    ]
+  }
+
+  function currentTalentLedger() {
+    const world = sharedWorld.world
+    if (world.seasonIndex < 7) return
+    const previous = sharedWorld.talentLedger
+    if (previous?.season === world.seasonIndex && previous.clubs) return previous
+    const managed = Object.values(sharedWorld.owners).filter(id => id && !isVacantSeat(id)).length
+    const active = previous?.season !== world.seasonIndex && previous?.coached
+      ? Object.values(previous.coached).filter(n => n >= 5).length : managed
+    return sharedWorld.talentLedger = startTalentSeason(previous, world.seasonIndex, Math.min(active, world.clubs.length))
+  }
+
   function advanceSharedWorld(): boolean {
+    const ledger = currentTalentLedger()
     const changed = matchScheduler.refresh(now())
+    if (changed && ledger?.clubs && ledger.academyWindow < 2) {
+      const round = settledWorldRound()
+      if (academyWindow(ledger.clubs, round) > ledger.academyWindow) {
+        drawAcademyTalents(ledger, round, worldTalentPlayers())
+        persistWorld({ incremental: true, parts: ['meta'] })
+      }
+    }
     const activityChanged = refreshClassicActivity()
     const predictionsChanged = refreshPredictions()
     const aiYouthChanged = settleSharedAIYouth(now())
@@ -3176,6 +3217,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       detailedPositions,
       primaryDetailedPosition: player.positionProfile?.primary,
       attrs: visible,
+      ...(player.talentWatch && (age ?? 99) <= 19 ? { talentWatch: true } : {}),
       traitId,
       skills,
       skillTiers,
@@ -3573,6 +3615,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     sharedWorld.freeMarketDay = day
     const result = refreshFreeMarket({ pool: market.pool, anchor, now: t, seed: sharedWorld.seed, busy })
     if (result.changed || needsMarketCaUpgrade || needsPositionBalanceUpgrade) {
+      const ledger = currentTalentLedger()
+      if (ledger) {
+        const existing = new Set(market.pool.map(p => p.id))
+        const live = new Set([...worldTalentPlayers(), ...db.accounts.flatMap(a => a.game?.roster ?? [])].map(p => p.id))
+        const retained = new Set(result.pool.map(p => p.id))
+        for (const p of market.pool) if (!retained.has(p.id)) live.delete(p.id)
+        pruneTalents(ledger, live)
+        drawMarketTalents(ledger, day, result.pool.filter(p => !existing.has(p.id)))
+      }
       market.pool = result.pool
       market.version += 1
       persistMarket()
@@ -5469,6 +5520,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     delete publicTrainingGame.recycledCardIds
     delete publicTrainingGame.trainingStarts
     delete publicTrainingGame.completedTrainingRounds
+    delete game.localTalents
+    if (game.freeStars?.some(p => p.talentGrants?.length)) game.freeStars = game.freeStars.map(publicTalentPlayer)
     delete game.coachBond
     // Pending reports are deliberately incomplete on the wire, although GameState's
     // offline type describes the complete, server-side report.
@@ -5797,7 +5850,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           text: `恭喜${account.game.clubName}在 ${ticket.dateKey} 的赛事预测中六项全中，达成「绿茵预言家」！`,
         })
       }
+      const talentChanged = syncTalentGrants(sharedWorld.talentLedger, account.game.roster)
+      const talentNews = deliverTalentNews(account.game, sharedWorld.talentLedger)
       let durableChanged = achResult.changed
+        || talentNews
+        || talentChanged
         || positionComplexSettled
         || settledTickets.length > 0
         || compensationMoney > 0
@@ -6861,7 +6918,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const t = now()
       const keptIds = collectScoutKeptIds(t)
       const onAuction = new Set(market.auctions.map((item) => item.playerId))
-      await sendJson(200, { ...marketPayload(), pool: market.pool.filter((player) => onAuction.has(player.id) || sharedAvailable(player, t, keptIds)) }, true)
+      await sendJson(200, { ...marketPayload(), pool: market.pool.filter((player) => onAuction.has(player.id) || sharedAvailable(player, t, keptIds)).map(publicTalentPlayer) }, true)
       return
     }
 
@@ -10198,6 +10255,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const resourceSnapshot = slimPut ? { roster: body.game.roster.map(player => ({ ...player })) } : null
       if (!body.game.training || typeof body.game.training !== 'object' || Array.isArray(body.game.training) || Object.values(body.game.training).some(session => session != null && (typeof session !== 'object' || Array.isArray(session)))) return json(res, 400, { error: '无效的培养状态' })
       const discardedSettledReleases = discardSettledYouthReleases(account, body.game)
+      preserveTalents(account.game, body.game)
       preservePositionProfiles(account.game, body.game)
       const youthError = preserveYouthState(account.game, body.game, now())
       if (youthError) { await sendJson(400, { error: youthError, revision: account.revision, game: publicGame(account) }, true); return }

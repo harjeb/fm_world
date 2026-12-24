@@ -2504,6 +2504,13 @@ export function makeRegen(player: Player, options?: { generation?: number; seed?
       }
     }
   }
+  for (const grant of regen.talentGrants ?? []) {
+    for (const key of Object.keys(grant.main) as (keyof Player['ceilings'])[]) {
+      regen.ceilings[key] = Math.max(regen.baseAttrs[key], regen.ceilings[key] - (grant.main[key] ?? 0))
+    }
+  }
+  delete regen.talentGrants
+  delete regen.talentWatch
   delete regen.attrBreakthroughCounts
   delete regen.attrBreakthroughBonus
 

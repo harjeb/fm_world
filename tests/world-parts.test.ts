@@ -173,6 +173,7 @@ describe('SQLite world_parts 集成、兼容与导出', () => {
         headers,
         body: JSON.stringify({ game: state.game, baseRevision: state.revision }),
       })
+      await putRes.arrayBuffer()
       expect(putRes.status).toBe(200)
       await app.flush()
 
@@ -228,6 +229,7 @@ describe('SQLite world_parts 集成、兼容与导出', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: 'migrated_boss', password: 'secret123', clubId: 'd2n_02' }),
     })
+    await regRes.arrayBuffer()
     expect(regRes.status).toBe(201)
     expect(fs.readFileSync(worldPath, 'utf8')).toBe(originalPayload)
     await first.app.shutdown()
@@ -259,6 +261,7 @@ describe('SQLite world_parts 集成、兼容与导出', () => {
       headers,
       body: JSON.stringify({ name: '双写测试队' }),
     })
+    await renameRes.arrayBuffer()
     expect(renameRes.status).toBe(200)
     await app.flush()
 

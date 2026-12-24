@@ -4,6 +4,9 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
+import { readStoredWorld } from './account-storage-helpers.ts'
+import { createRandomPlayer } from '../src/game/data/random-players.ts'
+import { drawMarketTalents, startTalentSeason } from '../src/game/talents.ts'
 import { MatchQueue } from '../server/match-queue.ts'
 import { createAppServer } from '../server/app.ts'
 import { seasonEndAt } from '../src/game/calendar.ts'
@@ -21,8 +24,20 @@ it('keeps S7 staff, region and prediction settlement across server sync and the 
   const { world, freeStars, reserveStars } = createOwnerlessWorld(seed, startedAt)
   world.seasonIndex = 7
   for (const division of world.divisions) division.index = 7
+  const teams = buildOwnerlessTeams(world, seed)
+  const ledger = startTalentSeason(undefined, 7, 80)
+  const p = createRandomPlayer({ seed: 123, position: 'ST', detailedPosition: 'CF', tier: 2, targetBaseCa: 210 })
+  p.marketDay = 1
+  p.age = 17
+  drawMarketTalents(ledger, 1, [p], () => 0, () => 0.99)
+  delete p.marketDay
+  const team = Object.values(teams).at(-1)!
+  const slot = team.players.findIndex(q => !q.starKey && q.positions.GK <= 0)
+  const replaced = team.players[slot]
+  for (const starter of team.lineup.starters) if (starter.playerId === replaced.id) starter.playerId = p.id
+  team.players[slot] = p
   writeFileSync(join(dir, 'world.json'), JSON.stringify({
-    seed, startedAt, owners: {}, world, freeStars, reserveStars, teams: buildOwnerlessTeams(world, seed),
+    seed, startedAt, owners: {}, world, freeStars, reserveStars, teams, talentLedger: ledger,
     // Skip catch-up training for unowned clubs. Their matches still go through the scheduler.
     aiRound: 38, aiRolloverRecoveryVersion: 2,
   }))
@@ -31,7 +46,16 @@ it('keeps S7 staff, region and prediction settlement across server sync and the 
     dataDir: dir, now: () => now, tickMs: 0, matchQueue: {
       intervalMs: 0, compute: async job => {
         if ([job.home, job.away].some(t => t.coachId && (t.staffEffects?.injuryRiskMultiplier ?? 1) < 1)) staffLocked = true
-        return fastMatchResult(job)
+        const result = await fastMatchResult(job)
+        for (const side of ['home', 'away'] as const) {
+          if (!job[side].team.players.some(q => q.id === p.id)) continue
+          result.record.playerStats.push({
+            playerId: side + ':' + p.id, sourceId: p.id, side, minutes: 90, goals: 4, name: p.name,
+            passes: 4, passesCompleted: 4, shots: 4, tackles: 0, interceptions: 0, distance: 5000,
+            staminaLeft: 50, touches: 8, rating: 9,
+          })
+        }
+        return result
       },
     },
   })
@@ -61,6 +85,7 @@ it('keeps S7 staff, region and prediction settlement across server sync and the 
     }
     const { game, slates } = await call('season-events/predictions')
     expect(game.season.index).toBe(7)
+    expect(JSON.stringify(game)).not.toMatch(/"localTalents"|"talentLedger"|"assignment"/)
     const medic = ensureStaffMarket(game).market.find(c => c.role === 'physio_director')!
     await call('club/staff/hire', { candidateId: medic.id })
     await call('youth/scout-region', { region: 'africa' })
@@ -81,6 +106,9 @@ it('keeps S7 staff, region and prediction settlement across server sync and the 
     await drainServerQueue(app, dir, now)
     const next = (await call('game')).game
     expect(next.season.index).toBe(8)
+    const stored = readStoredWorld(dir)
+    expect(stored.talentLedger?.entries[p.id]?.assignment.grants).toHaveLength(1)
+    expect(JSON.stringify(next)).not.toMatch(/"localTalents"|"talentLedger"|"assignment"/)
     expect(next.world?.history.some(s => s.seasonIndex === 7)).toBe(true)
     expect(next.youth?.scoutRegion).toBe('africa')
     if (medic.contractSeasons > 1) expect(next.staff?.slots.physio_director?.paidThroughSeason).toBe(8)

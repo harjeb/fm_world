@@ -429,6 +429,9 @@ export type Personality = {
 }
 
 export type Player = {
+  /** Public scouting impression, independent of any confirmed awakening. */
+  talentWatch?: boolean
+  talentGrants?: import('./talent-types.ts').TalentGrant[]
   /** Stable natural-position floors; independent of equipped card/training. */
   positionProfile?: PositionProfile
   /** 永久的青训出身标记；提拔和转会后仍保留。 */
@@ -2192,6 +2195,9 @@ export type AchievementState = {
 }
 
 export type GameState = {
+  /** Offline only. Online assignments live exclusively on SharedWorld. */
+  localTalents?: import('./talents.ts').TalentLedger
+  talentNews?: { id: string; name: string; player: string; at: number }[]
   youthEliteGuidanceTickets?: number
   youthRefreshTickets?: number
   minorInjuryHealTickets?: number

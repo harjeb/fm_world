@@ -4,6 +4,7 @@ import type { AIClubState, AITeam, Chemistry, Player, WorldState } from '../src/
 import type { MatchBook } from './match-job.ts'
 
 export type SharedWorld = {
+  talentLedger?: import('../src/game/talents.ts').TalentLedger
   seed: number
   startedAt: number
   owners: Record<string, string>

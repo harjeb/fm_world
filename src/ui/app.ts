@@ -325,6 +325,26 @@ function maybeOpenSeasonIntro(): boolean {
   return false
 }
 
+let lastTalentBatch = ''
+
+function showTalentNews(): void {
+  if (!game.talentNews?.length || ui.accountOpen || ui.newGameOpen || ui.screen === 'match' || ui.screen === 'spectate') return
+  const key = 'fm_talent_news:' + seasonIntroScope()
+  const ids = JSON.stringify(game.talentNews.map(n => n.id))
+  if (lastTalentBatch === key + ids) return
+  lastTalentBatch = key + ids
+  let seen: string[] = []
+  try {
+    seen = JSON.parse(localStorage.getItem(key) ?? '[]')
+    localStorage.setItem(key, ids)
+  } catch {}
+  const fresh = game.talentNews.filter(n => !Array.isArray(seen) || !seen.includes(n.id))
+  if (fresh.length) {
+    const names = fresh.map(n => n.player + '觉醒了「' + n.name + '」').join('、')
+    ui.notice = '教练组报告 · ' + names + '。个人上限已提高，详情可查看本次变化。'
+  }
+}
+
 const RETIRE_NOTICE_KEY = 'fm_world_retire_notice_v1'
 
 function hasSeenRetirementNotice(seasonIndex: number, scope: string): boolean {
@@ -598,6 +618,7 @@ function render(): void {
     return
   }
   // 服务器确认写入前锁住交互，避免其它操作用旧状态提交存档。
+  showTalentNews()
   app.toggleAttribute('inert', trainingStartPending || cardActionPending)
   app.setAttribute('aria-busy', String(trainingStartPending || cardActionPending))
   if (ui.screen === 'lineup' && !ui.lineupDraft) ui.lineupDraft = structuredClone(game.lineup)

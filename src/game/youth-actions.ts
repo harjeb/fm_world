@@ -161,6 +161,10 @@ export function applyYouthAction(game: GameState, raw: unknown, now = Date.now()
     if (body.action === 'promote') {
       if (customName !== undefined) rename(customName)
       player.youthOrigin!.promotedAt = now
+      if (player.youthOrigin!.talentCohort && (player.age ?? 0) >= 16 && (player.age ?? 0) <= 19 && member.ceiling <= 220) {
+        player.youthOrigin!.talentSeason = game.season.index
+        player.youthOrigin!.talentWindow = game.season.round <= 19 ? 1 : 2
+      }
       player.youthOrigin!.transferAfter = Math.max(player.youthOrigin!.transferAfter, now + YOUTH_WEEK_MS)
       player.youthOrigin!.development = {
         targetCa: member.ceiling,

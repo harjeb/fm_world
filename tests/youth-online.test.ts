@@ -8,12 +8,31 @@ import { DatabaseSync } from 'node:sqlite'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import type { GameState } from '../src/game/types.ts'
+import { buildOwnerlessTeams, createOwnerlessWorld } from '../src/game/world.ts'
 import { DAY_MS } from '../src/game/calendar.ts'
 import { YOUTH_DOWNTIME_COMPENSATION_ID, YOUTH_WEEK_MS, youthCA } from '../src/game/youth.ts'
 import { readStoredWorld, writeStoredWorld } from './account-storage-helpers.ts'
 import { youthStars } from '../src/game/youth-rating.ts'
 import { trainingOptions } from '../src/game/training-calendar.ts'
 import { releasePlayer } from '../src/game/market.ts'
+
+// Even status-only checks must drain the game snapshot before shutting down a test server.
+const fetch: typeof globalThis.fetch = async (...args) => {
+  const response = await globalThis.fetch(...args)
+  await response.clone().arrayBuffer()
+  return response
+}
+
+// Keep weekly academy tests independent of 38 rounds of unrelated AI retraining.
+// Youth clocks, intake, growth, ownership and account persistence still run on the real server.
+function prepareAcademyWorld(dir: string, startedAt: number): void {
+  const seed = 9124
+  const { world, freeStars, reserveStars } = createOwnerlessWorld(seed, startedAt)
+  fs.writeFileSync(path.join(dir, 'world.json'), JSON.stringify({
+    seed, startedAt, world, freeStars, reserveStars, owners: {},
+    teams: buildOwnerlessTeams(world, seed), aiRound: 38, aiRolloverRecoveryVersion: 2,
+  }))
+}
 
 beforeAll(loadPveContent)
 const apps: AppServer[] = []
@@ -226,6 +245,7 @@ it('联机账号下期青训招募按「下期重点」一次性发放宕机补�
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-youth-comp-'))
   dirs.push(dir)
   let clock = Date.UTC(2026, 10, 18, 1)
+  prepareAcademyWorld(dir, clock)
   const app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock })
   apps.push(app)
   await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve))
@@ -280,6 +300,7 @@ it('一线队培养或 Agent 非青训改动推进全局 revision 时不误拦�
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-youth-rev-'))
   dirs.push(dir)
   let clock = Date.UTC(2026, 10, 18, 1)
+  prepareAcademyWorld(dir, clock)
   const app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock })
   apps.push(app)
   await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve))
@@ -329,6 +350,7 @@ it('联机提前提拔青训、AI 购入青训与重启旧档恢复均按原定�
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-youth-post-promo-'))
   dirs.push(dir)
   let clock = Date.UTC(2026, 10, 18, 1)
+  prepareAcademyWorld(dir, clock)
   let app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock })
   apps.push(app)
   const listen = async () => {

@@ -93,6 +93,7 @@ export function grantAISeasonYouth(
   })
   graduate.age = 16
   graduate.youthOrigin = {
+    ...(seasonIndex >= 7 && targetBaseCa <= 220 ? { talentSeason: seasonIndex, talentWindow: 1 } : {}),
     club: club.name,
     enrolledAt: at,
     promotedAt: at,

@@ -1,3 +1,4 @@
+import { localAcademyDraw, settleLocalTalents } from './talents.ts'
 import type { AITeam, Fixture, GameState, MatchContext, MatchRecord, SeasonState, SeasonTableRow } from './types.ts'
 import { splitSeed } from './rng.ts'
 import { buildMatchEngineForGame, createMatchRecord, fixtureScorers, preparePlayerMatch, simulateAIvsAIState } from './match/setup.ts'
@@ -573,6 +574,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   record.createdAt = now
   settleLocalStyleImprints(game, record)
   recordYouthMatch(game, record)
+  settleLocalTalents(game, record)
   recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
   consumeAutoSubDelegation(game.autoSubs)
   if (auto) record.autoSimulated = true
@@ -699,6 +701,8 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
       ...(environment ? { environment } : {}),
     })
     record.autoSimulated = true
+    record.createdAt = now
+    settleLocalTalents(game, record)
     settleLocalStyleImprints(game, record)
     if (!game.shared) recordAwardMatch(game.season, fixture, record, home, away)
     recordLocalAIAchievements(game, record, now)
@@ -767,6 +771,7 @@ export function catchUpSeason(game: GameState, now = Date.now()): { advanced: nu
     simulateAIFixturesInRound(game, round, roundKickoffAt(game, round), true)
     updateSeasonTable(game)
     if (!isRoundComplete(game, round)) break
+    localAcademyDraw(game, round)
     const current = records.at(-1)
     awardRoundIncome(game, round, undefined, current?.round === round ? current.playerStats : undefined)
     settleMarket(game, round)
@@ -806,6 +811,7 @@ export function advanceSeasonRound(game: GameState, now = Date.now()): { ok: boo
   simulateAIFixturesInRound(game, round, now)
   updateSeasonTable(game)
   if (!isRoundComplete(game, round)) return { ok: false, error: '本轮仍有比赛未完成' }
+  localAcademyDraw(game, round)
   awardRoundIncome(game, round)
   settleMarket(game, round)
   runLocalAIClubs(game, round, now)
@@ -1047,6 +1053,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
     settleLocalStyleImprints(game, record)
   }
   recordYouthMatch(game, record)
+  settleLocalTalents(game, record)
   recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
   consumeAutoSubDelegation(game.autoSubs)
   // 只有联赛扣体能：挑战里的比赛（友谊赛、单场挑战、世界挑战）都不扣。
@@ -1117,6 +1124,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
       recordMatchDiscipline(game, state)
     }
     if (isRoundComplete(game, round)) {
+      localAcademyDraw(game, round)
       awardRoundIncome(game, round)
       settleMarket(game, round)
       if (!game.shared) runLocalAIClubs(game, round, now)

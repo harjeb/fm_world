@@ -1,5 +1,5 @@
 import { careerPanel } from '../season-features.ts'
-import type { Player } from '../../game/types.ts'
+import type { AttrKey, Player } from '../../game/types.ts'
 import { clubLook, loanBadge, youthBadge } from '../components.ts'
 import { DISPLAY_POSITION_MIN } from '../../game/display-positions.ts'
 import { isPromotedYouthGrowing, isYouthTrainee, youthCA } from '../../game/youth.ts'
@@ -49,6 +49,7 @@ import { renderStyleImprintPicker, styleImprintSummary } from '../style-imprint-
 import { playerBackJersey } from '../kit-showcase.ts'
 import { hasPendingSatisfactionAttention, renderSatisfactionPanel } from '../satisfaction-view.ts'
 import { fmRich } from '../fm-text.ts'
+import { latestTalentHiddenDeltas, renderTalentGrantHistory, renderTalentWatchLine } from '../talent-view.ts'
 
 const HIDDEN_GRADE_TONE: Record<HiddenCeilingGrade, string> = {
   ordinary: 'dim',
@@ -56,6 +57,8 @@ const HIDDEN_GRADE_TONE: Record<HiddenCeilingGrade, string> = {
   high: 'good',
   elite: 'gold',
 }
+
+const signedDelta = (value: number): string => `${value > 0 ? '+' : ''}${Number.isInteger(value) ? value : value.toFixed(1)}`
 
 function renderOwnAnalyticsPanel(player: Player): string {
   const report = ownPlayerAnalyticsReport(game, player)
@@ -68,9 +71,21 @@ function renderOwnAnalyticsPanel(player: Player): string {
     return `<span class="lab-chip" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span>${attrHeat(entry.effectiveCeiling)}${roomBadge}</span>`
   }).join('')
 
+  const hiddenDeltaByKey = new Map(latestTalentHiddenDeltas(player).map((entry) => [entry.key, entry.delta]))
+  const deltaBadge = (key: AttrKey): string => {
+    const delta = hiddenDeltaByKey.get(key)
+    return delta === undefined ? '' : `<small class="lab-talent-delta">本次上限 ${signedDelta(delta)}</small>`
+  }
   let hiddenHtml = ''
   if (report.hiddenMode === 'locked') {
-    hiddenHtml = `<p class="hint lab-hidden-hint">运动科学实验室当前为 <b>LV${report.labLevel}</b>：升至 <b>LV2</b> 解锁 11 项隐藏属性个人上限分档，<b>LV3</b> 解锁 ±2 估值，<b>LV4</b> 解锁精确个人上限（26–40）。</p>`
+    const changed = latestTalentHiddenDeltas(player)
+    const changedHtml = changed.length
+      ? `<div class="lab-subhead">本次觉醒（隐藏属性当前 / 本次个人上限增量）</div><div class="lab-chip-grid">${changed.map(({ key, delta }) => {
+          const current = Math.round(player.attrs[key] ?? 0)
+          return `<span class="lab-chip lab-hidden-chip tone-dim has-talent-delta" title="${esc(`当前 ${current} · 本次个人上限 ${signedDelta(delta)}`)}"><span class="lab-attr-name">${esc(attrLabel(key))}</span><b class="lab-cur">${current}</b><span class="lab-sep">/</span><small class="lab-talent-delta">本次上限 ${signedDelta(delta)}</small></span>`
+        }).join('')}</div>`
+      : ''
+    hiddenHtml = `${changedHtml}<p class="hint lab-hidden-hint">运动科学实验室当前为 <b>LV${report.labLevel}</b>：升至 <b>LV2</b> 解锁 11 项隐藏属性个人上限分档，<b>LV3</b> 解锁 ±2 估值，<b>LV4</b> 解锁精确个人上限（26–40）。</p>`
   } else {
     const hiddenLabel =
       report.hiddenMode === 'exact'
@@ -80,20 +95,23 @@ function renderOwnAnalyticsPanel(player: Player): string {
           : '隐藏属性（<b class="lab-legend-cur">当前</b> / 个人上限分档 · 升级 LV3 解锁 ±2 估值）'
     const hiddenChips = report.hiddenAttrs.map((entry) => {
       const tone = entry.grade ? HIDDEN_GRADE_TONE[entry.grade] : 'dim'
+      const hasDelta = hiddenDeltaByKey.has(entry.key)
+      const deltaHtml = deltaBadge(entry.key)
+      const deltaTitle = hasDelta ? ` · 本次觉醒个人上限 ${signedDelta(hiddenDeltaByKey.get(entry.key)!)}` : ''
       if (report.hiddenMode === 'exact') {
         const hasBonus = !!(entry.effectiveCeiling && entry.baseCeiling && entry.effectiveCeiling > entry.baseCeiling)
         const capHtml = hasBonus
           ? `<span class="lab-cap"><span class="lab-cap-base">${entry.baseCeiling}</span><span class="lab-cap-arrow">→</span><b class="lab-cap-val">${entry.effectiveCeiling}</b></span>`
           : `<span class="lab-cap"><b class="lab-cap-val">${entry.baseCeiling}</b></span>`
-        const title = `当前 ${entry.current} · 基础上限 ${entry.baseCeiling}${hasBonus ? ` · 含荣誉/教练联动有效上限 ${entry.effectiveCeiling}` : ''}${entry.gradeLabel ? ` · ${entry.gradeLabel}` : ''}`
-        return `<span class="lab-chip lab-hidden-chip tone-${tone}" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span>${capHtml}</span>`
+        const title = `当前 ${entry.current} · 基础上限 ${entry.baseCeiling}${hasBonus ? ` · 含荣誉/教练联动有效上限 ${entry.effectiveCeiling}` : ''}${entry.gradeLabel ? ` · ${entry.gradeLabel}` : ''}${deltaTitle}`
+        return `<span class="lab-chip lab-hidden-chip tone-${tone} ${hasDelta ? 'has-talent-delta' : ''}" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span>${capHtml}${deltaHtml}</span>`
       }
       if (report.hiddenMode === 'approx') {
-        const title = `当前 ${entry.current} · 个人上限估值 ≈${entry.est}（区间 ${entry.min}–${entry.max}）${entry.gradeLabel ? ` · ${entry.gradeLabel}` : ''}`
-        return `<span class="lab-chip lab-hidden-chip tone-${tone}" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span><span class="lab-cap"><b class="lab-cap-val">≈${entry.est}</b><span class="lab-cap-range">(${entry.min}–${entry.max})</span></span></span>`
+        const title = `当前 ${entry.current} · 个人上限估值 ≈${entry.est}（区间 ${entry.min}–${entry.max}）${entry.gradeLabel ? ` · ${entry.gradeLabel}` : ''}${deltaTitle}`
+        return `<span class="lab-chip lab-hidden-chip tone-${tone} ${hasDelta ? 'has-talent-delta' : ''}" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span><span class="lab-cap"><b class="lab-cap-val">≈${entry.est}</b><span class="lab-cap-range">(${entry.min}–${entry.max})</span></span>${deltaHtml}</span>`
       }
-      const title = `当前 ${entry.current} · 个人上限分档 ${entry.gradeLabel ?? '—'}`
-      return `<span class="lab-chip lab-hidden-chip tone-${tone}" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span><span class="lab-cap"><b class="lab-cap-val">${esc(entry.gradeLabel ?? '—')}</b></span></span>`
+      const title = `当前 ${entry.current} · 个人上限分档 ${entry.gradeLabel ?? '—'}${deltaTitle}`
+      return `<span class="lab-chip lab-hidden-chip tone-${tone} ${hasDelta ? 'has-talent-delta' : ''}" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span><span class="lab-cap"><b class="lab-cap-val">${esc(entry.gradeLabel ?? '—')}</b></span>${deltaHtml}</span>`
     }).join('')
     hiddenHtml = `<div class="lab-subhead">${hiddenLabel}</div><div class="lab-chip-grid">${hiddenChips}</div>`
   }
@@ -229,7 +247,7 @@ export function renderDetailOverlay(): string {
   const offer = isOnlineMode() && ui.screen === 'transfer' && isBuyTab && !game.roster.some((item) => item.id === ui.detailPlayerId)
     ? aiTransferMarket.offers.find((item) => item.player.id === ui.detailPlayerId) : undefined
   const offered = offer?.player
-  if (offered) return `<div class="overlay" data-action="close-detail"><div class="modal profile" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(offered.name)} 球员详情"><button class="modal-close" data-action="close-detail" aria-label="关闭">${icon('close', 16)}</button><div class="profile-id kit-show-offer-id">${playerPortrait(offered, 52)}<div><h1>${esc(offered.name)} <small>${esc(offered.enName)}</small></h1><p class="hint">转会预览：展示球员的原始属性，不含球员卡。</p></div>${offer?.teamId ? playerBackJersey(offered, clubLook(offer.teamId)) : ''}</div>${publicPlayerPanel(offered)}${renderScoutControls(offered.id, 'transfer', offer!.teamId)}</div></div>`
+  if (offered) return `<div class="overlay" data-action="close-detail"><div class="modal profile" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(offered.name)} 球员详情"><button class="modal-close" data-action="close-detail" aria-label="关闭">${icon('close', 16)}</button><div class="profile-id kit-show-offer-id">${playerPortrait(offered, 52)}<div><h1>${esc(offered.name)} <small>${esc(offered.enName)}</small></h1><p class="hint">转会预览：展示球员的原始属性，不含球员卡。</p>${renderTalentWatchLine(offered)}</div>${offer?.teamId ? playerBackJersey(offered, clubLook(offer.teamId)) : ''}</div>${publicPlayerPanel(offered)}${renderScoutControls(offered.id, 'transfer', offer!.teamId)}</div></div>`
   const source = findAnyPlayer(ui.detailPlayerId)
   if (!source) return ''
   const owned = game.roster.some((item) => item.id === source.id)
@@ -237,6 +255,8 @@ export function renderDetailOverlay(): string {
   const transferPreview = !owned && ui.screen === 'transfer'
   const player = transferPreview ? untrainedPlayer(source) : source
   const transferClub = transferPreview && isBuyTab ? aiTransferOffers({ ...game, aiTeams: worldTransferTeams(game) }).find(item => item.player.id === player.id)?.team.id : undefined
+  const showsScoutControls = !owned && ui.screen === 'transfer' && (ui.transferTab === 'free' || Boolean(transferClub))
+  const watchHtml = showsScoutControls ? '' : renderTalentWatchLine(player)
   const gk = player.positions.GK > 0
   const youthMember = ui.screen === 'youth' ? [...(game.youth?.members ?? []), ...(game.youth?.intake.candidates ?? [])].find(m => m.player.id === player.id) : undefined
   const detailOwned = owned && !youthMember
@@ -248,6 +268,7 @@ export function renderDetailOverlay(): string {
     <div class="profile-id">${playerPortrait(player, 56, { youth: !!youthMember })}${playerPositionBadge(player)}<div>
       <h1 class="profile-name-row">${esc(player.name)}${loanBadge(player)}${inCampYouth ? `<button type="button" class="youth-rename-btn" data-action="youth-rename" data-player="${esc(player.id)}" title="修改球员名字" aria-label="修改${esc(player.name)}的名字">${icon('edit', 14)}</button>` : ''}${youthBadge(player)}${playerNotForSale ? ` ${tag('非卖品', 'gold')}` : ''}${retiringThisSeason ? ` ${tag('本季末退役', 'bad')}` : ''} <small>${esc(player.enName)}</small></h1>
       <p class="muted">球员详情 · ${[countryLabel(player), player.era === 'random' ? '' : player.era, gk ? '门将' : '外场'].filter(Boolean).map(esc).join(' · ')}</p>
+      ${watchHtml}
     </div></div>
     ${jersey ? `<div class="kit-show-profile-side">${jersey}${caBlock}</div>` : caBlock}
   </header>`
@@ -364,6 +385,7 @@ export function renderDetailOverlay(): string {
           </section>
         </div>
         ${detailOwned && !isYouthTrainee(player) ? renderOwnAnalyticsPanel(player) : ''}
+        ${renderTalentGrantHistory(player, { canSeeExactHiddenDelta: owned })}
         ${owned && player.history?.length ? `<section class="profile-history"><h3>${worn ? `${esc(cardName(worn))}的培养记录` : '培养记录'}</h3><div class="log compact">${player.history.slice(-8).reverse().map((entry) => `<div class="log-row"><div class="log-head"><b>${esc(entry.title)}</b></div><p>${esc(trainingLogText(entry, gk))}</p></div>`).join('')}</div></section>` : ''}
       </div>
     </div>

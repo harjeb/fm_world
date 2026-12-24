@@ -73,6 +73,9 @@ export type YouthDevelopment = {
   seed: number
 }
 export type YouthOrigin = {
+  talentCohort?: true
+  talentSeason?: number
+  talentWindow?: number
   club: string
   enrolledAt: number
   transferAfter: number
@@ -370,6 +373,7 @@ function generateYouth(
   player.energyAt = at
   const originClubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
   player.youthOrigin = {
+    ...(game.season.index >= 7 && !compensationId ? { talentCohort: true } : {}),
     club: game.clubName,
     enrolledAt: at,
     transferAfter: at + YOUTH_WEEK_MS,

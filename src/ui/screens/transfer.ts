@@ -192,9 +192,9 @@ function sortSellRoster(roster: readonly Player[], key: SellTransferSortKey, dir
   })
 }
 
-function nameCell(player: Pick<Player, 'id' | 'name' | 'enName' | 'youthOrigin' | 'loan'> & Partial<Pick<Player, 'styleImprint' | 'routeId' | 'retiringSeason'>>): string {
+function nameCell(player: Pick<Player, 'talentWatch' | 'age' | 'id' | 'name' | 'enName' | 'youthOrigin' | 'loan'> & Partial<Pick<Player, 'styleImprint' | 'routeId' | 'retiringSeason'>>): string {
   const retiringTag = isRetiringThisSeason(game, player) ? tag('本季末退役', 'bad') : ''
-  return `<td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${loanBadge(player)}${youthBadge(player)}${retiringTag}<small>${esc(player.enName)}</small>${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>`
+  return `<td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${loanBadge(player)}${youthBadge(player)}${retiringTag}${player.talentWatch && (player.age ?? 99) <= 19 ? '<small class="good">值得跟踪</small>' : ''}<small>${esc(player.enName)}</small>${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>`
 }
 
 function marketTab(): string {

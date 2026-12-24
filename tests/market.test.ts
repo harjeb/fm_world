@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { GameState } from '../src/game/types.ts'
 import { economyOf } from '../src/game/economy.ts'
+import { computeBuyerTransferTax, requiredFreeSigningFee, seasonTransferSpendOf } from '../src/game/transfer-rules.ts'
 import { buyFreeAgent, cancelListing, listPlayer, playerMarketValue, settleMarket } from '../src/game/market.ts'
 import { makeTeams, allPlayers } from './helpers.ts'
 import { validateLineup } from '../src/game/squad.ts'
@@ -11,6 +12,12 @@ function game() {
   // 去掉 starKey：这些用例测的是市场机制，不想被球星的隐藏挂牌日影响。
   const freeStars = allPlayers().slice(30, 35).map((player) => ({ ...player, starKey: undefined }))
   return { roster, lineup, freeStars, training: {}, candidates: {}, injuries: {}, season: { round: 1, fixtures: [] } } as unknown as GameState
+}
+
+function signingCost(g: GameState, p: GameState['roster'][number]): number {
+  const amount = playerMarketValue(p)
+  const tax = computeBuyerTransferTax({ amount, tier: g.season.tier, spentBefore: seasonTransferSpendOf(g) })
+  return amount + requiredFreeSigningFee(p, amount) + tax.totalTax
 }
 
 describe('local market', () => {
@@ -29,14 +36,16 @@ describe('local market', () => {
   })
   it('buys only with enough funds and never duplicates', () => {
     const g = game(), p = g.freeStars[0], e = economyOf(g)
-    e.balance = 0
+    p.talentGrants = [{ id: 'earned', name: 'Creator', matchId: 'match', seasonIndex: 7, at: 1, main: {}, hidden: { vision: 1 } }]
+    e.balance = signingCost(g, p) - 1
     expect(buyFreeAgent(g, p.id).ok).toBe(false)
     expect(g.freeStars).toContain(p)
     expect(g.transferNews).toBeUndefined()
-    e.balance = playerMarketValue(p)
+    e.balance = signingCost(g, p)
     expect(buyFreeAgent(g, p.id).ok).toBe(true)
     expect(e.balance).toBe(0)
     expect(g.roster).toContain(p)
+    expect(g.roster.find(q => q.id === p.id)?.talentGrants?.[0].id).toBe('earned')
     expect(buyFreeAgent(g, p.id).ok).toBe(false)
     expect(g.transferNews).toHaveLength(1)
     expect(g.transferNews![0]).toMatchObject({ kind: 'free', playerName: p.name, amount: playerMarketValue(p) })
@@ -56,7 +65,7 @@ describe('local market', () => {
     expect(cancelListing(g, q.id).ok).toBe(true)
     expect(g.transferNews).toHaveLength(1)
     expect(g.transferNews![0]).toMatchObject({ kind: 'listing', playerId: p.id, amount: price })
-    e.balance = playerMarketValue(p)
+    e.balance = signingCost(g, p)
     expect(buyFreeAgent(g, p.id).ok).toBe(true)
     expect(g.roster).toContain(p)
   })

@@ -1,3 +1,4 @@
+import { drawMarketTalents, localTalentLedger, localTalentPlayers, pruneTalents } from './talents.ts'
 /**
  * 自由市场的每日补充：每天北京时间 22:30 刷新，先算当日挂牌的球星 + 被解约 / 合同到期留在市场的球员，
  * 不足 200 人就用当天生成的随机球员补满。随机补充的人带着 marketDay 标记，下一刷新日还没人买就销毁
@@ -148,6 +149,12 @@ export function refreshLocalFreeMarket(game: GameState, now: number): boolean {
   }
   game.freeMarketDay = day
   const result = refreshFreeMarket({ pool: game.freeStars, anchor: game, now, seed: game.seed, busy })
+  const ledger = localTalentLedger(game)
+  const existing = ledger && new Set(game.freeStars.map(p => p.id))
   if (result.changed) game.freeStars = result.pool
+  if (ledger && existing) {
+    pruneTalents(ledger, new Set(localTalentPlayers(game).map(p => p.id)))
+    drawMarketTalents(ledger, day, result.pool.filter(p => !existing.has(p.id)))
+  }
   return true
 }

@@ -36,6 +36,7 @@ import { attrHeat, caHeat, countryLabel, icon, playerPositionBadge, staffAvatar,
 import { attrLabel, countdownText, esc } from '../format.ts'
 import { starRating } from '../stars.ts'
 import { styleImprintTableTag } from '../style-imprint-view.ts'
+import { hasTalentGrantAfter, renderTalentWatchLine } from '../talent-view.ts'
 
 const sourceName: Record<ScoutSource, string> = { club: '球队', transfer: '转会', market: '自由市场' }
 const EXPEDITION_POS_OPTIONS: readonly { id: ScoutExpeditionPosition; label: string }[] = [
@@ -151,10 +152,23 @@ export function renderScoutReport(
   baseReferences?: PositionReferences,
 ): string {
   const ready = Number.isFinite(now) && report.readyAt <= now && 'estimatedAttrs' in report && !!report.estimatedAttrs
+  const targetPlayer = findAnyPlayer(report.playerId)
+  const reportTalentWatch = report.talentWatch === true
+  const watchHtml = renderTalentWatchLine(targetPlayer ?? (reportTalentWatch && 'positions' in report && report.positions
+    ? {
+        talentWatch: true,
+        positions: report.positions,
+        ...('detailedPositions' in report && report.detailedPositions ? { detailedPositions: report.detailedPositions } : {}),
+        ...('primaryDetailedPosition' in report && report.primaryDetailedPosition ? { primaryDetailedPosition: report.primaryDetailedPosition } : {}),
+      }
+    : undefined))
+  const staleHtml = ready && hasTalentGrantAfter(targetPlayer, report.readyAt)
+    ? '<p class="hint talent-report-stale">报告后能力资料有更新</p>'
+    : ''
   const imprint = report.styleImprint ? `<div class="imprint-line">${styleImprintTableTag({ styleImprint: report.styleImprint })}</div>` : ''
   const heading = `<b>${esc(report.playerName)}</b> · ${sourceName[report.source]}${report.clubId ? ` (${esc(report.clubId)})` : ''} · ${report.level}级 · ${esc(report.snapshotLabel)} · 发起于 ${esc(new Date(report.startedAt).toLocaleString())}${imprint}`
   const deleteButton = Number.isFinite(now) && report.readyAt <= now ? `<button class="btn small scout-delete" data-action="scout-delete" data-report="${esc(report.id)}">删除报告</button>` : ''
-  if (!ready) return `<article class="scout-report">${heading}${deleteButton}<p>考察中 / 等待报告刷新 · <span data-countdown-end="${report.readyAt}">${countdownText(Math.max(0, report.readyAt - now))}</span></p></article>`
+  if (!ready) return `<article class="scout-report">${heading}${watchHtml}${deleteButton}<p>考察中 / 等待报告刷新 · <span data-countdown-end="${report.readyAt}">${countdownText(Math.max(0, report.readyAt - now))}</span></p></article>`
   const attrs = report.estimatedAttrs
   const gk = 'isGk' in report && report.isGk === true
   const hidden = ALL_ATTRIBUTES.filter(key => !isMainAttr(key, gk) && (gk || !(GK_ATTRIBUTES as readonly string[]).includes(key)))
@@ -173,18 +187,19 @@ export function renderScoutReport(
     : ''
   const hiddenCeilings = hiddenCeilingsFor(report.playerId, 'hiddenCeilings' in report ? report.hiddenCeilings : undefined)
   const hiddenRows = hidden.map(key => `<span class="hidden-attr">${esc(attrLabel(key))}上限 <b>${hiddenCeilingValue(hiddenCeilings, key)}</b></span>`).join('')
-  return `<article class="scout-report">${heading}${deleteButton}<p>报告产生时间 ${esc(new Date(report.readyAt).toLocaleString())} · 估计属性有随机误差（±${SCOUT_LEVELS.find(x => x.level === report.level)?.maxError ?? '—'}）</p>${ceilings}${potential}${rating}<div class="scout-attrs"><small class="muted">隐藏属性个人上限：</small>${hiddenRows}</div></article>`
+  return `<article class="scout-report">${heading}${watchHtml}${deleteButton}<p>报告产生时间 ${esc(new Date(report.readyAt).toLocaleString())} · 估计属性有随机误差（±${SCOUT_LEVELS.find(x => x.level === report.level)?.maxError ?? '—'}）</p>${staleHtml}${ceilings}${potential}${rating}<div class="scout-attrs"><small class="muted">隐藏属性个人上限：</small>${hiddenRows}</div></article>`
 }
 
 export function renderScoutControls(playerId: string, source: ScoutSource, clubId?: string): string {
   const now = serverNow()
+  const watchHtml = renderTalentWatchLine(findAnyPlayer(playerId))
   const reports = (game.scoutReports ?? []).filter(r => r.playerId === playerId && r.source === source && (r.clubId ?? '') === (clubId ?? '')).sort((a, b) => b.startedAt - a.startedAt)
   const pending = reports.some(r => r.readyAt > now)
   const pool = leaguePositionSubjects(game)
   const basis = scoutReportRatingBasis(source)
   const references = basis === 'current' ? positionReferences(pool, 'current') : undefined
   const baseReferences = basis === 'base' ? positionReferences(pool, 'base') : undefined
-  return `<section class="scout-section"><div class="staff-lead">${staffAvatar('scout', 38, '首席球探')}<div><h3>球探考察</h3><p class="hint">${source === 'club' ? '考察当前装备版本。' : '考察可购买的原始版本。'}4–5 级球探 30/15 分钟出报告（短于 60 分钟竞拍），可查看主属性基础上限；报告完成后还会显示每项隐藏属性个人上限，考察不保证签约成功。</p></div></div><div class="scout-controls"><label>球探等级 <select data-scout-level data-keep-value>${SCOUT_LEVELS.map(x => {
+  return `<section class="scout-section">${watchHtml}<div class="staff-lead">${staffAvatar('scout', 38, '首席球探')}<div><h3>球探考察</h3><p class="hint">${source === 'club' ? '考察当前装备版本。' : '考察可购买的原始版本。'}4–5 级球探 30/15 分钟出报告（短于 60 分钟竞拍），可查看主属性基础上限；报告完成后还会显示每项隐藏属性个人上限，考察不保证签约成功。</p></div></div><div class="scout-controls"><label>球探等级 <select data-scout-level data-keep-value>${SCOUT_LEVELS.map(x => {
     const fee = effectiveScoutFee(game, x.fee)
     const disc = fee < x.fee ? '（8折）' : ''
     return `<option value="${x.level}">${x.level}级 · ${fee.toLocaleString()}${disc} · ${formatScoutDuration(x.minutes)} · 隐藏±${x.maxError} · ${scoutCeilingTierLabel(x)}</option>`
@@ -197,9 +212,23 @@ function renderExpeditionCandidate(
   expired: boolean,
   pool: readonly ScoutSubject[],
   references: PositionReferences,
+  snapshotAt?: number,
 ): string {
   const online = isOnlineMode()
   const canTrade = transferWindowOpen(game) && (!game.activeMatch || !!game.activeMatch.context.isLeague)
+  const targetPlayer = findAnyPlayer(candidate.playerId)
+  const candidateTalentWatch = candidate.talentWatch === true
+  const watchHtml = renderTalentWatchLine(targetPlayer ?? (candidateTalentWatch
+      ? {
+          talentWatch: true,
+          positions: candidate.positions,
+          ...(candidate.detailedPositions ? { detailedPositions: candidate.detailedPositions } : {}),
+          ...(candidate.primaryDetailedPosition ? { primaryDetailedPosition: candidate.primaryDetailedPosition } : {}),
+        }
+      : undefined))
+  const staleHtml = typeof snapshotAt === 'number' && Number.isFinite(snapshotAt) && hasTalentGrantAfter(targetPlayer, snapshotAt)
+    ? '<p class="hint talent-report-stale">报告后能力资料有更新</p>'
+    : ''
   const hidden = ALL_ATTRIBUTES.filter((key) => !isMainAttr(key, candidate.isGk) && (candidate.isGk || !(GK_ATTRIBUTES as readonly string[]).includes(key)))
   const mainCurrent = mainAttrsFor(candidate.isGk)
     .map((key) => `<span class="scout-cur-chip">${esc(attrLabel(key))} ${attrHeat(candidate.estimatedAttrs[key])}</span>`)
@@ -239,6 +268,7 @@ function renderExpeditionCandidate(
         ${actionHtml}
       </div>
     </div>
+    ${watchHtml}${staleHtml}
     <div class="scout-exp-current"><small class="muted">当前原始主属性：</small>${mainCurrent}</div>
     ${renderScoutMainCeilings(candidate.mainCeilings, candidate.isGk)}
     ${potential}
@@ -266,7 +296,7 @@ export function renderScoutExpeditionCard(
     : `<span class="muted small">查看与发起首拍剩余 <b data-countdown-end="${exp.expiresAt}">${countdownText(Math.max(0, exp.expiresAt - now))}</b></span>`
   return `<article class="scout-report scout-expedition-item" data-key="${esc(exp.id)}">
     <div class="scout-exp-meta">${heading} · 发现 <b>${exp.candidates.length}</b> 名市场外候选 · ${windowInfo}${deleteButton}</div>
-    <div class="scout-exp-list">${exp.candidates.map((c) => renderExpeditionCandidate(exp.id, c, expired, pool, refs)).join('')}</div>
+    <div class="scout-exp-list">${exp.candidates.map((c) => renderExpeditionCandidate(exp.id, c, expired, pool, refs, exp.readyAt)).join('')}</div>
   </article>`
 }
 

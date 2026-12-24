@@ -44,6 +44,7 @@ export type ScoutMainCeilingReport = {
   attrs?: Partial<Record<AttrKey, ScoutCeilingEntry>>
 }
 export type ScoutReport = {
+  talentWatch?: boolean
   id: string; playerId: string; playerName: string; source: ScoutSource; clubId?: string
   level: ScoutLevel; fee: number; startedAt: number; readyAt: number
   positions: PositionTable; detailedPositions?: DetailedPositionTable; primaryDetailedPosition?: DetailedPosition; isGk: boolean
@@ -178,6 +179,7 @@ export type ScoutExpeditionCandidate = {
   primaryDetailedPosition?: DetailedPosition
   isGk: boolean
   estimatedAttrs: Attributes
+  talentWatch?: boolean
   mainCeilings: ScoutMainCeilingReport
   hiddenPotential: HiddenPotentialSummary
   /** 每项隐藏属性自己的基础培养上限；与运动科学实验室同口径。 */
@@ -543,6 +545,7 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
     mainCeilings,
     hiddenPotential,
     hiddenCeilings: personalHiddenCeilingsOf(player),
+    ...(player.talentWatch && (player.age ?? 99) <= 19 ? { talentWatch: true } : {}),
   }
   economy.balance -= fee
   game.economy = economy
@@ -694,6 +697,7 @@ export function startScoutExpedition(
       mainCeilings,
       hiddenPotential,
       hiddenCeilings: personalHiddenCeilingsOf(base),
+      ...(base.talentWatch && (base.age ?? 99) <= 19 ? { talentWatch: true } : {}),
     }
   })
 
