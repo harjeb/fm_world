@@ -1,5 +1,5 @@
 import { aiRecruitmentAvailable, type AITeamAvailability } from './ai-competitiveness.ts'
-import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
+import { analyzeAIDepth, analyzeAINaturalDepth, analyzeAIPositionBalance, playerPrimaryBucket, type AIDepth, type AIPositionBalance } from './ai-depth.ts'
 import { aiCommittedFunds, type AITransferCommitment } from './ai-transfer-commitments.ts'
 import { caOf, PLAYABLE_PROFICIENCY } from './ca.ts'
 import { FORMATIONS } from './data/formations.ts'
@@ -157,6 +157,8 @@ export function aiRecruitmentContext({ team, state, season, tier, settledRound, 
   }
   const usesReplacementCredit = (player: Player) => replacementMatches(player)
   let cachedSquadStats: ReturnType<typeof summarizeAISquadStats> | undefined
+  let cachedNaturalDepth: AIDepth | undefined
+  let cachedPositionBalance: AIPositionBalance | undefined
   return {
     team, tier: clubTier, usesPriorities, availabilityKnown, settledRoundKnown: roundKnown, settledRound: round,
     season, balance: state.economy.balance, seasonTargetCap: state.ffp?.seasonTargetCap,
@@ -167,6 +169,8 @@ export function aiRecruitmentContext({ team, state, season, tier, settledRound, 
     get projectedStarting() { return getProjectedStarting() },
     get currentDepth() { return getCurrentDepth() },
     get depth() { return getProjectedDepth() },
+    get naturalDepth() { return (cachedNaturalDepth ??= analyzeAINaturalDepth({ ...team, players: usesPriorities ? getProjectedLong() : projected }, AI_RECRUITMENT_POLICY.coverageWithBackups)) },
+    get positionBalance() { return (cachedPositionBalance ??= analyzeAIPositionBalance({ ...team, players: projected }, season)) },
     fillsStarting,
     get squadStats() { return (cachedSquadStats ??= summarizeAISquadStats(projected)) },
     commitments, committedFunds, availableBudget: state.economy.balance - committedFunds,
@@ -217,13 +221,21 @@ export function rankAIRecruitmentCandidates<T extends Candidate>(context: Recrui
     ? context.projected.reduce((sum, player) => sum + caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0), 0) / context.projected.length
     : AI_FILL_MIN_CA
   const backupMinCa = Math.min(AI_FILL_MIN_CA, Math.max(150, Math.round(squadAvgBaseCa - 45)))
+  const naturalDepth = context.usesPriorities ? context.naturalDepth : undefined
+  const positionBalance = context.usesPriorities ? context.positionBalance : undefined
+  const shortBucketSet = positionBalance ? new Set(positionBalance.shortBuckets) : undefined
   return candidates.flatMap((candidate): { candidate: T; priority?: AIRecruitmentPriority; improvement: number }[] => {
     const { player, ca } = candidate
     if (context.projectedIds.has(player.id)) return []
     if (!context.usesPriorities) return [{ candidate, improvement: ca }]
     const isStar = Boolean(player.starKey || (player.era && player.era !== 'random'))
     const matchesReplacementPos = context.activeReplacementPositions.has(primaryPosition(player))
-    const qualityScore = Math.round(ca) + (isStar ? 18 : 0) + (matchesReplacementPos ? 14 : 0)
+    const bucket = playerPrimaryBucket(player)
+    const fillsNaturalGap = Boolean(
+      (naturalDepth && naturalDepth.missing > 0 && naturalDepth.improves(player))
+      || (shortBucketSet?.has(bucket)),
+    )
+    const qualityScore = Math.round(ca) + (isStar ? 18 : 0) + (matchesReplacementPos ? 14 : 0) + (fillsNaturalGap ? 22 : 0)
     if (context.fillsStarting(player)) return [{ candidate, priority: 'starter', improvement: qualityScore }]
     if (context.currentStarting.improves(player) && context.projectedStarting.missing < context.currentStarting.missing) return []
     if (context.isAvailable(player, true) && context.depth.improves(player) && !isFinishedLowYouth(player, ca) && ca >= backupMinCa) {
@@ -231,15 +243,25 @@ export function rankAIRecruitmentCandidates<T extends Candidate>(context: Recrui
     }
     if (context.currentDepth.improves(player) && context.depth.missing < context.currentDepth.missing) return []
     if (!context.isAvailable(player)) return []
-    if ((context.projected.length < AI_TARGET_SQUAD || context.saleCredits > 0) && matchesReplacementPos && ca >= AI_FILL_MIN_CA) {
+    // 自然位置存在真实短板（例如全队仅 2-3 名正印中场/中锋，但此前被 60 分边锋客串掩盖）：优先按替补补位引进自然位置球员。
+    if (fillsNaturalGap && !isFinishedLowYouth(player, ca) && ca >= backupMinCa) {
       return [{ candidate, priority: 'backup', improvement: qualityScore }]
     }
-    if (context.projected.length < AI_TARGET_SQUAD && context.saleCredits > 0 && ca >= AI_FILL_MIN_CA) {
+    // 位置冗余囤积拦截：若该位置大类已明显溢出（如囤了 6+ 边锋），禁止继续买同位置普通替补/小幅升级，把预算留给真正短板。
+    const hoarded = Boolean(positionBalance?.isHoarded(player))
+    const extremeHoard = Boolean(positionBalance && positionBalance.counts[bucket] >= positionBalance.hoardThresholds[bucket] + 2)
+    const blockForHoarding = hoarded && (extremeHoard || (positionBalance?.shortBuckets.length ?? 0) > 0)
+    if (!blockForHoarding && (context.projected.length < AI_TARGET_SQUAD || context.saleCredits > 0) && matchesReplacementPos && ca >= AI_FILL_MIN_CA) {
+      return [{ candidate, priority: 'backup', improvement: qualityScore }]
+    }
+    if (!blockForHoarding && context.projected.length < AI_TARGET_SQUAD && context.saleCredits > 0 && ca >= AI_FILL_MIN_CA) {
       return [{ candidate, priority: 'backup', improvement: qualityScore }]
     }
     const matching = starters.filter(slot => (player.positions.GK > 0) === (slot.position === 'GK')
       && detailedPositionValue(player, slot.position) >= PLAYABLE_PROFICIENCY)
     const upgrade = Math.max(0, ...matching.map(slot => ca - slot.ca))
+    // 若该位置已严重囤积，除非对首发有极显著巨星级提升（>= +35 CA），否则拒绝再囤同位置。
+    if (blockForHoarding && upgrade < 35) return []
     const richUpgradeOk = ambitiousRich && isStar && ca >= 235 && matching.some(slot =>
       (ca >= 245 && ca - slot.ca >= 3)
       || (!slot.star && ca >= slot.ca - 3)

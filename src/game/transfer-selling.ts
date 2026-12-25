@@ -491,6 +491,9 @@ export function counterIncomingOffer(input: {
   if (!offer || offer.status !== 'pending') {
     return { ok: false, error: '找不到可还价的待处理报价', status: 'withdrawn' }
   }
+  if (offer.swapPlayer) {
+    return { ok: false, error: '球员互换报价暂不支持现金还价，请直接选择接受或拒绝', status: 'compromised', offer }
+  }
   const rounds = offer.counterRounds ?? 0
   if (rounds >= 2) {
     return { ok: false, error: '这份报价已达到最多 2 轮还价次数', status: 'withdrawn', offer }

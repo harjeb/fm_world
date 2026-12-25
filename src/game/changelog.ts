@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.5.8'
+export const APP_VERSION = 'v1.5.9'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,32 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.5.9',
+    date: '2026-12-25',
+    headline: '优化 AI 俱乐部阵容位置均衡，新增 AI 间互补互换与 AI 主动向玩家提出「球员互换 + 现金」报价',
+    summary: 'AI 俱乐部不再无限制囤积单一位置球员，会主动出售或互换冗余位置球员来补强中场、中锋等真实短板，并可在转会收件箱中向玩家提出球员互换加现金报价。',
+    items: [
+      {
+        badge: 'AI 转会',
+        tone: 'good',
+        title: '新增 AI 主动向玩家发起「球员互换 + 现金」报价',
+        desc: '部分存在位置冗余且急需补强短板的 AI 俱乐部，现在可以在求购你阵中球员时主动提出「冗余球员 + 现金补差」互换报价；报价提示与收件箱会完整展示对方互换球员的位置、原始 CA 与估值，接受后双方即时完成互换。',
+      },
+      {
+        badge: '转会市场',
+        tone: 'gold',
+        title: 'AI 俱乐部位置防囤积与互相换人补短板',
+        desc: '优化 AI 俱乐部的阵容位置深度评估，减少单个位置过度囤人的情况；AI 之间新增位置互补的球员互换交易，同时在玩家向 AI 询价时更准确地展示对方紧缺位置与冗余特惠球员。',
+      },
+      {
+        badge: '联赛体验',
+        tone: 'gold',
+        title: '优化 AI 俱乐部阵型与战术动态调整',
+        desc: 'AI 俱乐部在保留各自执教风格的前提下，会根据阵容结构与近期战绩更合理地调整阵型与战术搭配。',
+      },
+    ],
+  },
   {
     version: 'v1.5.8',
     date: '2026-12-23',

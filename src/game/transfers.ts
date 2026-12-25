@@ -11,7 +11,7 @@
  */
 import type { AIClubState, AITeam, DetailedPosition, GameState, Player, TierId, TransferOffer } from './types.ts'
 import { recordTransfer } from './transfer-news.ts'
-import { analyzeAIDepth } from './ai-depth.ts'
+import { analyzeAIDepth, analyzeAINaturalDepth, analyzeAIPositionBalance, playerPrimaryBucket } from './ai-depth.ts'
 import { PLAYABLE_PROFICIENCY, caOf } from './ca.ts'
 import { detailedPositionValue, mainDetailedPosition } from './detailed-positions.ts'
 import { AI_SQUAD_LIMIT, aiBidFor, aiMaxBid, aiTransferCashBudget, isRealStar, primaryPosition, recordAISigning, registerAIStar } from './ai-club.ts'
@@ -21,7 +21,7 @@ import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squa
 import { aiAvailabilityFromGame, type AITeamAvailability } from './ai-competitiveness.ts'
 import { aiRecruitmentContext, rankAIRecruitmentCandidates, settledLocalRecruitmentRound } from './ai-recruitment.ts'
 import { rankSuperAiCandidates, type SuperAiTarget } from './super-ai.ts'
-import { bestMarketValue, sellerSquadError, transferWindowOpen } from './market.ts'
+import { bestMarketValue, joinRoster, sellerSquadError, transferWindowOpen } from './market.ts'
 import type { MarketValueGame } from './market-valuation.ts'
 import { youthTransferBlocked } from './youth.ts'
 import { applySatisfactionReleaseEvent, endSatisfactionMembership, isHigherTierBuyer, noteSatisfactionBlockedOffer, releaseOfferEvidence } from './satisfaction-game.ts'
@@ -29,7 +29,7 @@ import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { economyOf } from './economy.ts'
-import { FFP_START_SEASON, aiFfpAllowsSigning, breakYouthLoyalty } from './ffp.ts'
+import { FFP_START_SEASON, aiFfpAllowsSigning, breakYouthLoyalty, ffpTransferRestrictionError } from './ffp.ts'
 import { TIER_RANK, negotiationDemands } from './negotiation.ts'
 import { aiAcquisitionCapValue } from './market-valuation.ts'
 import { wageForPlayer } from './wages.ts'
@@ -210,6 +210,7 @@ export function aiPoachRound(input: {
   const movedOut = new Set<string>()
   const listed = clubs.flatMap(seller => {
     const depth = analyzeAIDepth(seller.team)
+    const balance = analyzeAIPositionBalance(seller.team, season)
     sellerDepths.set(seller.id, depth)
     const untouchables = aiUntouchableIds(seller.team, undefined, season)
     const sellerOutflow = aiStarterSalesOf(seller.state, season, buyOptions.day ?? aiBuyDayOf(now, input.clockShift ?? 0))
@@ -223,7 +224,8 @@ export function aiPoachRound(input: {
       const value = basePlayerMarketValue(player)
       const untouchable = untouchables.has(player.id)
       const depthShortage = !depth.expendable.has(player.id)
-      const fireSale = Boolean(seller.state.fireSalePlayerIds?.includes(player.id))
+      const positionSurplus = !untouchable && !starterIds.has(player.id) && balance.surplusIds.has(player.id)
+      const fireSale = Boolean(seller.state.fireSalePlayerIds?.includes(player.id)) || positionSurplus
       const ffpPressure = !fireSale && !intentionalPush && lastTier >= 2
       const clubCrisis = lastTier >= 4 || (lastTier >= 3 && !intentionalPush)
       const remaining = player.contract?.expiresSeason !== undefined ? player.contract.expiresSeason - season : undefined
@@ -348,6 +350,191 @@ export function aiPoachRound(input: {
       moves.push(move)
       input.onMove?.(move, source)
       break
+    }
+  }
+  return moves
+}
+
+export type SwapMove = {
+  clubAId: string
+  clubBId: string
+  /** A 送给 B 的球员（通常是 A 的囤积冗余位置，如多出的边锋）。 */
+  playerFromAId: string
+  playerFromAName: string
+  /** B 送给 A 的球员（填补 A 的自然位置短板，如正印中场）。 */
+  playerFromBId: string
+  playerFromBName: string
+  /** A 补给 B 的差价现金（>0 表示 A 贴钱）。 */
+  cashFromA: number
+  /** B 补给 A 的差价现金（>0 表示 B 贴钱）。 */
+  cashFromB: number
+  taxBurned: number
+}
+
+const DEFAULT_AI_SWAP_MAX_MOVES = 4
+
+/**
+ * AI 之间「位置互补互换交易（Player Swap + Cash）」：
+ * 主动把严重囤积位置（如 13 名边锋）的非首发冗余球员，与另一家拥有富余正印中场/中锋/边卫的 AI 互换，
+ * 按原始身价差额补齐现金（现金部分照扣 8% 团结税），受预算、FFP、不可售核心与买人名额严格约束。
+ */
+export function aiSwapRound(input: {
+  clubs: MarketClub[]
+  season: number
+  round: number
+  now?: number
+  clockShift?: number
+  seed: number
+  maxMoves?: number
+  onSwap?: (move: SwapMove, playerFromA: Player, playerFromB: Player) => void
+}): SwapMove[] {
+  const { clubs, season, round, now = Date.now() } = input
+  const buyOptions: AIBuyCheckOptions = { round, day: aiBuyDayForRound(round, input.now, input.clockShift) }
+  const moves: SwapMove[] = []
+  const maxMoves = input.maxMoves ?? DEFAULT_AI_SWAP_MAX_MOVES
+  if (clubs.length < 2 || maxMoves <= 0) return moves
+
+  const order = [...clubs].sort((a, b) => a.id.localeCompare(b.id))
+  const rng = derivedRng(input.seed, 'swap-order', season, round)
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = rng.int(i + 1)
+    ;[order[i], order[j]] = [order[j], order[i]]
+  }
+  const tradedClubs = new Set<string>()
+  const tradedPlayers = new Set<string>()
+
+  const canSwapAway = (club: MarketClub, player: Player, untouchables: ReadonlySet<string>): boolean => {
+    if (tradedPlayers.has(player.id)) return false
+    if (player.loan || isTsubasaPlayer(player) || isRetiringThisSeason(season, player)) return false
+    if (youthTransferBlocked(player, now)) return false
+    if (untouchables.has(player.id)) return false
+    return basePlayerMarketValue(player) > 0
+  }
+
+  for (const clubA of order) {
+    if (moves.length >= maxMoves) break
+    if (tradedClubs.has(clubA.id)) continue
+    if (aiBuysLeft(clubA.state, season, clubA.pendingSignings?.length ?? 0, buyOptions) <= 0) continue
+
+    const balA = analyzeAIPositionBalance(clubA.team, season)
+    const natA = analyzeAINaturalDepth(clubA.team)
+    if (balA.tradeableSurplusPlayers.length === 0) continue
+    if (natA.missing === 0 && balA.shortBuckets.length === 0) continue
+
+    const untouchA = aiUntouchableIds(clubA.team, undefined, season)
+    const surplusA = balA.tradeableSurplusPlayers.filter((p) => canSwapAway(clubA, p, untouchA))
+    if (surplusA.length === 0) continue
+
+    const shortBucketSetA = new Set(balA.shortBuckets)
+    let matched = false
+
+    for (const clubB of order) {
+      if (clubB === clubA || tradedClubs.has(clubB.id)) continue
+      if (aiBuysLeft(clubB.state, season, clubB.pendingSignings?.length ?? 0, buyOptions) <= 0) continue
+
+      const balB = analyzeAIPositionBalance(clubB.team, season)
+      const natB = analyzeAINaturalDepth(clubB.team)
+      const depthB = analyzeAIDepth(clubB.team)
+      const untouchB = aiUntouchableIds(clubB.team, undefined, season)
+      const starterIdsB = new Set(clubB.team.lineup.starters.map((s) => s.playerId))
+
+      // 从 B 队找一名能填补 A 队自然位置短板（且 B 队可放行：非核心、非首发或 B 队本身也冗余）的球员
+      const candidatesB = clubB.team.players
+        .filter((p) => {
+          if (!canSwapAway(clubB, p, untouchB)) return false
+          if (!depthB.expendable.has(p.id) && !balB.surplusIds.has(p.id)) return false
+          if (starterIdsB.has(p.id) && !balB.surplusIds.has(p.id)) return false
+          const fillsA = natA.improves(p) || shortBucketSetA.has(playerPrimaryBucket(p))
+          if (!fillsA) return false
+          if (season >= FFP_START_SEASON) {
+            if (!aiFfpAllowsSigning(clubA.state, p, true)) return false
+            const dA = negotiationDemands({ seed: input.seed, season: { index: season } as GameState['season'] }, p)
+            if (dA.minTier && TIER_RANK[dA.minTier] > TIER_RANK[clubA.tier]) return false
+          }
+          return true
+        })
+        .sort((x, y) => Number(balB.surplusIds.has(y.id)) - Number(balB.surplusIds.has(x.id)) || caOfPlayer(y) - caOfPlayer(x))
+
+      if (candidatesB.length === 0) continue
+
+      for (const pB of candidatesB) {
+        const valB = basePlayerMarketValue(pB)
+        // 为 pB 从 A 队的冗余球员里匹配最互补且身价相近的 pA
+        const shortBucketSetB = new Set(balB.shortBuckets)
+        let bestA: { player: Player; val: number; score: number } | null = null
+        for (const pA of surplusA) {
+          const bucketA = playerPrimaryBucket(pA)
+          if (balB.isHoarded(pA)) continue
+          const fillsB = natB.improves(pA) || shortBucketSetB.has(bucketA)
+          const sameBucketInB = clubB.team.players.filter((x) => playerPrimaryBucket(x) === bucketA)
+          const weakestB = sameBucketInB.length ? Math.min(...sameBucketInB.map(caOfPlayer)) : 0
+          const upgradesB = sameBucketInB.length === 0 || caOfPlayer(pA) >= weakestB + 12
+          if (!fillsB && !upgradesB) continue
+          if (season >= FFP_START_SEASON) {
+            if (!aiFfpAllowsSigning(clubB.state, pA, fillsB)) continue
+            const dB = negotiationDemands({ seed: input.seed, season: { index: season } as GameState['season'] }, pA)
+            if (dB.minTier && TIER_RANK[dB.minTier] > TIER_RANK[clubB.tier]) continue
+          }
+          const valA = basePlayerMarketValue(pA)
+          const ratio = valA / Math.max(1, valB)
+          if (ratio < 0.45 || ratio > 2.2) continue
+
+          const cashFromA = valB > valA ? roundPrice(valB - valA) : 0
+          const cashFromB = valA > valB ? roundPrice(valA - valB) : 0
+          const budgetA = aiTransferCashBudget(clubA.state, clubA.tier, clubA.committed ?? 0)
+          const budgetB = aiTransferCashBudget(clubB.state, clubB.tier, clubB.committed ?? 0)
+          if (cashFromA > budgetA || cashFromB > budgetB) continue
+
+          const score = (fillsB ? 100 : 20) + caOfPlayer(pA) - Math.abs(valA - valB) / 500_000
+          if (!bestA || score > bestA.score) bestA = { player: pA, val: valA, score }
+        }
+        if (!bestA) continue
+
+        const pA = bestA.player
+        const cashFromA = valB > bestA.val ? roundPrice(valB - bestA.val) : 0
+        const cashFromB = bestA.val > valB ? roundPrice(bestA.val - valB) : 0
+        const cleanA = untrainedPlayer(pA)
+        const cleanB = untrainedPlayer(pB)
+
+        // 先离队再入队，互换前后两队人数均保持不变，现金差额扣 8% 团结税
+        const resA = leaveAIClub(clubA, pA, cashFromB)
+        const resB = leaveAIClub(clubB, pB, cashFromA)
+        joinAIClub(clubA, cleanB, cashFromA, season, undefined, buyOptions)
+        joinAIClub(clubB, cleanA, cashFromB, season, undefined, buyOptions)
+
+        if (clubA.state.replacementNeeds?.length) {
+          const posB = primaryPosition(cleanB)
+          const idx = clubA.state.replacementNeeds.findIndex((n) => n.season === season && n.position === posB)
+          if (idx >= 0) clubA.state.replacementNeeds.splice(idx, 1)
+        }
+        if (clubB.state.replacementNeeds?.length) {
+          const posA = primaryPosition(cleanA)
+          const idx = clubB.state.replacementNeeds.findIndex((n) => n.season === season && n.position === posA)
+          if (idx >= 0) clubB.state.replacementNeeds.splice(idx, 1)
+        }
+
+        tradedClubs.add(clubA.id)
+        tradedClubs.add(clubB.id)
+        tradedPlayers.add(pA.id)
+        tradedPlayers.add(pB.id)
+
+        const move: SwapMove = {
+          clubAId: clubA.id,
+          clubBId: clubB.id,
+          playerFromAId: pA.id,
+          playerFromAName: pA.name,
+          playerFromBId: pB.id,
+          playerFromBName: pB.name,
+          cashFromA,
+          cashFromB,
+          taxBurned: resA.tax + resB.tax,
+        }
+        moves.push(move)
+        input.onSwap?.(move, pA, pB)
+        matched = true
+        break
+      }
+      if (matched) break
     }
   }
   return moves
@@ -603,22 +790,73 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
       if (!aiFfpAllowsSigning(buyer.state, player, priority === 'starter' || priority === 'backup')) continue
       const id = `offer-${season}-${round}-${buyer.id}-${player.id}`
       if (seen.has(id)) continue
+
+      // 若买家存在严重位置囤积（如 13 名边锋）且正求购填补自然短板的球员（如中场），
+      // 可主动提出「本队冗余球员 + 现金补差」互换方案，既帮 AI 清理冗余又突破纯现金不足限制。
+      let chosenSwap: TransferOffer['swapPlayer'] | undefined
+      let cashAmount = price
+      const buyerBal = context.positionBalance
+      const buyerNat = context.naturalDepth
+      const fillsBuyerGap = priority === 'starter' || priority === 'backup' || buyerNat.improves(player)
+      if (!superTargets && season >= FFP_START_SEASON && fillsBuyerGap && buyerBal.tradeableSurplusPlayers.length > 0) {
+        const untouchBuyer = aiUntouchableIds(buyer.team, undefined, season)
+        const pendingSwapIds = new Set(
+          pendingOffers(game).map((o) => o.swapPlayer?.playerId).filter((pid): pid is string => Boolean(pid)),
+        )
+        const humanBucketCounts = new Map<string, number>()
+        for (const hp of game.roster) {
+          const b = playerPrimaryBucket(hp)
+          humanBucketCounts.set(b, (humanBucketCounts.get(b) ?? 0) + 1)
+        }
+        const swapCandidate = buyerBal.tradeableSurplusPlayers
+          .filter((sp) => {
+            if (untouchBuyer.has(sp.id) || pendingSwapIds.has(sp.id)) return false
+            if (sp.loan || isTsubasaPlayer(sp) || isRetiringThisSeason(season, sp) || youthTransferBlocked(sp, now)) return false
+            if (game.roster.some((hp) => hp.id === sp.id)) return false
+            const spVal = basePlayerMarketValue(sp)
+            if (spVal < Math.round(price * 0.10) || spVal > Math.round(price * 1.05)) return false
+            // 避免把玩家已经极度溢出的位置硬塞给玩家（除非纯现金买不起才兜底提出）
+            const spBucket = playerPrimaryBucket(sp)
+            if (price <= budget && (humanBucketCounts.get(spBucket) ?? 0) >= 6) return false
+            return true
+          })
+          .sort((a, b) => basePlayerMarketValue(b) - basePlayerMarketValue(a))[0]
+        if (swapCandidate) {
+          const swapVal = basePlayerMarketValue(swapCandidate)
+          const cashTopUp = Math.max(0, roundPrice(price - swapVal))
+          const shouldProposeSwap = price > budget || buyerBal.surplusPlayers.length >= 2
+          if (shouldProposeSwap && cashTopUp <= budget) {
+            chosenSwap = {
+              playerId: swapCandidate.id,
+              playerName: swapCandidate.name,
+              position: mainDetailedPosition(swapCandidate) ?? offerPositionOf(swapCandidate),
+              age: swapCandidate.age ?? 24,
+              baseCa: Math.round(caOfPlayer(swapCandidate)),
+              value: swapVal,
+            }
+            cashAmount = cashTopUp
+          }
+        }
+      }
+
       // 玩家决定是否放人：估值只用于衡量预算，不因其在玩家队里是主力而禁止询价。
-      if (price > budget) continue
+      if (cashAmount > budget) continue
       if (superTargets) {
         if (context.buysLeft(player) <= 0) continue
         if (price > aiMaxBid(buyer.state, buyer.tier, value, context.committedFunds + (buyer.committed ?? 0))) continue
-      } else if (!aiBidFor({ state: buyer.state, tier: buyer.tier, player, squad: context.projected,
+      } else if (!chosenSwap && !aiBidFor({ state: buyer.state, tier: buyer.tier, player, squad: context.projected,
         depth: context.depth, get squadStats() { return context.squadStats }, value, minimum: price, committed: context.committedFunds + (buyer.committed ?? 0), buysLeft: context.buysLeft(player), priority })) continue
+      else if (chosenSwap && context.buysLeft(player) <= 0) continue
       const aiMaxWillingness = Math.min(Number.isFinite(maxCap) ? maxCap : roundPrice(price * 1.12), Math.max(price, roundPrice(price * 1.12)))
-      const isGapFill = priority === 'starter' || priority === 'backup' || context.depth.missing > 0
+      const isGapFill = priority === 'starter' || priority === 'backup' || context.depth.missing > 0 || buyerNat.missing > 0
       const offer: TransferOffer = {
         id, clubId: buyer.id, clubName: buyer.name, tier: buyer.tier,
-        targetPosition: offerPositionOf(player, context.depth.missing ? context.depth.shortPositions : undefined),
+        targetPosition: offerPositionOf(player, context.depth.missing ? context.depth.shortPositions : buyerNat.missing ? buyerNat.shortPositions : undefined),
         ...(isGapFill ? { forGap: true } : {}),
         playerId: player.id, playerName: player.name,
-        amount: price, value, createdAt: now, expiresAt: now + OFFER_RESPONSE_MS, status: 'pending', counterRounds: 0, aiMaxWillingness,
+        amount: cashAmount, value, createdAt: now, expiresAt: now + OFFER_RESPONSE_MS, status: 'pending', counterRounds: 0, aiMaxWillingness,
         ...(superTargets ? { aiFeeLimit: maxCap } : {}),
+        ...(chosenSwap ? { swapPlayer: chosenSwap } : {}),
       }
       ;(game.transferOffers ??= []).push(offer)
       pendingPlayerIds.add(player.id)
@@ -637,7 +875,7 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
  * - 轮换 / 替补球员在报价 ≥ 身价 1.6 倍时触发。
  */
 export const isHighOffer = (
-  offer: Pick<TransferOffer, 'amount' | 'value' | 'playerId'>,
+  offer: Pick<TransferOffer, 'amount' | 'value' | 'playerId' | 'swapPlayer'>,
   game?: Pick<GameState, 'roster' | 'lineup' | 'appearances' | 'season' | 'world'>,
 ): boolean => {
   if (!(offer.value > 0)) return false
@@ -648,7 +886,7 @@ export const isHighOffer = (
       ratio = STARTER_HIGH_OFFER_RATIO
     }
   }
-  return offer.amount >= offer.value * ratio
+  return (offer.amount + (offer.swapPlayer?.value ?? 0)) >= offer.value * ratio
 }
 
 function inRenewalImmunity(game: Pick<GameState, 'season' | 'world'>, player: Player): boolean {
@@ -680,7 +918,7 @@ export type ExpireOffersOptions = {
 }
 
 function buyerOfferWithdrawNote(
-  offer: Pick<TransferOffer, 'clubName' | 'amount' | 'forGap'>,
+  offer: Pick<TransferOffer, 'clubName' | 'amount' | 'forGap' | 'swapPlayer'>,
   buyer: MarketClub | undefined,
   season: number,
   buyOptions?: AIBuyCheckOptions,
@@ -693,8 +931,16 @@ function buyerOfferWithdrawNote(
       ? `${buyer.name} 本半程买人名额已用完，报价已撤回`
       : `${buyer.name} 本赛季买人名额已用完，报价已撤回`
   }
+  if (offer.swapPlayer) {
+    const swapStillThere = buyer.team.players.some(
+      (p) => p.id === offer.swapPlayer!.playerId && !p.loan && !isRetiringThisSeason(season, p),
+    )
+    if (!swapStillThere) {
+      return `${buyer.name} 拟用于互换的 ${offer.swapPlayer.playerName} 已离队，报价已撤回`
+    }
+  }
   const buyerSquad = [...buyer.team.players, ...pendingAuctionSignings]
-  if (buyerSquad.length >= AI_SQUAD_LIMIT) {
+  if (!offer.swapPlayer && buyerSquad.length >= AI_SQUAD_LIMIT) {
     return `${buyer.name} 阵容已满，报价已撤回`
   }
   if (buyer.state.economy.balance < offer.amount) {
@@ -702,7 +948,10 @@ function buyerOfferWithdrawNote(
   }
   if (targetPlayer && offer.forGap) {
     const depth = analyzeAIDepth({ ...buyer.team, players: buyerSquad })
-    if (!depth.improves(targetPlayer)) {
+    const natDepth = analyzeAINaturalDepth({ ...buyer.team, players: buyerSquad })
+    const bal = analyzeAIPositionBalance({ ...buyer.team, players: buyerSquad }, season)
+    const fillsBucketGap = bal.shortBuckets.includes(playerPrimaryBucket(targetPlayer))
+    if (!depth.improves(targetPlayer) && !natDepth.improves(targetPlayer) && !fillsBucketGap) {
       return `${buyer.name} 该位置已完成补强，报价已撤回`
     }
   }
@@ -905,7 +1154,19 @@ export function respondToOffer(
   if (buyer.state.economy.balance - reservedCommitments < offer.amount) {
     return { ok: false, error: `${buyer.name} 当前资金已被其他待处理转会占用，暂无法支付`, ...(expired ? { stateChanged: true } : {}) }
   }
-  if (!Number.isSafeInteger(offer.amount) || offer.amount <= 0) return { ok: false, error: '报价金额无效', ...(expired ? { stateChanged: true } : {}) }
+  if (!Number.isSafeInteger(offer.amount) || (offer.swapPlayer ? offer.amount < 0 : offer.amount <= 0)) {
+    return { ok: false, error: '报价金额无效', ...(expired ? { stateChanged: true } : {}) }
+  }
+  const swapSource = offer.swapPlayer
+    ? buyer.team.players.find((item) => item.id === offer.swapPlayer!.playerId)
+    : undefined
+  if (offer.swapPlayer && (!swapSource || swapSource.loan || isRetiringThisSeason(season, swapSource) || isTsubasaPlayer(swapSource))) {
+    offer.status = 'withdrawn'
+    offer.resolvedAt = now
+    offer.note = `${buyer.name} 拟互换的 ${offer.swapPlayer.playerName} 已不可交易，报价已撤回`
+    trimOffers(game)
+    return { ok: false, error: offer.note, offer, withdrawn: true, stateChanged: true }
+  }
   const signing = untrainedPlayer(player)
   const ledger = (buyer.commitments ?? aiOfferCommitments(game, accountId, now).filter(item => item.clubId === buyer.id))
     .filter(item => item.kind !== 'offer')
@@ -919,13 +1180,23 @@ export function respondToOffer(
   const extraCommitted = buyer.commitments ? 0 : (buyer.committed ?? 0)
   if (context.availableBudget - extraCommitted < offer.amount) return { ok: false, error: `${buyer.name} 现在付不起这笔钱了`, ...(expired ? { stateChanged: true } : {}) }
   if (context.projectedIds.has(player.id)) return { ok: false, error: '球员已在对方阵容或另有在途签约', ...(expired ? { stateChanged: true } : {}) }
-  if (context.projected.length >= AI_SQUAD_LIMIT) return { ok: false, error: `${buyer.name} 阵容已满`, ...(expired ? { stateChanged: true } : {}) }
+  if (!swapSource && context.projected.length >= AI_SQUAD_LIMIT) return { ok: false, error: `${buyer.name} 阵容已满`, ...(expired ? { stateChanged: true } : {}) }
+  const cleanSwap = swapSource ? untrainedPlayer(swapSource) : undefined
+  if (cleanSwap) {
+    const ffpErr = ffpTransferRestrictionError(game, { incoming: cleanSwap, outgoingPlayerIds: [player.id] })
+    if (ffpErr) return { ok: false, error: ffpErr, ...(expired ? { stateChanged: true } : {}) }
+  }
   const roster = game.roster.filter((item) => item.id !== player.id)
-  if (roster.length < MIN_SQUAD) return { ok: false, error: `阵容必须保留至少 ${MIN_SQUAD} 人`, ...(expired ? { stateChanged: true } : {}) }
-  const repaired = repairLineup(roster, game.lineup)
-  if (!validateLineup(roster, repaired.lineup).valid) return { ok: false, error: '卖掉他之后无法组成合法阵容', ...(expired ? { stateChanged: true } : {}) }
+  const nextRoster = cleanSwap ? [...roster, cleanSwap] : roster
+  if (nextRoster.length < MIN_SQUAD) return { ok: false, error: `阵容必须保留至少 ${MIN_SQUAD} 人`, ...(expired ? { stateChanged: true } : {}) }
+  const repaired = repairLineup(nextRoster, game.lineup)
+  if (!validateLineup(nextRoster, repaired.lineup).valid) return { ok: false, error: '交易后无法组成合法阵容', ...(expired ? { stateChanged: true } : {}) }
   const ownTier = game.season?.tier ?? game.world?.clubs.find(club => club.id === 'player')?.tier
   applySatisfactionReleaseEvent(game, player.id, { kind: 'transfer-completed', offer: releaseOfferEvidence(game, offer, isHigherTierBuyer(ownTier, offer.tier)) })
+  if (swapSource) {
+    // 互换成交时先让对方冗余球员离队，确保对方阵容与名额原子腾出
+    leaveAIClub(buyer, swapSource, 0)
+  }
   const { netReceived, taxBurned } = executePlayerSaleToAI({
     game,
     player,
@@ -939,6 +1210,13 @@ export function respondToOffer(
     offerValue: offer.value,
     buyOptions: { ...buyOptions, useReplacementCredit: context.usesReplacementCredit(signing) },
   })
+  if (cleanSwap && offer.swapPlayer) {
+    breakYouthLoyalty(cleanSwap)
+    joinRoster(game, cleanSwap, offer.swapPlayer.value)
+    const afterSwapRepaired = repairLineup(game.roster, game.lineup)
+    if (validateLineup(game.roster, afterSwapRepaired.lineup).valid) game.lineup = afterSwapRepaired.lineup
+    recordTransfer(game, cleanSwap, game.clubName, offer.swapPlayer.value, 'offer', buyer.name, now, offer.swapPlayer.value)
+  }
   if (buyer.state.replacementNeeds?.length) {
     const signedPos = primaryPosition(signing)
     const needIdx = buyer.state.replacementNeeds.findIndex((need) => need.season === season && need.position === signedPos)
@@ -947,7 +1225,9 @@ export function respondToOffer(
   endSatisfactionMembership(game, player.id)
   offer.status = 'accepted'
   offer.resolvedAt = now
-  offer.note = `成交（扣 8% 团结税 ${taxBurned.toLocaleString()}，实收 ${netReceived.toLocaleString()}）`
+  offer.note = offer.swapPlayer
+    ? `互换成交：获得 ${offer.swapPlayer.playerName} + 税后现金 ${netReceived.toLocaleString()}${taxBurned > 0 ? `（扣税 ${taxBurned.toLocaleString()}）` : ''}`
+    : `成交（扣 8% 团结税 ${taxBurned.toLocaleString()}，实收 ${netReceived.toLocaleString()}）`
   for (const other of pendingOffers(game)) {
     if (other.playerId !== player.id) continue
     other.status = 'withdrawn'

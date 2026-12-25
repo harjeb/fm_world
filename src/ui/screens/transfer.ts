@@ -723,8 +723,12 @@ function offersTab(): string {
     const offerAcceptBlocked = acceptBlocked || retiring
     const offerAcceptReason = retiring ? retiringLockReason(player!) : acceptReason
     const offerActionBlocked = retiring || Boolean(game.activeMatch)
-    const premium = offer.value > 0 ? offer.amount / offer.value - 1 : 0
+    const totalOfferVal = offer.amount + (offer.swapPlayer?.value ?? 0)
+    const premium = offer.value > 0 ? totalOfferVal / offer.value - 1 : 0
     const netPreview = Math.floor(offer.amount * (1 - TRANSFER_SOLIDARITY_TAX_RATE))
+    const swapLabel = offer.swapPlayer
+      ? `<small class="gold block-sub">互换 ${esc(offer.swapPlayer.playerName)} (${esc(offer.swapPlayer.position)} · CA ${offer.swapPlayer.baseCa} · 估 ${offer.swapPlayer.value.toLocaleString()})</small>`
+      : ''
     const high = isHighOffer(offer, game)
     const alreadyLocked = isPlayerNotForSale(game, offer.playerId)
     const countersUsed = offer.counterRounds ?? 0
@@ -733,14 +737,14 @@ function offersTab(): string {
       <td>${clubName(offer.clubId, 14)}</td>
       <td>${player ? playerPositionBadge(player) : ''}</td>
       <td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(offer.playerId)}">${esc(offer.playerName)}</button>${retiring ? tag('本季末退役', 'bad') : ''}${player ? `<small>${player.age ?? 24} 岁 · 原始 CA ${initialDisplayCA(player).toFixed(0)}</small>` : ''}</td>
-      <td class="num strong">${offer.amount.toLocaleString()}<small class="up block-sub">税后实收 ${netPreview.toLocaleString()}</small></td>
+      <td class="num strong">${offer.swapPlayer ? `${offer.amount > 0 ? `现金 ${offer.amount.toLocaleString()}` : '纯球员互换'}${swapLabel}<small class="up block-sub">合估 ${totalOfferVal.toLocaleString()}${offer.amount > 0 ? ` · 现金实收 ${netPreview.toLocaleString()}` : ''}</small>` : `${offer.amount.toLocaleString()}<small class="up block-sub">税后实收 ${netPreview.toLocaleString()}</small>`}</td>
       <td class="num dim">${offer.value.toLocaleString()}</td>
       <td class="num ${premium >= 0 ? 'up' : 'down'}">${premium >= 0 ? '+' : ''}${Math.round(premium * 100)}%</td>
       <td>${high ? tag(`高价拒绝可进面谈`, 'gold') : '<span class="muted small">常规报价</span>'}${countersUsed > 0 ? `<small class="dim block-sub">还价 ${countersUsed}/2</small>` : ''}</td>
       <td class="num"><span class="countdown" data-countdown-end="${offer.expiresAt}">${countdownText(offer.expiresAt - serverNow())}</span></td>
       <td class="num actions-cell">
         <button class="btn small primary" data-action="offer-accept" data-offer="${esc(offer.id)}" ${offerAcceptBlocked ? `disabled title="${esc(offerAcceptReason)}"` : `title="接受并成交，税后实收 ${netPreview.toLocaleString()}"`}>接受</button>
-        <button class="btn small" data-action="offer-counter-open" data-offer="${esc(offer.id)}" ${retiring ? `disabled title="${esc(retiringLockReason(player!))}"` : countersUsed >= 2 || game.activeMatch ? 'disabled title="每份报价最多还价 2 轮"' : ''}>还价</button>
+        <button class="btn small" data-action="offer-counter-open" data-offer="${esc(offer.id)}" ${offer.swapPlayer ? 'disabled title="球员互换报价请直接接受或拒绝"' : retiring ? `disabled title="${esc(retiringLockReason(player!))}"` : countersUsed >= 2 || game.activeMatch ? 'disabled title="每份报价最多还价 2 轮"' : ''}>还价</button>
         <button class="btn small ghost" data-action="offer-bidwar" data-offer="${esc(offer.id)}" ${offerActionBlocked ? `disabled title="${esc(retiring ? retiringLockReason(player!) : '比赛进行中')}"` : ''} title="通知其他潜在买家加入微型竞价 (+3%–8%)">引竞价</button>
         <button class="btn small ghost" data-action="offer-reject" data-offer="${esc(offer.id)}">拒绝</button>
         ${!alreadyLocked && !retiring ? `<button class="btn small ghost" data-action="offer-reject-lock" data-offer="${esc(offer.id)}" title="拒绝这份报价并将该球员设为非卖品，之后不再收到 AI 报价">${icon('lock', 11)}非卖</button>` : ''}
@@ -762,7 +766,7 @@ function offersTab(): string {
       </details>
     </td></tr>` : ''}`
   }).join('')
-  const history = done.map((offer) => `<li>${kw(offer.clubName, 'club')} 出价 ${kw(offer.amount.toLocaleString(), 'num')} 求购 ${kw(offer.playerName, 'person')} · ${OFFER_STATUS[offer.status]}${offer.note ? ` · <span class="muted">${esc(offer.note)}</span>` : ''}</li>`).join('')
+  const history = done.map((offer) => `<li>${kw(offer.clubName, 'club')} ${offer.swapPlayer ? `以 ${kw(offer.swapPlayer.playerName, 'person')} + 现金 ${kw(offer.amount.toLocaleString(), 'num')} 互换求购` : `出价 ${kw(offer.amount.toLocaleString(), 'num')} 求购`} ${kw(offer.playerName, 'person')} · ${OFFER_STATUS[offer.status]}${offer.note ? ` · <span class="muted">${esc(offer.note)}</span>` : ''}</li>`).join('')
   return `${officePanel}${panel(`待回复的报价 <small>${pending.length}</small>`, rows
       ? `${acceptReason ? `<p class="hint">${esc(acceptReason)}</p>` : ''}<div class="table-scroll"><table class="dt transfer-table"><thead><tr><th>求购球队</th><th>位置</th><th>球员</th><th class="num">报价 / 税后</th><th class="num">身价</th><th class="num">溢价</th><th>状态</th><th class="num">剩余</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
       : emptyState('暂时没有报价。可在「卖人与外租」点击「推给 AI」主动招揽买家。'), { flush: true })}

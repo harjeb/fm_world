@@ -3335,8 +3335,10 @@ document.addEventListener('click', async (event) => {
       const netPreview = Math.floor(offer.amount * (1 - TRANSFER_SOLIDARITY_TAX_RATE))
       if (accept && !await confirmModal({
         kicker: '收到的转会报价',
-        title: `确认接受 ${offer.clubName} 的报价？`,
-        message: `将以 ${offer.amount.toLocaleString()} 把 ${offer.playerName} 卖给 ${offer.clubName}（扣 8% 团结税后实收 ${netPreview.toLocaleString()}），成交后立即到账。`,
+        title: offer.swapPlayer ? `确认接受 ${offer.clubName} 的球员互换报价？` : `确认接受 ${offer.clubName} 的报价？`,
+        message: offer.swapPlayer
+          ? `将送出 ${offer.playerName} 给 ${offer.clubName}，换回 ${offer.swapPlayer.playerName}（${offer.swapPlayer.position} · 原始 CA ${offer.swapPlayer.baseCa}）${offer.amount > 0 ? ` + 现金 ${offer.amount.toLocaleString()}（扣 8% 团结税后实收 ${netPreview.toLocaleString()}）` : ''}，成交后立即生效。`
+          : `将以 ${offer.amount.toLocaleString()} 把 ${offer.playerName} 卖给 ${offer.clubName}（扣 8% 团结税后实收 ${netPreview.toLocaleString()}），成交后立即到账。`,
         confirmText: '确认接受',
         confirmTone: 'primary',
       })) break
@@ -3356,7 +3358,9 @@ document.addEventListener('click', async (event) => {
           render()
           const next = await respondOfferOnline(offerId, accept, markNotForSale)
           const msg = accept
-            ? `${offer.playerName} 已转会 ${offer.clubName}，税后实收 ${netPreview.toLocaleString()}。`
+            ? (offer.swapPlayer
+              ? `互换成交：送出 ${offer.playerName}，获得 ${offer.swapPlayer.playerName}${offer.amount > 0 ? ` + 税后现金 ${netPreview.toLocaleString()}` : ''}。`
+              : `${offer.playerName} 已转会 ${offer.clubName}，税后实收 ${netPreview.toLocaleString()}。`)
             : next.offerOfficeDialog?.offerId === offerId
               ? `${offer.playerName} 请求与你进行办公室面谈（可选加薪续约、设心理标价或强硬拒绝）。`
               : markNotForSale

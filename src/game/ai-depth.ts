@@ -1,15 +1,49 @@
-import { PLAYABLE_PROFICIENCY } from './ca.ts'
+import { PLAYABLE_PROFICIENCY, caOf } from './ca.ts'
 import { FORMATIONS } from './data/formations.ts'
-import { detailedPositionValue, effectiveSlotPosition } from './detailed-positions.ts'
-import type { AITeam, Player } from './types.ts'
+import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
+import { detailedPositionValue, effectiveSlotPosition, mainDetailedPosition } from './detailed-positions.ts'
+import { isRetiringThisSeason } from './retirement.ts'
+import type { AITeam, DetailedPosition, Player } from './types.ts'
 
-/** 按实际战术位置匹配首发或两套阵容。多面手可以连锁换位，每个人只占一个槽。 */
-export function analyzeAIDepth(team: Pick<AITeam, 'players' | 'lineup'>, copies: 1 | 2 = 2) {
+/** 判定球员在某细分位置具备「自然位置」胜任力的熟练度阈值（区别于 60 分客串）。 */
+export const NATURAL_PROFICIENCY = 80
+
+export type PositionBucket = 'GK' | 'CB' | 'FB' | 'CM' | 'W' | 'ST'
+
+const ALL_BUCKETS: readonly PositionBucket[] = ['GK', 'CB', 'FB', 'CM', 'W', 'ST']
+
+export function detailedPositionToBucket(pos: DetailedPosition): PositionBucket {
+  if (pos === 'GK') return 'GK'
+  if (pos === 'CB') return 'CB'
+  if (pos === 'LB' || pos === 'RB') return 'FB'
+  if (pos === 'DMF' || pos === 'CMF' || pos === 'AMF') return 'CM'
+  if (pos === 'CF' || pos === 'SS') return 'ST'
+  return 'W'
+}
+
+export function playerPrimaryBucket(player: Pick<Player, 'positions' | 'detailedPositions'>): PositionBucket {
+  const main = mainDetailedPosition(player)
+  if (main) return detailedPositionToBucket(main)
+  if (player.positions.GK > 0) return 'GK'
+  const entries: readonly [PositionBucket, number][] = [
+    ['CB', player.positions.CB ?? 0],
+    ['CM', player.positions.CM ?? 0],
+    ['W', player.positions.W ?? 0],
+    ['ST', player.positions.ST ?? 0],
+  ]
+  return [...entries].sort((a, b) => b[1] - a[1])[0][0]
+}
+
+function analyzeAIDepthWithThreshold(
+  team: Pick<AITeam, 'players' | 'lineup'>,
+  copies: 1 | 2,
+  minProficiency: number,
+) {
   const eleven = FORMATIONS[team.lineup.formationId].slots.map(slot => effectiveSlotPosition(team.lineup, slot))
   const seats = copies === 1 ? eleven : [...eleven, ...eleven]
   const seatCount = seats.length
   const players = [...new Map(team.players.map(player => [player.id, player])).values()]
-  const qualifies = (p: Player, pos: typeof seats[number]) => (p.positions.GK > 0) === (pos === 'GK') && detailedPositionValue(p, pos) >= PLAYABLE_PROFICIENCY
+  const qualifies = (p: Player, pos: typeof seats[number]) => (p.positions.GK > 0) === (pos === 'GK') && detailedPositionValue(p, pos) >= minProficiency
   // 同一阵型两套席位存在大量重复细分位置，每个球员按去重后的位置只算一次熟练度，再按原席位升序建边。
   const uniquePositions: (typeof seats[number])[] = []
   const posIdxMap = new Map<typeof seats[number], number>()
@@ -33,7 +67,7 @@ export function analyzeAIDepth(team: Pick<AITeam, 'players' | 'lineup'>, copies:
     const isGk = p.positions.GK > 0
     for (let u = 0; u < uniquePositions.length; u++) {
       const pos = uniquePositions[u]
-      posOk[u] = isGk === (pos === 'GK') && detailedPositionValue(p, pos) >= PLAYABLE_PROFICIENCY ? 1 : 0
+      posOk[u] = isGk === (pos === 'GK') && detailedPositionValue(p, pos) >= minProficiency ? 1 : 0
     }
     const list: number[] = []
     let mask = 0
@@ -110,4 +144,104 @@ export function analyzeAIDepth(team: Pick<AITeam, 'players' | 'lineup'>, copies:
     expendable,
   }
 }
+
+/** 按实际战术位置匹配首发或两套阵容（60 分可出战门槛）。多面手可以连锁换位，每个人只占一个槽。 */
+export function analyzeAIDepth(team: Pick<AITeam, 'players' | 'lineup'>, copies: 1 | 2 = 2) {
+  return analyzeAIDepthWithThreshold(team, copies, PLAYABLE_PROFICIENCY)
+}
+
+/** 按 80 分「自然位置」门槛检查两套阵容缺口，避免用 60 分客串边锋掩盖中场/中锋/边卫结构短板。 */
+export function analyzeAINaturalDepth(team: Pick<AITeam, 'players' | 'lineup'>, copies: 1 | 2 = 2) {
+  return analyzeAIDepthWithThreshold(team, copies, NATURAL_PROFICIENCY)
+}
+
+export type AIPositionBalance = {
+  counts: Record<PositionBucket, number>
+  targets: Record<PositionBucket, number>
+  hoardThresholds: Record<PositionBucket, number>
+  shortBuckets: PositionBucket[]
+  hoardedBuckets: PositionBucket[]
+  isHoarded: (player: Pick<Player, 'positions' | 'detailedPositions'>) => boolean
+  /** 处于明显溢出位置（如囤积 7+ 边锋）且优先释放的最弱非首发冗余球员。 */
+  surplusPlayers: Player[]
+  /** 处于明显溢出位置的全部非首发可交易筹码（用于 AI 互换与找玩家球员+现金交易，可选高价值替补筹码）。 */
+  tradeableSurplusPlayers: Player[]
+  surplusIds: ReadonlySet<string>
+}
+
+/** 分析 AI 俱乐部各位置大类的自然人数、阵型需求目标与明显冗余（囤积）球员。 */
+export function analyzeAIPositionBalance(
+  team: Pick<AITeam, 'players' | 'lineup'>,
+  season?: number,
+): AIPositionBalance {
+  const seats: Record<PositionBucket, number> = { GK: 0, CB: 0, FB: 0, CM: 0, W: 0, ST: 0 }
+  for (const slot of FORMATIONS[team.lineup.formationId].slots) {
+    seats[detailedPositionToBucket(effectiveSlotPosition(team.lineup, slot))]++
+  }
+  const targets: Record<PositionBucket, number> = {
+    GK: 2,
+    CB: Math.max(4, seats.CB * 2),
+    FB: seats.FB * 2,
+    CM: Math.max(4, seats.CM * 2),
+    W: Math.min(6, seats.W * 2),
+    ST: Math.max(2, seats.ST * 2),
+  }
+  const hoardThresholds: Record<PositionBucket, number> = {
+    GK: 4,
+    CB: Math.max(7, seats.CB * 2 + 2),
+    FB: Math.max(6, seats.FB * 2 + 2),
+    CM: Math.max(7, seats.CM * 2 + 2),
+    W: Math.min(8, Math.max(6, seats.W * 2 + 2)),
+    ST: Math.max(6, seats.ST * 2 + 2),
+  }
+
+  const players = [...new Map(team.players.map(player => [player.id, player])).values()]
+  const counts: Record<PositionBucket, number> = { GK: 0, CB: 0, FB: 0, CM: 0, W: 0, ST: 0 }
+  const byBucket: Record<PositionBucket, Player[]> = { GK: [], CB: [], FB: [], CM: [], W: [], ST: [] }
+  for (const player of players) {
+    const bucket = playerPrimaryBucket(player)
+    counts[bucket]++
+    byBucket[bucket].push(player)
+  }
+
+  const shortBuckets = ALL_BUCKETS.filter(b => counts[b] < targets[b])
+  const hoardedBuckets = ALL_BUCKETS.filter(b => counts[b] >= hoardThresholds[b])
+  const starterIds = new Set(team.lineup.starters.map(s => s.playerId))
+  const surplusPlayers: Player[] = []
+  const tradeableSurplusPlayers: Player[] = []
+  for (const bucket of hoardedBuckets) {
+    const keepFloor = Math.max(targets[bucket], 2)
+    const excessCount = Math.max(0, counts[bucket] - keepFloor)
+    if (excessCount <= 0) continue
+    const candidates = byBucket[bucket]
+      .filter(p =>
+        !starterIds.has(p.id)
+        && !p.loan
+        && !isTsubasaPlayer(p)
+        && !(season !== undefined && isRetiringThisSeason(season, p)),
+      )
+      .sort((a, b) =>
+        caOf(a.baseAttrs ?? a.attrs, a.positions.GK > 0) - caOf(b.baseAttrs ?? b.attrs, b.positions.GK > 0)
+        || a.id.localeCompare(b.id),
+      )
+    surplusPlayers.push(...candidates.slice(0, excessCount))
+    tradeableSurplusPlayers.push(...candidates)
+  }
+  const surplusIds = new Set(surplusPlayers.map(p => p.id))
+  return {
+    counts,
+    targets,
+    hoardThresholds,
+    shortBuckets,
+    hoardedBuckets,
+    isHoarded: (player) => {
+      const bucket = playerPrimaryBucket(player)
+      return counts[bucket] >= hoardThresholds[bucket]
+    },
+    surplusPlayers,
+    tradeableSurplusPlayers,
+    surplusIds,
+  }
+}
+
 export type AIDepth = ReturnType<typeof analyzeAIDepth>

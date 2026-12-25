@@ -1,4 +1,4 @@
-import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
+import { analyzeAIDepth, analyzeAIPositionBalance, playerPrimaryBucket, type AIDepth } from './ai-depth.ts'
 import { isRealStar, primaryPosition, registerAIStar } from './ai-club.ts'
 import { checkTransferBudget, checkWageCapForSigning, spendTransferFunds } from './board.ts'
 import { caOf } from './ca.ts'
@@ -81,13 +81,16 @@ export function currentInstallmentDebt(ledger: TransferLedger | undefined): numb
 /** 找出 AI 球队当前阵容最缺的 1–2 个位置分组，供询价提示与球员互换抵价。 */
 export function aiWantedPositions(team: Pick<AITeam, 'players' | 'lineup'>): string[] {
   const depth = analyzeAIDepth(team)
+  const balance = analyzeAIPositionBalance(team)
   const wanted: string[] = []
+  for (const bucket of balance.shortBuckets) {
+    const coarse = bucket === 'FB' ? 'W' : bucket
+    if (!wanted.includes(coarse)) wanted.push(coarse)
+  }
   for (const pos of ['GK', 'CB', 'W', 'CM', 'ST'] as const) {
     const count = team.players.filter(p => primaryPosition(p) === pos).length
     const target = pos === 'GK' ? 2 : 4
-    if (count < target || depth.missing > 0) {
-      if (count < target && !wanted.includes(pos)) wanted.push(pos)
-    }
+    if (count < target && !wanted.includes(pos)) wanted.push(pos)
   }
   if (!wanted.length && depth.missing > 0) {
     const weakest = (['GK', 'CB', 'W', 'CM', 'ST'] as const)
@@ -203,7 +206,13 @@ export function aiTermsForTarget(
   const d = depth ?? analyzeAIDepth(team)
   const untouchableSet = untouchables ?? aiUntouchableIds(team, undefined, seasonIndex)
   const untouchable = untouchableSet.has(player.id)
-  const fireSale = Boolean(aiClub?.fireSalePlayerIds?.includes(player.id))
+  const balance = analyzeAIPositionBalance(team, seasonIndex)
+  const bucket = playerPrimaryBucket(player)
+  const positionSurplus = !untouchable
+    && d.expendable.has(player.id)
+    && balance.surplusIds.has(player.id)
+    && balance.counts[bucket] >= balance.hoardThresholds[bucket] + 1
+  const fireSale = Boolean(aiClub?.fireSalePlayerIds?.includes(player.id)) || positionSurplus
   const ffpPressure = Boolean(!fireSale && (aiClub?.ffp?.history.at(-1)?.tierLevel ?? 0) >= 2)
   const clubCrisis = isClubRelegatedInWorld(game, team.id) || isClubUnderFfpCrisis(aiClub)
   const day = aiBuyDayOf(now, game.world?.clockShift ?? game.season?.clockShift ?? 0)

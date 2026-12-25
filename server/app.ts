@@ -115,7 +115,7 @@ import {
   unretireShirtNumber,
 } from '../src/game/hall-of-fame.ts'
 import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
-import { aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, pendingOffers, respondToOffer, setPlayerNotForSale, withdrawCompetingAIOffers, type MarketClub } from '../src/game/transfers.ts'
+import { aiOffersPausedForOffline, aiPoachRound, aiSwapRound, cleanupFloodedOffers, expireOffers, generateAIOffers, pendingOffers, respondToOffer, setPlayerNotForSale, withdrawCompetingAIOffers, type MarketClub } from '../src/game/transfers.ts'
 import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, startReleaseClauseNegotiation, submitClubNegotiationRound, submitPlayerContractStage } from '../src/game/transfer-negotiation.ts'
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../src/game/transfer-selling.ts'
 import { aiRenewContractsRound, ensureAIClubContracts, exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, payTransferDebtArrears, recallLoanOutPlayer, runAIBosmanTargetsOnPlayer, settleSeasonTransferLedger } from '../src/game/transfer-contracts-loans.ts'
@@ -2333,6 +2333,31 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           changed = true
         },
       })
+      // AI 之间位置互补互换交易：主动用囤积冗余位置（如多出的边锋）换取自然位置短板（如正印中场/中锋/边卫）。
+      aiSwapRound({
+        clubs: marketClubs,
+        season: serverSeason(),
+        round: settledRound,
+        now: at,
+        clockShift: sharedWorld.world.clockShift ?? 0,
+        seed: sharedWorld.seed,
+        maxMoves: 4,
+        onSwap: (move, playerFromA, playerFromB) => {
+          const clubA = sharedWorld.world.clubs.find((club) => club.id === move.clubAId)
+          const clubB = sharedWorld.world.clubs.find((club) => club.id === move.clubBId)
+          if (clubA) clubA.starPlayerIds = clubA.starPlayerIds.filter((id) => id !== move.playerFromAId)
+          if (clubB) clubB.starPlayerIds = clubB.starPlayerIds.filter((id) => id !== move.playerFromBId)
+          registerAIStar(sharedWorld.world, move.clubAId, sharedWorld.teams?.[move.clubAId], playerFromB)
+          registerAIStar(sharedWorld.world, move.clubBId, sharedWorld.teams?.[move.clubBId], playerFromA)
+          const nameA = sharedWorld.teams?.[move.clubAId]?.name ?? clubA?.name ?? move.clubAId
+          const nameB = sharedWorld.teams?.[move.clubBId]?.name ?? clubB?.name ?? move.clubBId
+          publishDeal({ playerId: move.playerFromBId, playerName: move.playerFromBName, club: nameA, amount: move.cashFromA, at: now(), kind: 'club', seller: `${nameB}（互换 ${move.playerFromAName}）` })
+          publishDeal({ playerId: move.playerFromAId, playerName: move.playerFromAName, club: nameB, amount: move.cashFromB, at: now(), kind: 'club', seller: `${nameA}（互换 ${move.playerFromBName}）` })
+          reconcileAIOffersAfterBuy(move.clubAId, playerFromB)
+          reconcileAIOffersAfterBuy(move.clubBId, playerFromA)
+          changed = true
+        },
+      })
       for (const acct of db.accounts) {
         if (!isVacantSeat(acct.id) && acct.game) {
           if (runAIBosmanTargetsOnPlayer(acct.game, marketClubs, serverSeason(), settledRound, at) > 0) {
@@ -4413,6 +4438,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (offer && stagedBuyer) {
         sharedWorld.teams![stagedBuyer.id] = stagedBuyer.team
         sharedWorld.aiClubs![stagedBuyer.id] = stagedBuyer.state
+        if (offer.swapPlayer) {
+          const buyerWorldClub = sharedWorld.world.clubs.find((club) => club.id === stagedBuyer.id)
+          if (buyerWorldClub) buyerWorldClub.starPlayerIds = buyerWorldClub.starPlayerIds.filter((id) => id !== offer.swapPlayer!.playerId)
+        }
         const moved = stagedBuyer.team.players.find((p) => p.id === offer.playerId)
         if (moved) registerAIStar(sharedWorld.world, stagedBuyer.id, stagedBuyer.team, moved)
         sharedTeamsPublicVersion++

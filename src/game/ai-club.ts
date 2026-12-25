@@ -1,4 +1,4 @@
-import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
+import { analyzeAIDepth, analyzeAINaturalDepth, analyzeAIPositionBalance, type AIDepth } from './ai-depth.ts'
 import { recordTransfer } from './transfer-news.ts'
 import { caCeilingOf, caOf } from './ca.ts'
 import { STAGES_PER_LEVEL, TIER_ROUND_INCOME, facilityLevel, facilityUpgradeCost, fanCapForSeason, isFacilityAvailable, payWageBill, projectedRoundIncome } from './economy.ts'
@@ -2030,9 +2030,13 @@ export function recordAISigning(state: AIClubState, player: Player, amount: numb
 export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: WorldClub, pool: Player[], season: number, round: number): Player | undefined {
   if (team.players.length <= AI_DEPTH_TARGET || state.lastDepthRelease === `${season}:${round}`) return
   const depth = analyzeAIDepth(team)
+  const naturalDepth = analyzeAINaturalDepth(team)
+  const balance = analyzeAIPositionBalance(team, season)
+  const hasHoardedSurplus = balance.surplusIds.size > 0 && (naturalDepth.missing > 0 || balance.shortBuckets.length > 0)
   const trimForUpgrade = !depth.missing && (
     team.players.length >= AI_SQUAD_LIMIT
     || (club.tier !== 'division2' && team.players.length >= AI_SQUAD_LIMIT - 1)
+    || (hasHoardedSurplus && team.players.length >= AI_SQUAD_LIMIT - 2)
   )
   if (!depth.missing && !trimForUpgrade) return
   const starters = new Set(team.lineup.starters.map(s => s.playerId))
@@ -2049,9 +2053,15 @@ export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: Worl
     && !(p.youthOrigin?.aiIntake?.clubId === club.id && p.youthOrigin.aiIntake.seasonIndex === season)
     && !starters.has(p.id)
     && !pool.some(f => f.id === p.id)
-    && (!trimForUpgrade || !isRealStar(p)),
+    && (!trimForUpgrade || !isRealStar(p) || (hasHoardedSurplus && balance.surplusIds.has(p.id) && team.players.length >= AI_SQUAD_LIMIT)),
   )
-    .sort((a, b) => Number(isRealStar(a)) - Number(isRealStar(b)) || effectiveOriginalCa(a) - effectiveOriginalCa(b) || a.id.localeCompare(b.id))[0]
+    // 优先清理严重囤积位置（如 13 个边锋）的冗余球员，把阵容空间留给自然短板位置。
+    .sort((a, b) =>
+      Number(balance.surplusIds.has(b.id)) - Number(balance.surplusIds.has(a.id))
+      || Number(isRealStar(a)) - Number(isRealStar(b))
+      || effectiveOriginalCa(a) - effectiveOriginalCa(b)
+      || a.id.localeCompare(b.id),
+    )[0]
   if (!p) return
   team.players = team.players.filter(x => x.id !== p.id)
   team.starPlayerIds = team.starPlayerIds.filter(id => id !== p.id)

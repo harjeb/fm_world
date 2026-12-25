@@ -722,6 +722,15 @@ export type TransferOffer = {
   aiFeeLimit?: number
   /** 是否来自玩家「向俱乐部推荐」撮合。 */
   isOfferOut?: boolean
+  /** AI 主动提出的「球员互换 + 现金」方案：AI 用本队冗余位置的球员折抵部分转会费，另补 `amount` 现金。 */
+  swapPlayer?: {
+    playerId: string
+    playerName: string
+    position: DetailedPosition
+    age: number
+    baseCa: number
+    value: number
+  }
 }
 
 /**

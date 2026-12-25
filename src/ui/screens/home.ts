@@ -380,9 +380,10 @@ function offerAlert(): string {
   if (!offers.length) return ''
   const shown = offers.slice(0, 3)
   const rows = shown.map((offer) => {
-    const premium = offer.value > 0 ? offer.amount / offer.value - 1 : 0
+    const totalVal = offer.amount + (offer.swapPlayer?.value ?? 0)
+    const premium = offer.value > 0 ? totalVal / offer.value - 1 : 0
     return `<button class="offer-alert-row" data-action="go-transfer" data-tab="offers">
-      <b>${esc(offer.clubName)}</b><span>出价</span><b class="num-text">${offer.amount.toLocaleString()}</b><span>求购</span><b>${esc(offer.playerName)}</b>
+      <b>${esc(offer.clubName)}</b>${offer.swapPlayer ? `<span>提出互换</span><b>${esc(offer.swapPlayer.playerName)}(${esc(offer.swapPlayer.position)})</b>${offer.amount > 0 ? `<span>+ 现金</span><b class="num-text">${offer.amount.toLocaleString()}</b>` : ''}` : `<span>出价</span><b class="num-text">${offer.amount.toLocaleString()}</b>`}<span>求购</span><b>${esc(offer.playerName)}</b>
       <span class="${premium >= 0 ? 'up' : 'down'} num-text">${premium >= 0 ? '+' : ''}${Math.round(premium * 100)}%</span>
       ${isHighOffer(offer) ? tag('高价：拒绝他会不满', 'gold') : ''}
       <span class="offer-alert-time muted">剩余 <span class="countdown" data-countdown-end="${offer.expiresAt}">${countdownText(offer.expiresAt - serverNow())}</span></span>
