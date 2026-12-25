@@ -1,10 +1,10 @@
 /**
  * S7 赛季新活动：每日赛事预测（Match Prediction）
  *
- * - 每日 2 期：白昼档（北京时间 14:00 联赛轮次，13:50 封盘）与夜场档（北京时间 22:00 联赛轮次，21:50 封盘）。
+ * - 每日 2 期：白昼档（北京时间 14:00 联赛轮次，13:30 封盘）与夜场档（北京时间 22:00 联赛轮次，21:30 封盘）。
  * - 每期从冠军联赛 / 精英联赛 / 先锋联赛各精选 1 场势均力敌的纯 AI vs AI 对阵（共 3 场/期，全天 6 场）。
  * - 支持双维度预测（必选胜平负 1X2 + 可选总进球区间 0-1 / 2-3 / 4+）与 3 档注码（免费 / 轻注 / 重注）。
- * - 独立轻量互动账本：不计入 FFP 收入预扣；存在 FFP 欠税或余额不足时仅可使用免费档。
+ * - 独立轻量互动账本：不计入 FFP 收入预扣；存在欠薪、FFP 欠税或转会分期欠款时仅可使用免费档。
  */
 import { BEIJING_OFFSET_MS, DAY_MS, seasonRoundKickoff } from '../calendar.ts'
 import { unlockClubTitle } from '../club-cosmetics.ts'
@@ -35,14 +35,14 @@ export const PREDICTION_SLOT_META: Readonly<Record<PredictionSlotId, {
     label: '白昼档 · 14:00',
     shortLabel: '白昼 14:00',
     bjtHour: 14,
-    lockText: '13:50',
+    lockText: '13:30',
     fallbackHours: [10, 18, 6],
   },
   night: {
     label: '夜场档 · 22:00',
     shortLabel: '夜场 22:00',
     bjtHour: 22,
-    lockText: '21:50',
+    lockText: '21:30',
     fallbackHours: [18, 2, 14],
   },
 }
@@ -693,9 +693,9 @@ export function validateAndSubmitPredictionTicket(
 
   const totalStake = cleanPicks.reduce((sum, p) => sum + p.stake, 0)
   const eco = economyOf(game)
-  const hasFfpArrears = (eco.ffpTaxArrears ?? 0) > 0 || (eco.transferDebtArrears ?? 0) > 0
-  if (totalStake > 0 && hasFfpArrears) {
-    return { ok: false, error: '俱乐部存在未结清欠税/欠款，当前仅可使用免费档参与预测' }
+  const hasArrears = (eco.ffpTaxArrears ?? 0) > 0 || (eco.transferDebtArrears ?? 0) > 0 || (eco.wageArrears ?? 0) > 0
+  if (totalStake > 0 && hasArrears) {
+    return { ok: false, error: '俱乐部存在未结清欠薪/欠税/欠款，当前仅可使用免费档参与预测' }
   }
 
   const state = ensurePlayerPredictions(game)

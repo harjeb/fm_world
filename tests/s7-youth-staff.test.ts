@@ -113,6 +113,10 @@ describe('S7 Club Staff / Coaching Team', () => {
     expect(game.staff!.slots.negotiation_director).toBeUndefined()
     expect(staffSellPriceMultiplier(game)).toBe(1)
 
+    // Market must not refill mid-season when all candidates in the current season have been hired
+    game.staff!.market = []
+    expect(ensureStaffMarket(game).market.length).toBe(0)
+
     // Expiry cleanup when advancing past expiresSeason
     const farFuture = prevExp + 5
     game.season.index = farFuture
@@ -120,5 +124,20 @@ describe('S7 Club Staff / Coaching Team', () => {
     ensureStaffMarket(game)
     expect(game.staff!.slots.chief_scout).toBeUndefined()
     expect(staffScoutingTimeMultiplier(game)).toBe(1)
+    expect(game.staff!.market.length).toBe(12)
+  })
+
+  it('preserves legitimate tracked breakthrough ceilings above 1500 when syncYouthCeilings runs', async () => {
+    const { syncYouthCeilings } = await import('../src/game/youth.ts')
+    const game = createWorldGame(8803, undefined, '青训突破FC')
+    const player = structuredClone(game.roster.find(p => p.positions.GK === 0)!)
+    player.ceilings.shooting = 1600
+    player.attrBreakthroughCounts = { shooting: 1 }
+    player.attrBreakthroughBonus = { shooting: 100 }
+    // Unbacked value above 1500 must still be clamped back to 1500
+    player.ceilings.passing = 1750
+    syncYouthCeilings(player, false)
+    expect(player.ceilings.shooting).toBe(1600)
+    expect(player.ceilings.passing).toBe(1500)
   })
 })

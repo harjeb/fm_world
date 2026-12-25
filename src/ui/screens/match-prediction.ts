@@ -232,8 +232,8 @@ function renderSlateView(slates: readonly DailyPredictionSlate[], now: number): 
   const tier = game.season?.tier ?? 'division2'
   const allowedStakes = PREDICTION_STAKE_TIERS[tier] ?? PREDICTION_STAKE_TIERS.division2
   const eco = economyOf(game)
-  const freeOnlyReason = (eco.ffpTaxArrears ?? 0) > 0 || (eco.transferDebtArrears ?? 0) > 0
-    ? '俱乐部存在未结清欠税/欠款，当前仅可使用免费档'
+  const freeOnlyReason = (eco.ffpTaxArrears ?? 0) > 0 || (eco.transferDebtArrears ?? 0) > 0 || (eco.wageArrears ?? 0) > 0
+    ? '俱乐部存在未结清欠薪/欠税/欠款，当前仅可使用免费档'
     : ''
   const existingTicket = game.predictions?.tickets.find(t => t.slateId === slate.slateId && t.seasonIndex === slate.seasonIndex)
   const locked = Boolean(slate.settledAt) || now >= slate.lockAt
@@ -296,10 +296,10 @@ function renderSlateView(slates: readonly DailyPredictionSlate[], now: number): 
 function renderLeaderboardView(): string {
   const lb = cache.leaderboard
   if (!isOnlineMode()) {
-    return panel('全服神预测榜', '<p class="hint pad">联机模式下开放全服神预测榜，按本季累计命中数、三场全中次数与命中率实时排名。</p>', { flush: true })
+    return panel('全服神预测榜', '<p class="hint pad">联机模式下开放全服神预测榜，按累计命中数、三场全中次数与命中率实时排名。</p>', { flush: true })
   }
   if (!lb || !lb.entries.length) {
-    return panel('全服神预测榜', '<p class="hint pad">本赛季尚无已结算的赛事预测记录，完成首期 14:00 或 22:00 结算后将在此展示排名。</p>', { flush: true })
+    return panel('全服神预测榜', '<p class="hint pad">尚无已结算的赛事预测记录，完成首期 14:00 或 22:00 结算后将在此展示排名。</p>', { flush: true })
   }
   const rows = lb.entries.map((r) => `<tr class="${r.isSelf ? 'is-own' : ''}">
     <td class="num strong">${r.rank}</td>
@@ -310,7 +310,7 @@ function renderLeaderboardView(): string {
     <td class="num">${r.perfectSweepCount}</td>
     <td class="num">${r.bestFullStreak}</td>
   </tr>`).join('')
-  return panel('本季全服神预测榜', `<div class="table-scroll"><table class="dt"><thead><tr>
+  return panel('全服神预测榜', `<div class="table-scroll"><table class="dt"><thead><tr>
     <th class="num">#</th><th>俱乐部</th><th class="num">胜平负命中</th><th class="num">命中率</th><th class="num">三场全中</th><th class="num">完美 6/6</th><th class="num">最佳连中</th>
   </tr></thead><tbody>${rows}</tbody></table></div>`, { flush: true })
 }
@@ -326,7 +326,7 @@ function renderHistoryView(): string {
       ? `${t.settled.outcomeHits}/${t.settled.totalPicked} 命中${t.settled.perfectSweep ? ' · 完美 6/6' : t.settled.sweepHit ? ' · 三场全中' : ''}`
       : '待结算'
     const reward = t.settled
-      ? `+${(t.settled.payoutGold + t.settled.bonusGold).toLocaleString()} 金币${t.settled.bonusShopPoints > 0 ? ` + ${t.settled.bonusShopPoints} 点券` : ''}`
+      ? `+${(t.settled.payoutGold + t.settled.bonusGold).toLocaleString()} 金币${t.settled.bonusShopPoints > 0 ? ` + ${t.settled.bonusShopPoints} 点券` : ''}${(t.settled.bonusYouthRefreshTickets ?? 0) > 0 ? ` + ${t.settled.bonusYouthRefreshTickets} 刷新券` : ''}`
       : '—'
     return `<tr>
       <td class="num">${esc(t.dateKey)}</td>
@@ -366,9 +366,9 @@ export function renderMatchPredictionScreen(): string {
       : renderSlateView(slates, now)
 
   const rulesHtml = panel('玩法规则与大满贯奖励', `<ul class="rule-list">
-    <li>${icon('clock', 13)}每日固定 <b>2 期</b>：<b>白昼档（14:00 联赛，13:50 封盘）</b>与<b>夜场档（22:00 联赛，21:50 封盘）</b>；每期从冠联、精英、先锋各精选 1 场势均力敌的纯 AI vs AI 对阵（共 3 场/期）。</li>
+    <li>${icon('clock', 13)}每日固定 <b>2 期</b>：<b>白昼档（14:00 联赛，13:30 封盘）</b>与<b>夜场档（22:00 联赛，21:30 封盘）</b>，与联赛开球前 30 分钟锁阵同步；每期从冠联、精英、先锋各精选 1 场势均力敌的纯 AI vs AI 对阵（共 3 场/期）。</li>
     <li>${icon('coin', 13)}每场支持 <b>免费档</b>（0 成本参与，命中同样赢金币与商店点券）及按联赛级别限额的 <b>轻注 / 重注</b> 两档；封盘前可随时修改预测与注码。</li>
-    <li>${icon('star', 13)}单期 3 场胜平负全中触发 <b>三串一大满贯</b>（金币档额外 +${Math.round(PREDICTION_SWEEP_BONUS_RATE * 100)}% 回报，免费档额外 +${PREDICTION_FREE_SWEEP_SHOP_POINTS} 商店点券与保底金币）；3 场进球区间全中再奖 +${PREDICTION_GOALS_SWEEP_SHOP_POINTS} 点券；<b>胜平负 + 进球 6/6 全中</b>额外奖 +${PREDICTION_PERFECT_SWEEP_SHOP_POINTS} 点券并解锁称号「<b>绿茵预言家</b>」；累计 ${PREDICTION_MASTER_SWEEP_TARGET} 次三场全中解锁称号「<b>神机妙算</b>」。</li>
+    <li>${icon('star', 13)}单期 3 场胜平负全中触发 <b>三串一大满贯</b>（金币档额外 +${Math.round(PREDICTION_SWEEP_BONUS_RATE * 100)}% 回报，免费档额外 +${PREDICTION_FREE_SWEEP_SHOP_POINTS} 商店点券与保底金币）；3 场进球区间全中再奖 +${PREDICTION_GOALS_SWEEP_SHOP_POINTS} 点券；<b>胜平负 + 进球 6/6 全中</b>额外奖 +${PREDICTION_PERFECT_SWEEP_SHOP_POINTS} 点券、+1 青训招募刷新券并解锁称号「<b>绿茵预言家</b>」；累计 ${PREDICTION_MASTER_SWEEP_TARGET} 次三场全中解锁称号「<b>神机妙算</b>」。</li>
   </ul>`)
 
   return `

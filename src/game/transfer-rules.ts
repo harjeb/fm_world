@@ -835,20 +835,21 @@ export function aiSeasonBuyLimitForRound(season: number, round?: number): number
 
 /** 仅检查当前周期（整季 / S5+ 半程）剩余买人名额，不含每日 3 人限制（供设施留底等资金规划使用）。 */
 export function aiPeriodBuysLeft(
-  state: Pick<AIClubState, 'transfers'> | undefined,
+  state: Pick<AIClubState, 'transfers' | 'tycoon'> | undefined,
   season: number,
   pending = 0,
   round?: number,
   options?: Pick<AIBuyCheckOptions, 'reserve' | 'emergency'>,
 ): number {
-  const seasonLeft = aiSeasonBuyLimit(season) - aiBuysUsed(state, season) - pending
+  const tycoonExtra = tycoonExtraSigningQuota(state, season)
+  const seasonLeft = aiSeasonBuyLimit(season) + tycoonExtra - aiBuysUsed(state, season) - pending
   if (!Number.isFinite(season) || season < AI_HALF_SEASON_BUY_LIMIT_SEASON) return Math.max(0, seasonLeft)
   const half = aiBuyHalfOf(round ?? 1)
   const reserveSlots = options?.reserve && !options.emergency && half === 1
     && typeof round === 'number' && Number.isFinite(round) && round < AI_BUY_RESERVE_RELEASE_ROUND
     ? AI_BUY_RESERVE_SLOTS
     : 0
-  const halfLeft = AI_HALF_SEASON_BUY_LIMIT - reserveSlots - aiHalfBuysUsed(state, season, half) - pending
+  const halfLeft = AI_HALF_SEASON_BUY_LIMIT + tycoonExtra - reserveSlots - aiHalfBuysUsed(state, season, half) - pending
   return Math.max(0, Math.min(seasonLeft, halfLeft))
 }
 
@@ -868,8 +869,7 @@ export function aiBuysLeft(
   pending = 0,
   options?: AIBuyCheckOptions,
 ): number {
-  const tycoonExtra = tycoonExtraSigningQuota(state, season)
-  const periodLeft = aiPeriodBuysLeft(state, season, pending, options?.round, options) + tycoonExtra
+  const periodLeft = aiPeriodBuysLeft(state, season, pending, options?.round, options)
   if (options?.ignoreDaily) return periodLeft
   const day = options?.day ?? aiBuyDayOf()
   const dailyLeft = aiDailyBuysLeft(state, pending, day, season)

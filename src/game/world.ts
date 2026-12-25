@@ -49,6 +49,7 @@ import { ensureAIClubContracts, settleSeasonTransferLedger } from './transfer-co
 import { applySatisfactionRenewal, endSatisfactionMembership, pruneSatisfactionMemberships, settleSatisfactionSeasonEnd } from './satisfaction-game.ts'
 import { announcePlayerPoolRetirements, announceSeasonRetirements, lockRetiringOffersAndListings, retirementChanceForNextAge } from './retirement.ts'
 import { settleStaffSeasonSalaries } from './club-staff.ts'
+import { pruneExpiredTycoons, syncWorldTycoons } from './ai-tycoon.ts'
 
 export const WORLD_ROUNDS = 38
 const START_YEAR = 2026
@@ -2847,6 +2848,10 @@ export function advanceWorldSeason(
   if (repaired.changed && validateLineup(game.roster, repaired.lineup).valid) game.lineup = repaired.lineup
   game.economy = economyOf(game)
   settleStaffSeasonSalaries(game, world.seasonIndex)
+  if (game.aiClubs) {
+    pruneExpiredTycoons(game.aiClubs, world.seasonIndex)
+    syncWorldTycoons(world, game.aiClubs)
+  }
   game.economy.lastIncomeRound = 0
   migrateYouthLoyalty(game)
   const playerSquadKey = world.clubs.find((c) => c.id === 'player')?.squadKey ?? 'player'
@@ -3017,6 +3022,10 @@ export function advanceSharedAccountSeason(
   }
   game.economy = economyOf(game)
   settleStaffSeasonSalaries(game, nextWorld.seasonIndex)
+  if (game.aiClubs) {
+    pruneExpiredTycoons(game.aiClubs, nextWorld.seasonIndex)
+    syncWorldTycoons(nextWorld, game.aiClubs)
+  }
   game.economy.lastIncomeRound = 0
   migrateYouthLoyalty(game)
   game.ffp = rollFfpForNextSeason(game.ffp, nextWorld.seasonIndex, Boolean(nextWorld.promotedToChampionsIds?.includes(clubId))).next

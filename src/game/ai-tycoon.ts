@@ -134,6 +134,36 @@ export function pruneExpiredTycoons(
   return pruned
 }
 
+/** 将当前有效且无主的 AI 财团状态同步到公开世界快照 `world.tycoons`（联机与单机共用展示数据源）。 */
+export function syncWorldTycoons(
+  world: WorldState,
+  aiClubs: Record<string, AIClubState> | undefined,
+  ownedClubIds?: ReadonlySet<string>,
+): boolean {
+  const seasonIndex = world.seasonIndex
+  const next: Record<string, AITycoonTakeover> = {}
+  if (aiClubs && isTycoonUnlocked(seasonIndex)) {
+    for (const [clubId, state] of Object.entries(aiClubs)) {
+      if (ownedClubIds?.has(clubId)) continue
+      if (state?.tycoon && isTycoonActive(state, seasonIndex)) {
+        next[clubId] = { ...state.tycoon }
+      }
+    }
+  }
+  const prev = world.tycoons ?? {}
+  const prevKeys = Object.keys(prev)
+  const nextKeys = Object.keys(next)
+  const changed = prevKeys.length !== nextKeys.length
+    || nextKeys.some((k) => {
+      const a = prev[k]
+      const b = next[k]
+      return !a || a.startedSeason !== b.startedSeason || a.expiresSeason !== b.expiresSeason || a.sponsorName !== b.sponsorName || a.grantAmount !== b.grantAmount
+    })
+  if (nextKeys.length > 0) world.tycoons = next
+  else delete world.tycoons
+  return changed
+}
+
 /**
  * 在 S7+ 的第 2–12 轮之间按确定性种子触发 1–2 次「顶级财团入驻 AI 俱乐部」事件。
  * 严格约束：
@@ -157,8 +187,14 @@ export function evaluateSeasonTycoonTakeovers(input: {
   for (const id of relegatedClubIds ?? []) excludedRelegatedIds.add(id)
   pruneExpiredTycoons(aiClubs, seasonIndex)
 
-  if (!isTycoonUnlocked(seasonIndex)) return []
-  if (round < TYCOON_TRIGGER_MIN_ROUND || round > TYCOON_TRIGGER_MAX_ROUND) return []
+  if (!isTycoonUnlocked(seasonIndex)) {
+    syncWorldTycoons(world, aiClubs, ownedClubIds)
+    return []
+  }
+  if (round < TYCOON_TRIGGER_MIN_ROUND || round > TYCOON_TRIGGER_MAX_ROUND) {
+    syncWorldTycoons(world, aiClubs, ownedClubIds)
+    return []
+  }
 
   const seasonSeed = hashSeed(`${seed}:tycoon:s${seasonIndex}`)
   const targetCount = 1 + (seasonSeed % 2) // 1 or 2 per season
@@ -177,7 +213,10 @@ export function evaluateSeasonTycoonTakeovers(input: {
 
   const dueCount = schedule.filter((r) => round >= r).length
   const remainingToTrigger = Math.min(TYCOON_MAX_GLOBAL_PER_SEASON, dueCount) - startedThisSeason.length
-  if (remainingToTrigger <= 0) return []
+  if (remainingToTrigger <= 0) {
+    syncWorldTycoons(world, aiClubs, ownedClubIds)
+    return []
+  }
 
   const events: TycoonTakeoverEvent[] = []
   for (let slot = 0; slot < remainingToTrigger; slot += 1) {
@@ -236,5 +275,6 @@ export function evaluateSeasonTycoonTakeovers(input: {
       takeover,
     })
   }
+  syncWorldTycoons(world, aiClubs, ownedClubIds)
   return events
 }

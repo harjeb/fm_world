@@ -79,7 +79,7 @@ export type AITransferOffer = {
 /** 市场列表是临时公开快照，不加入账号的本赛区赛程或保存数据。 */
 export const aiTransferMarket: { offers: AITransferOffer[]; loading: boolean; loaded: boolean; error: string } = { offers: [], loading: false, loaded: false, error: '' }
 let aiTransferRequest = 0
-export type WorldPublicClub = PublicClubCosmetics & Pick<AITeam, 'id' | 'name' | 'color' | 'formationId'> & { rosterDeferred?: true; tier: TierId; conference?: ConferenceId; managed?: boolean; /** 教练已超过 3 天未上线，当前由 AI 临时接管。 */ aiTakeover?: boolean; /** 由大模型执教的超级AI 球队（电脑球队，不算真人）。 */ superAi?: boolean; /** RANK：首发 CA 之和。 */ rating?: number; players: WorldPublicPlayer[]; /** 设施阶段（1–25）；电脑球队公开，玩家管理的球队不公开。 */ facilities?: Partial<Record<FacilityId, number>>; aiAchievements?: string[]; /** 俱乐部名人堂与退役球衣号码（详情页公开展示）。 */ hallOfFame?: PublicClubHallOfFame }
+export type WorldPublicClub = PublicClubCosmetics & Pick<AITeam, 'id' | 'name' | 'color' | 'formationId'> & { rosterDeferred?: true; tier: TierId; conference?: ConferenceId; managed?: boolean; /** 教练已超过 3 天未上线，当前由 AI 临时接管。 */ aiTakeover?: boolean; /** 由大模型执教的超级AI 球队（电脑球队，不算真人）。 */ superAi?: boolean; /** S7+ 处于顶级财团注资蜜月期的无主 AI 俱乐部档案。 */ tycoon?: import('./game/ai-tycoon.ts').AITycoonTakeover; /** RANK：首发 CA 之和。 */ rating?: number; players: WorldPublicPlayer[]; /** 设施阶段（1–25）；电脑球队公开，玩家管理的球队不公开。 */ facilities?: Partial<Record<FacilityId, number>>; aiAchievements?: string[]; /** 俱乐部名人堂与退役球衣号码（详情页公开展示）。 */ hallOfFame?: PublicClubHallOfFame }
 export type WorldPublicSnapshot = {
   seasonIndex: number
   ownClubId: string | null

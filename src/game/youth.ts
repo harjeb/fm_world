@@ -1,7 +1,7 @@
 import type { AIClubState, AITeam, AttrKey, Attributes, DetailedPosition, GameState, MatchRecord, Player, PlayerMatchStats, Position, SeasonState } from './types.ts'
 import { ALL_ATTRIBUTES } from './types.ts'
 import { caOf, costAttrs } from './ca.ts'
-import { attrHardLimit, attrLimit, attrRating, attrStorage } from './scale.ts'
+import { attrHardLimit, attrLimit, attrRating, attrStorage, isMainAttr, MAIN_ATTR_HARD_MAX, MAIN_ATTR_MAX, playerEmbeddedCeilingBonus } from './scale.ts'
 import { DAY_MS, seasonEndAt } from './calendar.ts'
 import { derivedRng } from './rng.ts'
 import { createRandomPlayer } from './data/random-players.ts'
@@ -475,7 +475,7 @@ export function refreshYouthIntake(game: GameState): void {
   const region = activeYouthScoutRegion(youth, seasonIndex)
   const compensation = intake.candidates.filter(candidate => candidate.compensationId && !intake.signed.includes(candidate.player.id))
   const candidates = generateYouthBatch(game, at, `intake-${intake.period}-refresh-${count}`,
-    intakePositions(youth, intake.period, seasonIndex), game.economy?.academy ?? 1, true, region, undefined, compensation)
+    intakePositions(youth, intake.period + count, seasonIndex), game.economy?.academy ?? 1, true, region, undefined, compensation)
   intake.candidates = [...compensation, ...candidates]
   intake.refreshCount = count
 }
@@ -623,10 +623,13 @@ function shiftAttrsByBaseDelta(attrs: Attributes, oldBase: Attributes, newBase: 
 
 export function syncYouthCeilings(player: Player, gk: boolean): void {
   if (!player.ceilings) return
-  player.ceilings = Object.fromEntries(ALL_ATTRIBUTES.map(key => [
-    key,
-    Math.min(attrLimit(key, gk), Math.max(player.ceilings[key] ?? 0, player.baseAttrs[key] ?? 0)),
-  ])) as Attributes
+  player.ceilings = Object.fromEntries(ALL_ATTRIBUTES.map(key => {
+    const raw = player.ceilings[key] ?? 0
+    const cap = isMainAttr(key, gk)
+      ? Math.min(MAIN_ATTR_HARD_MAX, MAIN_ATTR_MAX + playerEmbeddedCeilingBonus(player, key, Math.min(MAIN_ATTR_MAX, raw)))
+      : attrLimit(key, gk)
+    return [key, Math.min(cap, Math.max(raw, player.baseAttrs[key] ?? 0))]
+  })) as Attributes
 }
 
 type ParsedAcademyId =

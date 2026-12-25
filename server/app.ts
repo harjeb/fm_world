@@ -81,7 +81,7 @@ import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageArrears, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
 import { acceptSponsorBounty, declineSponsorBounty, ensureSponsorBountyOffers } from '../src/game/sponsor-bounty.ts'
-import { evaluateSeasonTycoonTakeovers } from '../src/game/ai-tycoon.ts'
+import { evaluateSeasonTycoonTakeovers, isTycoonActive, pruneExpiredTycoons, syncWorldTycoons } from '../src/game/ai-tycoon.ts'
 import { recordCupElimination } from '../src/game/rivalry.ts'
 import { isYouthScoutRegionId, setYouthScoutRegion } from '../src/game/youth-regions.ts'
 import { dismissClubStaff, ensureStaffMarket, hireClubStaff, isStaffRoleId, renewClubStaff, staffAwayComposureBonus, staffInjuryDurationMultiplier, staffInjuryRiskMultiplier } from '../src/game/club-staff.ts'
@@ -701,6 +701,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
   }
   if (!sharedWorld.aiClubs) sharedWorld.aiClubs = seedAIClubs(sharedWorld.world, sharedWorld.seed)
+  syncWorldTycoons(sharedWorld.world, sharedWorld.aiClubs, new Set(Object.keys(sharedWorld.owners)))
   if (!sharedWorld.teams || Object.keys(sharedWorld.teams).length !== sharedWorld.world.clubs.length) {
     const startupTeamSeed = sharedWorld.world.seasonIndex > 1
       ? splitSeed(sharedWorld.seed, `world-teams-${sharedWorld.world.seasonIndex}`)
@@ -3887,11 +3888,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   function publicWorldClub(club: WorldClub, includeRoster: boolean) {
     const { owner, controller, team, name, players } = worldClubSource(club)
     const hallOfFame = includeRoster && controller ? publicHallOfFameOf(controller.game) : undefined
+    const aiState = sharedWorld.aiClubs?.[club.id]
+    const tycoon = !owner && isTycoonActive(aiState, sharedWorld.world.seasonIndex) ? aiState?.tycoon : undefined
     return {
       id: club.id, name, color: club.color,
       ...publicClubCosmetics(club),
       tier: club.tier, conference: club.conference, managed: !!owner && !isVacantSeat(owner.id), aiTakeover: !!owner && !isVacantSeat(owner.id) && isAccountAITakeover(owner),
       ...(superAiDirector.isSuperAi(club.id) ? { superAi: true } : {}),
+      ...(tycoon ? { tycoon: { ...tycoon } } : {}),
       ...(isClubPlayerLocked(club) ? { playerLocked: true } : {}),
       formationId: controller?.game.lineup.formationId ?? team?.formationId ?? club.formationId,
       players: includeRoster ? players.map(publicPlayer) : [],
@@ -6387,6 +6391,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           }
         }
       }
+      pruneExpiredTycoons(provisionalAiClubs, next.seasonIndex)
+      syncWorldTycoons(next, provisionalAiClubs, managedClubIdsPre)
       let provisional: Record<string, AITeam> | null = rolloverOwnerlessTeams(
         next,
         teamSeed,
@@ -7218,6 +7224,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         accountStore.replaceHolder(previous, account, club.id, club.initialName)
       } else db.accounts.push(account)
       sharedWorld.owners[club.id] = accountId
+      if (sharedWorld.aiClubs?.[club.id]?.tycoon) delete sharedWorld.aiClubs[club.id].tycoon
+      syncWorldTycoons(sharedWorld.world, sharedWorld.aiClubs, new Set(Object.keys(sharedWorld.owners)))
       recordRegistrationForIp(ip, account.id, account.createdAt)
       invalidateRegistrationClubsCache()
       persistWorld({ world: true, teams: true, immediate: true })
@@ -9478,6 +9486,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account), serverTime: t }, true)
         return
       }
+      if (outcome.deltaGold > 0) {
+        const reserved = reservedAuctionFunds(account)
+        if (economyOf(staged).balance < reserved) {
+          await sendJson(400, { error: `可用余额不足（当前有 ${reserved.toLocaleString()} 金币正被市场竞拍占用，可改选免费档或低档）`, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+          return
+        }
+      }
       account.game = staged
       account.revision++
       account.lastUserRevision = account.revision
@@ -9564,6 +9579,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account), serverTime: t }, true)
         return
       }
+      if (outcome.cost > 0) {
+        const reserved = reservedAuctionFunds(account)
+        if (economyOf(staged).balance < reserved) {
+          await sendJson(400, { error: `可用余额不足（当前有 ${reserved.toLocaleString()} 金币正被市场竞拍占用）`, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+          return
+        }
+      }
       account.game = staged
       account.revision++
       account.lastUserRevision = account.revision
@@ -9588,6 +9610,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const outcome = hireClubStaff(staged, candidateId)
       if (!outcome.ok) {
         await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+        return
+      }
+      const reservedHire = reservedAuctionFunds(account)
+      if (outcome.cost > 0 && economyOf(staged).balance < reservedHire) {
+        await sendJson(400, { error: `可用余额不足（当前有 ${reservedHire.toLocaleString()} 金币正被市场竞拍占用）`, revision: account.revision, game: publicGame(account), serverTime: t }, true)
         return
       }
       account.game = staged
@@ -9618,6 +9645,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account), serverTime: t }, true)
         return
       }
+      const reservedRenew = reservedAuctionFunds(account)
+      if (outcome.cost > 0 && economyOf(staged).balance < reservedRenew) {
+        await sendJson(400, { error: `可用余额不足（当前有 ${reservedRenew.toLocaleString()} 金币正被市场竞拍占用）`, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+        return
+      }
       account.game = staged
       account.revision++
       account.lastUserRevision = account.revision
@@ -9644,6 +9676,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const outcome = dismissClubStaff(staged, body.role)
       if (!outcome.ok) {
         await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+        return
+      }
+      const reservedDismiss = reservedAuctionFunds(account)
+      if (outcome.buyout > 0 && economyOf(staged).balance < reservedDismiss) {
+        await sendJson(400, { error: `可用余额不足（当前有 ${reservedDismiss.toLocaleString()} 金币正被市场竞拍占用）`, revision: account.revision, game: publicGame(account), serverTime: t }, true)
         return
       }
       account.game = staged

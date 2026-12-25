@@ -955,6 +955,8 @@ export type WorldState = {
   dailyBestXIPerf?: Record<number, DailyMatchPlayerPerf[]>
   /** Missing means legacy deterministic generation; only new worlds/seasons enable the new generator. */
   positionGenerationVersion?: 1
+  /** S7+ 当前处于财团蜜月期的无主 AI 俱乐部公开档案（便于联机与单机展示徽记）。 */
+  tycoons?: Record<string, import('./ai-tycoon.ts').AITycoonTakeover>
   version: 1
   seasonIndex: number
   seasonStartedAt: number

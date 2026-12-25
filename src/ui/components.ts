@@ -275,9 +275,9 @@ export function styledClubName(id: string | undefined, name: string, own = false
 }
 
 export function tycoonMark(id: string | undefined): string {
-  if (!id || id === PLAYER_TEAM_ID) return ''
+  if (!id || id === PLAYER_TEAM_ID || isHumanClub(id)) return ''
   const seasonIndex = game.world?.seasonIndex ?? game.season.index
-  const tycoon = game.aiClubs?.[id]?.tycoon
+  const tycoon = game.world?.tycoons?.[id] ?? game.aiClubs?.[id]?.tycoon
   if (!tycoon || seasonIndex < tycoon.startedSeason || seasonIndex > tycoon.expiresSeason) return ''
   const grantWan = Math.round(tycoon.grantAmount / 10_000).toLocaleString()
   return `<span class="tycoon-badge" title="${esc(`${tycoon.sponsorName}入驻注资 ${grantWan} 万，蜜月期至 S${tycoon.expiresSeason} 末`)}">财团</span>`
@@ -297,7 +297,7 @@ export function clubName(id: string, size = 18, recordedName?: string, recordedC
   const style = isHighLegendTier(tier) ? legendNameStyle(tier) : clubNameStyle(look.equippedNameStyle)?.className ?? (legendAttrs ? 'club-name-rainbow' : '')
   const titleTip = clubTitleTip(look, look.enName, false)
   const tooltip = titleTip || (look.enName ? ` title="${esc(look.enName)}"` : '')
-  return `<button type="button" class="club club-btn${own}" data-club-open="${esc(id)}"${tooltip}>${crest(recordedColor ? { ...look, name, color: recordedColor } : look, size)}<span class="club-name${style ? ` ${style}` : ''}"${titleTip ? '' : legendAttrs}>${esc(name)}${isHighLegendTier(tier) ? ` ${tier}` : ''}</span>${clubCrossTrophy(id)}${humanMark(id)}</button>`
+  return `<button type="button" class="club club-btn${own}" data-club-open="${esc(id)}"${tooltip}>${crest(recordedColor ? { ...look, name, color: recordedColor } : look, size)}<span class="club-name${style ? ` ${style}` : ''}"${titleTip ? '' : legendAttrs}>${esc(name)}${isHighLegendTier(tier) ? ` ${tier}` : ''}</span>${tycoonMark(id)}${clubCrossTrophy(id)}${humanMark(id)}</button>`
 }
 
 export function cupFixturePair(homeHtml: string, score: string, awayHtml: string, shootout?: string): string {

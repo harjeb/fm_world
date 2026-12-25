@@ -220,7 +220,7 @@ export function ensureStaffMarket(game: GameState): ClubStaffState {
     game.staff = {
       slots: {},
       market: isClubStaffUnlocked(seasonIndex) ? buildSeasonStaffMarket(game.seed, seasonIndex) : [],
-      marketSeason: seasonIndex,
+      marketSeason: isClubStaffUnlocked(seasonIndex) ? seasonIndex : 0,
     }
   }
   const staff = game.staff
@@ -231,7 +231,7 @@ export function ensureStaffMarket(game: GameState): ClubStaffState {
       delete staff.slots[role]
     }
   }
-  if (isClubStaffUnlocked(seasonIndex) && (staff.marketSeason !== seasonIndex || staff.market.length === 0)) {
+  if (isClubStaffUnlocked(seasonIndex) && staff.marketSeason !== seasonIndex) {
     staff.market = buildSeasonStaffMarket(game.seed, seasonIndex)
     staff.marketSeason = seasonIndex
   }

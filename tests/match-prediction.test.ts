@@ -125,8 +125,16 @@ describe('S7 每日赛事预测（Match Prediction · 每日 2 期：14:00 & 22:
     expect(allowedFree.ok).toBe(true)
     expect(eco.balance).toBe(500_000)
 
-    // 2. 清除欠税后升级为金币档，再改回低档原子退还差额
+    // 1b. 存在欠薪（wageArrears）时同样禁止金币档，允许免费档
     eco.ffpTaxArrears = 0
+    eco.wageArrears = 5_000
+    const blockedWage = validateAndSubmitPredictionTicket(game, slate, [
+      { matchId: slate.fixtures[0].matchId, outcome: 'home', stake: 50_000 },
+    ], now)
+    expect(blockedWage.ok).toBe(false)
+    eco.wageArrears = 0
+
+    // 2. 清除欠税/欠薪后升级为金币档，再改回低档原子退还差额
     const upPaid = validateAndSubmitPredictionTicket(game, slate, [
       { matchId: slate.fixtures[0].matchId, outcome: 'home', stake: 150_000 },
       { matchId: slate.fixtures[1].matchId, outcome: 'draw', stake: 50_000 },
@@ -140,7 +148,7 @@ describe('S7 每日赛事预测（Match Prediction · 每日 2 期：14:00 & 22:
     expect(downPaid.ok).toBe(true)
     expect(eco.balance).toBe(450_000)
 
-    // 3. 到达封盘时刻（13:50）后严格禁止提交或修改
+    // 3. 到达封盘时刻（开球前 30 分钟：13:30 / 21:30）后严格禁止提交或修改
     const afterLock = validateAndSubmitPredictionTicket(game, slate, [
       { matchId: slate.fixtures[0].matchId, outcome: 'home', stake: 0 },
     ], slate.lockAt)
