@@ -57,6 +57,8 @@ export type ClubListingMeta = {
   askingPrice: number
   /** 挂牌展示快照（原始属性、不带培养卡），供全服玩家与 AI 浏览估值。 */
   player: Player
+  /** 因承诺违约/关系彻底破裂罢赛而触发的 80% 强制挂牌（未撤回转会申请前禁止手动取消）。 */
+  forcedByStrike?: boolean
 }
 
 export type Auction = {
@@ -165,8 +167,10 @@ export function createPlayerListing(
   playerId: string,
   askingPriceRaw?: number,
   now = Date.now(),
+  options?: { forcedByStrike?: boolean },
 ): { ok: true; auction: Auction } | { ok: false; error: string } {
-  if (game.activeMatch && !game.activeMatch.context.isLeague) return { ok: false, error: '比赛进行中不能挂牌' }
+  const forcedByStrike = Boolean(options?.forcedByStrike)
+  if (!forcedByStrike && game.activeMatch && !game.activeMatch.context.isLeague) return { ok: false, error: '比赛进行中不能挂牌' }
   if (!transferWindowOpen(game)) return { ok: false, error: '转会窗口已关闭' }
   if (game.season.finished) return { ok: false, error: '赛季已结束，无法挂牌' }
   const player = game.roster.find((item) => item.id === playerId)
@@ -179,21 +183,25 @@ export function createPlayerListing(
   if (session && !session.completed) return { ok: false, error: '该球员正在培养中，无法挂牌' }
   if (game.market?.listings.some((item) => item.player.id === playerId)) return { ok: false, error: '该球员已在 9 折速卖队列中' }
   if (market.auctions.some((item) => item.playerId === playerId)) return { ok: false, error: '该球员已经在全服市场挂牌或竞拍中' }
-  const lockLeft = marketListingLockRemaining(player, now)
-  if (lockLeft > 0) {
-    const hours = Math.ceil(lockLeft / 3_600_000)
-    return { ok: false, error: `市场买入未满 48 小时，还需约 ${hours} 小时才可再次挂牌` }
+  if (!forcedByStrike) {
+    const lockLeft = marketListingLockRemaining(player, now)
+    if (lockLeft > 0) {
+      const hours = Math.ceil(lockLeft / 3_600_000)
+      return { ok: false, error: `市场买入未满 48 小时，还需约 ${hours} 小时才可再次挂牌` }
+    }
   }
   const { value, min, max } = playerListingPriceRange(game, player)
   if (!(value > 0)) return { ok: false, error: '球员身价无效' }
-  const flipAudit = antiFlipCapForPlayer(game, player, value)
-  if (player.acquiredMeta?.bosman && flipAudit.blockedReason) {
-    return { ok: false, error: flipAudit.blockedReason }
+  if (!forcedByStrike) {
+    const flipAudit = antiFlipCapForPlayer(game, player, value)
+    if (player.acquiredMeta?.bosman && flipAudit.blockedReason) {
+      return { ok: false, error: flipAudit.blockedReason }
+    }
   }
   const askingPrice = askingPriceRaw !== undefined && Number.isFinite(askingPriceRaw) && askingPriceRaw > 0
     ? Math.round(askingPriceRaw)
     : value
-  if (!Number.isSafeInteger(askingPrice) || askingPrice < min || askingPrice > max) {
+  if (!forcedByStrike && (!Number.isSafeInteger(askingPrice) || askingPrice < min || askingPrice > max)) {
     return { ok: false, error: `挂牌起拍价须在身价的 80%–150% 之间（${min.toLocaleString()} – ${max.toLocaleString()}）` }
   }
   const remaining = game.roster.filter((item) => item.id !== playerId)
@@ -216,6 +224,7 @@ export function createPlayerListing(
       sellerClubName: game.clubName,
       askingPrice,
       player: snapshot,
+      ...(forcedByStrike ? { forcedByStrike: true } : {}),
     },
   }
   market.auctions.push(auction)
@@ -228,9 +237,13 @@ export function cancelPlayerListing(
   market: FreeMarket,
   sellerAccountId: string,
   playerId: string,
+  options?: { allowForcedCancel?: boolean },
 ): { ok: true } | { ok: false; error: string } {
   const index = market.auctions.findIndex((item) => item.playerId === playerId && item.listing?.sellerAccountId === sellerAccountId)
   if (index < 0) return { ok: false, error: '未找到该球员的市场挂牌' }
+  if (market.auctions[index].listing?.forcedByStrike && !options?.allowForcedCancel) {
+    return { ok: false, error: '该球员因关系破裂罢赛被强制按 80% 原身价挂牌，撤回转会申请前不可取消挂牌' }
+  }
   if (market.auctions[index].bids.length > 0) return { ok: false, error: '已有买家出价，挂牌已进入 2 小时成交倒计时，不可撤回' }
   market.auctions.splice(index, 1)
   market.version += 1

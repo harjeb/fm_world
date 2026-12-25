@@ -48,13 +48,13 @@ import { validateBackupTactics, validateMatchPlanRules, type BackupTactic } from
 
 /** 11 人制：首发人数（每个阵型都是 11 个槽位）。 */
 export const STARTERS = 11
-/** 替补席位数。 */
-export const BENCH_SIZE = 7
+/** 替补席位数（与现代真实足坛接轨：9 人替补席）。 */
+export const BENCH_SIZE = 9
 /** 一场比赛最多换几次人（手动和自动共用）。 */
 export const MAX_SUBS = 5
-/** 一场比赛的完整名单：首发 + 替补。补青训、AI 名单都以它为下限。 */
-export const FULL_SQUAD = STARTERS + BENCH_SIZE
-/** 卖人 / 解约后玩家至少要留几个人：一套完整的比赛名单（首发 + 替补）。 */
+/** 一线队最低完整规模（补青训、卖人/解约留底仍保持 18 人，避免影响存量 18–19 人球队）。 */
+export const FULL_SQUAD = 18
+/** 卖人 / 解约后玩家至少要留几个人。 */
 export const MIN_SQUAD = FULL_SQUAD
 /** AI 球队纯现金放人的最低人数红线（低于此人数需通过 1 换 1 球员互换保持阵容底线）。 */
 export const AI_MIN_SQUAD = 22

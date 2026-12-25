@@ -211,7 +211,7 @@ describe('movePlayer：把球员移到阵容的任意去处', () => {
 
 describe(`${BENCH_SIZE} 个替补席位`, () => {
   it('11 人制：替补席 7 个、换人 5 次', () => {
-    expect(BENCH_SIZE).toBe(7)
+    expect(BENCH_SIZE).toBe(9)
     expect(MAX_SUBS).toBe(5)
   })
 
@@ -258,10 +258,10 @@ describe(`${BENCH_SIZE} 个替补席位`, () => {
     lineup.bench = ['sub-cb', 'sub-st', 'spare']
     expect(movePlayer(roster, lineup, 'st1', { benchIndex: 3 })).toBeNull()
     expect(lineup.bench).toEqual(['sub-cb', 'sub-st', 'spare', 'st1'])
-    for (const id of ['st2', 'cm1', 'cm2']) expect(movePlayer(roster, lineup, id, { benchIndex: 99 })).toBeNull()
-    expect(lineup.bench).toEqual(['sub-cb', 'sub-st', 'spare', 'st1', 'st2', 'cm1', 'cm2'])
+    for (const id of ['st2', 'cm1', 'cm2', 'lm', 'rm']) expect(movePlayer(roster, lineup, id, { benchIndex: 99 })).toBeNull()
+    expect(lineup.bench).toEqual(['sub-cb', 'sub-st', 'spare', 'st1', 'st2', 'cm1', 'cm2', 'lm', 'rm'])
     expect(movePlayer(roster, lineup, 'cb1', { benchIndex: 99 })).toBeNull()
-    expect(lineup.bench).toEqual(['sub-cb', 'sub-st', 'spare', 'st1', 'st2', 'cm1', 'cb1'])
+    expect(lineup.bench).toEqual(['sub-cb', 'sub-st', 'spare', 'st1', 'st2', 'cm1', 'cm2', 'lm', 'cb1'])
     expect(lineup.bench).toHaveLength(BENCH_SIZE)
   })
 

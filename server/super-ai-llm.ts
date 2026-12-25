@@ -29,6 +29,8 @@ const DEFAULT_TIMEOUT_MS = 120_000
 const MAX_OUTPUT_TOKENS = 16_000
 export const SUPER_AI_DEFAULT_MAX_CONTEXT_TOKENS = 1_000_000
 export const SUPER_AI_HARD_MAX_CONTEXT_TOKENS = 1_048_576
+/** 超级AI 单对话线程历史缓存默认保留时长（1 小时）：服务端 KV 缓存过期后自动丢弃超时旧消息，避免重复发送未命中缓存的陈旧上下文。 */
+export const SUPER_AI_DEFAULT_THREAD_TTL_MS = 60 * 60 * 1000
 const MIN_CONTEXT_TOKENS = 64_000
 
 /** 估算中英文混合文本的 token 数（用于 1M 上下文预算管理，并会随真实 usage.prompt_tokens 自动校准）。 */

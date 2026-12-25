@@ -16,6 +16,12 @@ export const SATISFACTION_MAX_EXECUTION_PENALTY = 0.03
 export const SATISFACTION_MAX_VARIANCE_BUDGET = 0.02
 export const SATISFACTION_MAX_COMBINED_BUDGET = 0.05
 export const SATISFACTION_EFFECT_THRESHOLD = 55
+/** 满意度临界线（不满 → 危机），低于此值比赛属性加速下滑。 */
+export const SATISFACTION_CRITICAL_THRESHOLD = 35
+/** 满意度跌到 35（不满下沿）时的最大比赛属性折扣：-12%。 */
+export const SATISFACTION_UNHAPPY_ATTR_PENALTY = 0.12
+/** 满意度跌到 0（彻底罢工/崩溃）时的最大比赛属性折扣：-28%。 */
+export const SATISFACTION_MAX_ATTR_PENALTY = 0.28
 
 export type SatisfactionMatchEffect = {
   effectsVersion: typeof SATISFACTION_EFFECTS_VERSION
@@ -104,6 +110,24 @@ export function satisfactionProbability(
   const random = Number.isFinite(z) ? clamp(z!, -1, 1) : 0
   const factor = 1 - effect.executionPenalty + effect.varianceBudget * random
   return clamp(base * factor, min, max)
+}
+
+/**
+ * 满意度对比赛内有效属性的倍率影响：
+ * - >= 55：1.00（高满意度不额外加战力）
+ * - 35 ~ 55（不满）：平滑下降至 0.88（-12%）
+ * - 0 ~ 35（危机 / 罢工情绪）：加速下降至 0.72（-28%）
+ */
+export function satisfactionAttrMultiplier(effect: Pick<SatisfactionMatchEffect, 'score'> | undefined): number {
+  if (!effect || !Number.isFinite(effect.score)) return 1
+  const score = effect.score
+  if (score >= SATISFACTION_EFFECT_THRESHOLD || score < 0) return 1
+  if (score >= SATISFACTION_CRITICAL_THRESHOLD) {
+    const t = clamp((SATISFACTION_EFFECT_THRESHOLD - score) / (SATISFACTION_EFFECT_THRESHOLD - SATISFACTION_CRITICAL_THRESHOLD), 0, 1)
+    return round4(1 - SATISFACTION_UNHAPPY_ATTR_PENALTY * t)
+  }
+  const t = clamp((SATISFACTION_CRITICAL_THRESHOLD - score) / SATISFACTION_CRITICAL_THRESHOLD, 0, 1)
+  return round4(1 - SATISFACTION_UNHAPPY_ATTR_PENALTY - (SATISFACTION_MAX_ATTR_PENALTY - SATISFACTION_UNHAPPY_ATTR_PENALTY) * t)
 }
 
 /** Independent named RNG; never touches the match's shared decision/result RNG. */

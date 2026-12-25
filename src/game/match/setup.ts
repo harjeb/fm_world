@@ -15,6 +15,7 @@ import { cloneSlotPreferencesMap } from '../action-preferences.ts'
 import { sanitizeSetPiecePlan } from '../pes/set-piece-plan.ts'
 import { injuryUntil, prepareMatchInjuries } from '../injury.ts'
 import { suspendedPlayerIds } from '../discipline.ts'
+import { relationshipStrikeIds } from '../satisfaction-game.ts'
 import { satisfactionMatchEffects } from '../satisfaction-effects.ts'
 import { routinesForLineup } from '../set-piece-routines.ts'
 import { hasPreMatchRotation, rotatePreMatch } from '../pre-match-rotation.ts'
@@ -471,6 +472,7 @@ export function preparePlayerMatch(game: GameState, context: MatchContext, now: 
   const effectivePlan = game.autoSubs ?? emptyAutoSubs()
   if (!context.isLeague || !hasPreMatchRotation(effectivePlan)) return { lineup: game.lineup, autoSubs: effectivePlan, changes: [], benchChanges: [] }
   const unavailable = suspendedPlayerIds(game)
+  for (const id of relationshipStrikeIds(game)) unavailable.add(id)
   for (const player of game.roster) if (injuryUntil(game, player, now) !== null) unavailable.add(player.id)
   const seasonIdx = game.world?.seasonIndex ?? game.season.index
   const eligibleIds = isFfpActive(seasonIdx, game.season.tier)

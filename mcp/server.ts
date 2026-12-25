@@ -157,7 +157,7 @@ const nationalTemplateIdSchema = z.enum(['bra', 'ita', 'chn', 'esp', 'por', 'arg
 const lineupInputSchema = z.object({
   formationId: formationIdSchema,
   starters: z.array(z.object({ slotId: z.string(), playerId: z.string(), role: z.string().optional() })).describe('11 名首发；role 可省略，服务器会选该位置默认职责'),
-  bench: z.array(z.string()).max(7),
+  bench: z.array(z.string()).max(9),
   tactics: tacticsSchema.optional(),
   tacticalStyle: z.string().nullable().optional().describe('可选战术风格模板 ID，见 state.tacticalStyles；null 清空'),
   tacticalInstructions: z.record(z.string(), z.unknown()).nullable().optional().describe('可选十二项战术指令对象；null 清空'),
@@ -197,7 +197,7 @@ const autoSubsSchema = z.object({
   staminaBelow: z.number().min(1).max(99).nullable().describe('比赛中体力百分比低于此值时换人；null 为关闭'),
   preMatchStaminaBelow: z.number().min(1).max(99).nullable().optional().describe('赛前按预计开球体能轮换低于此值的首发；null 或省略为关闭全局阈值，不消耗比赛换人次数'),
   preMatchReplaceInjured: z.boolean().optional().describe('可选：赛前锁阵时自动用健康替补顶替带伤首发（默认 false）'),
-  preMatchPool: z.enum(['bench', 'selected', 'squad']).optional().describe('可选：赛前轮换兜底挑人池（bench 仅 7 人替补席[默认] / selected 替补席 + preMatchReserveIds 指定未入选白名单 / squad 全队合资格注册大名单）'),
+  preMatchPool: z.enum(['bench', 'selected', 'squad']).optional().describe('可选：赛前轮换兜底挑人池（bench 仅 9 人替补席[默认] / selected 替补席 + preMatchReserveIds 指定未入选白名单 / squad 全队合资格注册大名单）'),
   preMatchReserveIds: z.array(z.string().min(1)).max(30).optional().describe('可选：当 preMatchPool 为 selected 时，允许在赛前低体能/伤停轮换中顶替首发或补入替补席的未入选大名单球员 ID 白名单'),
   preMatchPreferBy: z.enum(['proficiency', 'stamina', 'ca']).optional().describe('可选：赛前轮换兜底挑人偏好（proficiency 位置熟练优先 / stamina 充沛体力优先 / ca 综合能力优先）'),
   preMatchSlotRules: z.array(preMatchSlotRuleSchema).max(11).optional().describe('可选：按首发槽位独立配置赛前体力阈值/锁定、抢人优先级（1-5）与 1→5 替补顺位'),
@@ -487,7 +487,7 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     formationId: formationIdSchema.optional().describe('不填则沿用当前阵型'),
   }, (args) => action('auto_lineup', args))
 
-  register('set_lineup', '提交阵容', '提交完整首发、替补、战术与可选定位球配置（setPieceRoutines / setPiecePlan）。首发必须 11 人并占满阵型的位置，替补最多 7 人；任何球员都能踢任何位置，没学过的位置属性按 60% 发挥。', {
+  register('set_lineup', '提交阵容', '提交完整首发、替补、战术与可选定位球配置（setPieceRoutines / setPiecePlan）。首发必须 11 人并占满阵型的位置，替补最多 9 人；任何球员都能踢任何位置，没学过的位置属性按 60% 发挥。', {
     lineup: lineupInputSchema,
     autoSubs: autoSubsSchema.optional().describe('可同时提交与新阵容匹配的自动换人计划'),
   }, (args) => action('set_lineup', args))

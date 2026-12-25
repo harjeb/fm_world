@@ -175,20 +175,20 @@ export class MatchScheduler {
           : undefined
         if (locked.ai || locked.aiTakeover) {
           const injured = new Set(Object.entries(locked.injuries).filter(([, until]) => until > kickoffAt).map(([id]) => id))
-          if (locked.superAi) {
-            // 超级AI：保留大模型选定的阵型/职责/战术，只执行确定性护栏（伤停/严重跨位/体能轮换/平衡替补）并挂载临场换挡与自动换人。
+          if (locked.superAi || locked.aiTakeover) {
+            // 超级AI / 接管AI：保留阵型/职责/战术，执行确定性护栏（伤停/停赛/FFP资格/严重跨位/体能轮换/9人平衡替补）并挂载临场换挡与自动换人。
             const hardened = hardenSuperAiLineup({
               players: locked.team.players,
               lineup: locked.team.lineup,
               kickoffAt,
               gameDayMs: job.gameDayMs,
-              restBelow: locked.superAi.restBelow,
+              restBelow: locked.superAi ? locked.superAi.restBelow : 76,
               injuredIds: injured,
               suspendedIds: new Set(locked.suspended),
               conditionAt: this.shared.matchBook?.conditionAt,
               eligibleIds: ffpEligible,
             })
-            const conserve = Boolean(locked.superAi.conserveStamina)
+            const conserve = Boolean(locked.superAi?.conserveStamina)
             locked.team.lineup = {
               ...hardened.lineup,
               matchPlanRules: hardened.lineup.matchPlanRules?.length
@@ -201,10 +201,10 @@ export class MatchScheduler {
               conserveStamina: conserve,
             })
           } else {
-            const { restBelow, chase } = locked.ai && !locked.aiTakeover
+            const { restBelow, chase } = locked.ai
               ? this.aiLeagueCeilingPlan(division, locked.team.id, kickoffAt)
               : { restBelow: undefined, chase: undefined }
-            locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, !locked.aiTakeover, restBelow)
+            locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, true, restBelow)
             if (chase) locked.aiCeilingChase = chase
           }
           if (locked.ai && !locked.aiTakeover) locked.lineupLocked = true
@@ -334,9 +334,34 @@ export class MatchScheduler {
             : undefined
           if (locked.ai || locked.aiTakeover) {
             const injured = new Set(Object.entries(locked.injuries).filter(([, until]) => until > round.kickoffAt).map(([playerId]) => playerId))
-            const cupAllIn = Boolean(locked.ai && !locked.aiTakeover && this.aiWantsCupCeiling(locked.team.id, cup.id))
-            locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, false, cupAllIn ? 62 : undefined)
-            if (cupAllIn) locked.aiCeilingChase = { cupAllIn: true }
+            if (locked.aiTakeover) {
+              const hardened = hardenSuperAiLineup({
+                players: locked.team.players,
+                lineup: locked.team.lineup,
+                kickoffAt: round.kickoffAt,
+                gameDayMs: world.divisions[0].gameDayMs,
+                restBelow: 76,
+                injuredIds: injured,
+                suspendedIds: new Set(locked.suspended),
+                conditionAt: this.shared.matchBook?.conditionAt,
+                eligibleIds: ffpEligible,
+              })
+              locked.team.lineup = {
+                ...hardened.lineup,
+                matchPlanRules: hardened.lineup.matchPlanRules?.length
+                  ? hardened.lineup.matchPlanRules
+                  : buildSuperAiMatchPlanRules(false),
+              }
+              locked.autoSubs = buildSuperAiAutoSubs({
+                players: locked.team.players,
+                lineup: locked.team.lineup,
+                conserveStamina: false,
+              })
+            } else {
+              const cupAllIn = Boolean(locked.ai && this.aiWantsCupCeiling(locked.team.id, cup.id))
+              locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, false, cupAllIn ? 62 : undefined)
+              if (cupAllIn) locked.aiCeilingChase = { cupAllIn: true }
+            }
           } else {
             this.rotateCoached(locked, round.kickoffAt, ffpEligible)
           }

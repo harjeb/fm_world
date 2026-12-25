@@ -31,7 +31,7 @@ import { matchPreparation, opponentReport } from '../src/game/opponent-report.ts
 import { candidateFit, managerDefaults, superAiPersonality } from '../src/game/super-ai-personality.ts'
 import type { ChatMessage } from '../src/game/chat.ts'
 import { completedWorldRound, seasonRoundKickoff } from '../src/game/season-cups.ts'
-import { autoFillLineup, repairLineup, validateLineup } from '../src/game/squad.ts'
+import { autoFillLineup, BENCH_SIZE, repairLineup, validateLineup } from '../src/game/squad.ts'
 import {
   SUPER_AI_ANALYSIS_LIMIT,
   SUPER_AI_LAST_SHOUT_MINUTE,
@@ -97,6 +97,7 @@ import {
 import {
   estimateSuperAiTokens,
   SUPER_AI_DEFAULT_MAX_CONTEXT_TOKENS,
+  SUPER_AI_DEFAULT_THREAD_TTL_MS,
   type SuperAiCompleter,
   type SuperAiLlmMessage,
 } from './super-ai-llm.ts'
@@ -157,6 +158,8 @@ export type SuperAiDirectorDeps = {
   persistWorld: () => void
   memoryStore?: SuperAiMemoryStore
   threadStore?: SuperAiThreadStore
+  /** 单对话历史缓存保留窗口（毫秒），默认 1 小时；超过窗口的旧轮次自动裁剪，避免 KV 缓存过期后重复发送陈旧上下文。 */
+  threadTtlMs?: number
   getSpeaker?: (accountId: string) => SuperAiSpeakerContext | undefined
   getMarketClub?: (clubId: string, at: number) => MarketClub | undefined
   allMarketClubs?: (at: number) => MarketClub[]
@@ -233,7 +236,7 @@ const unifiedSystemPrompt = (manager: ReturnType<typeof superAiPersonality>, clu
   S6_TACTICAL_BALANCE_GUIDE,
   '',
   '=== 任务 A：当 task === "round_decision"（赛前轮次决策）===',
-  `1. 阵容与位置：必须是合法 11 人制阵型，首发 11 人且恰好 1 名门将（GK 位置仅限 GK 属性 > 0 的球员）。可为每位首发指定与该槽位大位置匹配的职责 role（见 options.rolesByPosition，留空用阵型默认职责）。球员在目标位置熟练度 ≥ ${PLAYABLE_PROFICIENCY} 为完全胜任，低于 65 属性会明显折损。替补最多 7 人且尽量覆盖各线，切勿重复 ID 或放入伤员/停赛球员。`,
+  `1. 阵容与位置：必须是合法 11 人制阵型，首发 11 人且恰好 1 名门将（GK 位置仅限 GK 属性 > 0 的球员）。可为每位首发指定与该槽位大位置匹配的职责 role（见 options.rolesByPosition，留空用阵型默认职责）。球员在目标位置熟练度 ≥ ${PLAYABLE_PROFICIENCY} 为完全胜任，低于 65 属性会明显折损。替补最多 ${BENCH_SIZE} 人且尽量覆盖各线，切勿重复 ID 或放入伤员/停赛球员。`,
   '2. 体能与轮换：squad[].cond 已推算至本场开球时刻的预计体能（injured 亦按开球时刻判定）。nextMatch.schedule 给出未来 8 小时内的赛程密度，密集赛程时优先合理轮休。restBelow（40–85）决定赛前自动轮换阈值；manager.defaults 和 manager.suggestedTraining 仅是本轮建议。',
   `3. 场边喊话与传奇教练：每场最多预约 ${SUPER_AI_MAX_SHOUTS} 次喊话，最晚第 ${SUPER_AI_LAST_SHOUT_MINUTE} 分钟，相邻两次间隔至少 12 分钟；指定 targetPlayerId 时须为预计首发成员。可设 autoShout=true 让引擎自动补位喊话。`,
   `4. 转会与 FFP 同权：所有报价与竞拍走普通 AI 相同的资金上限与每日/赛季买入名额（buysLeft），不能透支。transfers.buy 最多列出 ${SUPER_AI_MAX_TARGETS} 名 candidates 中能改善短板的球员与心理最高价 maxFee；transfers.sell 最多挂牌 ${SUPER_AI_MAX_SELL} 名冗员或高薪包袱。`,
@@ -293,7 +296,7 @@ const systemPrompt = (manager: ReturnType<typeof superAiPersonality>) => [
   S6_TACTICAL_BALANCE_GUIDE,
   '',
   '【核心玩法规则与限制（必须遵守）】',
-  `1. 阵容与位置：必须是合法 11 人制阵型，首发 11 人且恰好 1 名门将（GK 位置仅限 GK 属性 > 0 的球员）。可为每位首发指定与该槽位大位置匹配的职责 role（见 options.rolesByPosition，留空用阵型默认职责）。球员在目标位置熟练度 ≥ ${PLAYABLE_PROFICIENCY} 为完全胜任，低于 65 属性会明显折损。替补最多 7 人且应尽量覆盖各线（GK/CB/W/CM/ST），切勿重复 ID 或放入伤员/停赛球员。`,
+  `1. 阵容与位置：必须是合法 11 人制阵型，首发 11 人且恰好 1 名门将（GK 位置仅限 GK 属性 > 0 的球员）。可为每位首发指定与该槽位大位置匹配的职责 role（见 options.rolesByPosition，留空用阵型默认职责）。球员在目标位置熟练度 ≥ ${PLAYABLE_PROFICIENCY} 为完全胜任，低于 65 属性会明显折损。替补最多 ${BENCH_SIZE} 人且应尽量覆盖各线（GK/CB/W/CM/ST），切勿重复 ID 或放入伤员/停赛球员。`,
   '2. 体能与轮换：squad[].cond 已推算至本场开球时刻的预计体能（injured 亦按开球时刻判定）。nextMatch.schedule 给出未来 8 小时内的赛程密度（conserveStamina/hoursToNextMatch/recommendedRestBelow），密集赛程时优先合理轮休，避免主力透支。restBelow（40–85）决定赛前自动轮换阈值；高耗能比赛计划会额外耗体能。',
   `3. 场边喊话与传奇教练：每场最多预约 ${SUPER_AI_MAX_SHOUTS} 次喊话，最晚第 ${SUPER_AI_LAST_SHOUT_MINUTE} 分钟，相邻两次间隔至少 12 分钟；指定 targetPlayerId 时须为预计首发成员。可设 autoShout=true 让引擎自动补位喊话。若俱乐部绑定了主教练指挥技（command），可配合其触发条件与分钟段（例如未领先/落后/领先时）安排战术或喊话节奏。`,
   `4. 转会与 FFP 同权：所有报价与竞拍走普通 AI 相同的资金上限与每日/赛季买入名额（buysLeft），不能透支。transfers.buy 最多列出 ${SUPER_AI_MAX_TARGETS} 名 candidates 中确实能改善短板的球员与心理最高价 maxFee（空数组表示本轮不买人）；transfers.sell 最多挂牌 ${SUPER_AI_MAX_SELL} 名冗员或高薪包袱。`,
@@ -1120,6 +1123,8 @@ export function createSuperAiDirector(deps: SuperAiDirectorDeps): SuperAiDirecto
     }
     return withClubLock(input.clubId, async () => {
       if (closed) return undefined
+      const now = deps.now()
+      const threadTtlMs = deps.threadTtlMs ?? SUPER_AI_DEFAULT_THREAD_TTL_MS
       const system = unifiedSystemPrompt(superAiPersonality(input.personalityKey), input.clubName)
       const maxContext = complete.maxContextTokens ?? SUPER_AI_DEFAULT_MAX_CONTEXT_TOKENS
       const compactTrigger = Math.min(maxContext - 80_000, Math.floor(maxContext * 0.92))
@@ -1127,6 +1132,25 @@ export function createSuperAiDirector(deps: SuperAiDirectorDeps): SuperAiDirecto
       const userTokens = estimateSuperAiTokens(input.userJson)
 
       let history = getThread(input.clubId)
+      if (threadTtlMs > 0 && history.length > 0) {
+        const cutoff = now - threadTtlMs
+        if (history[0].createdAt < cutoff) {
+          const fresh: { role: 'user' | 'assistant'; content: string; estTokens: number; seasonIndex: number; createdAt: number }[] = []
+          for (let i = 0; i + 1 < history.length; i += 2) {
+            const u = history[i]
+            const a = history[i + 1]
+            if (u.role !== 'user' || a.role !== 'assistant') continue
+            if (a.createdAt < cutoff) continue
+            fresh.push(
+              { role: 'user', content: u.content, estTokens: u.estTokens, seasonIndex: u.seasonIndex, createdAt: u.createdAt },
+              { role: 'assistant', content: a.content, estTokens: a.estTokens, seasonIndex: a.seasonIndex, createdAt: a.createdAt },
+            )
+          }
+          replaceThread(input.clubId, fresh)
+          lastKnownPromptTokens.delete(input.clubId)
+          history = getThread(input.clubId)
+        }
+      }
       const historyTokens = history.reduce((sum, m) => sum + (m.estTokens || estimateSuperAiTokens(m.content)), 0)
       const estTotal = systemTokens + historyTokens + userTokens
       const known = lastKnownPromptTokens.get(input.clubId)
@@ -1136,7 +1160,7 @@ export function createSuperAiDirector(deps: SuperAiDirectorDeps): SuperAiDirecto
 
       if (history.length > 0 && effectivePrompt >= compactTrigger) {
         console.info(`[super-ai] ${input.clubName} 对话接近上限（est=${effectivePrompt}/${maxContext}），执行滚动压缩`)
-        history = compactClubThread(input.clubId, input.seasonIndex, deps.now(), history, Math.floor(maxContext * 0.2), 16)
+        history = compactClubThread(input.clubId, input.seasonIndex, now, history, Math.floor(maxContext * 0.2), 16)
       }
 
       const buildMessages = (rows: readonly SuperAiThreadMessage[]): SuperAiLlmMessage[] => [

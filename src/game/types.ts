@@ -2533,6 +2533,16 @@ export type AIClubState = {
   transferLedger?: TransferLedger
   /** S5 AI 被触发解约金/卖出核心后的定向补强窗口。 */
   replacementNeeds?: Array<{ position: string; season: number; untilRound: number }>
+  /** 普通 AI 主教练最近一次 LLM 战术复盘记录（保留教练偏好、按阵容与战绩动态调整阵型和战术）。 */
+  llmTacticalReview?: {
+    seasonIndex: number
+    round: number
+    trigger: 'season_open' | 'periodic' | 'slump'
+    formationId: FormationId
+    tactics: Tactics
+    reason: string
+    reviewedAt: number
+  }
   /** 被真人买走球员后发放的应急补位额度（不受每日 3 人普通限额卡死，仅用于补位与恢复目标编制）。 */
   saleReplacementCredits?: {
     season: number

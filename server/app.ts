@@ -79,7 +79,7 @@ import { classicJobId, refreshClassicCup } from './classic-cup-scheduler.ts'
 import { preserveStyleImprints } from './style-imprint-guard.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
-import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
+import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageArrears, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
 import { acceptSponsorBounty, declineSponsorBounty, ensureSponsorBountyOffers } from '../src/game/sponsor-bounty.ts'
 import { evaluateSeasonTycoonTakeovers } from '../src/game/ai-tycoon.ts'
 import { recordCupElimination } from '../src/game/rivalry.ts'
@@ -87,10 +87,10 @@ import { isYouthScoutRegionId, setYouthScoutRegion } from '../src/game/youth-reg
 import { dismissClubStaff, ensureStaffMarket, hireClubStaff, isStaffRoleId, renewClubStaff, staffAwayComposureBonus, staffInjuryDurationMultiplier, staffInjuryRiskMultiplier } from '../src/game/club-staff.ts'
 import { isPositionFacilityId, positionComplexSnapshot, settlePositionComplex, startPositionWingUpgrade, unlockPositionBuilder } from '../src/game/position-complex.ts'
 import { rosterWageBill } from '../src/game/wages.ts'
-import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
+import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, evaluateClubFfp, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
 import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, checkWageCapForRenewal, chooseBoardAmbition, chooseBoardFocus, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardFocus, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
-import { applySatisfactionDialogueAction, applySatisfactionRenewal, endSatisfactionMembership, ensureSatisfaction, maxReleaseAskingPrice, satisfactionDialogueOptionsFor, settleSatisfactionForOfficialMatch, settleSatisfactionSeasonEnd } from '../src/game/satisfaction-game.ts'
+import { applyFinancialDistressSatisfaction, applySatisfactionDialogueAction, applySatisfactionRenewal, endSatisfactionMembership, enforceRelationshipStrikeStatus, ensureSatisfaction, forcedStrikeListingPrice, isPlayerOnRelationshipStrike, maxReleaseAskingPrice, relationshipStrikeIds, satisfactionDialogueOptionsFor, settleSatisfactionForOfficialMatch, settleSatisfactionSeasonEnd } from '../src/game/satisfaction-game.ts'
 import { satisfactionMatchEffects } from '../src/game/satisfaction-effects.ts'
 import { consumeAutoSubDelegation, DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, isAutoSubDelegated, validateAutoSubPlan } from '../src/game/match/management.ts'
 import type { ActiveMatchSave, GameState, MatchRecord, PlayerCard, TransferOffer } from '../src/game/types.ts'
@@ -202,11 +202,13 @@ import {
   deleteScoutExpedition,
   visibleScoutExpeditions,
 } from '../src/game/scouting.ts'
+import { backfillWorldTemperatureEnvironments } from '../src/game/match/official-environment.ts'
 import { migrateLivePlayerPositions, migratePositionProfiles, preservePositionProfiles } from '../src/game/position-profile-migration.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_LIMIT, CHAT_MENTION_SUGGESTIONS, chatMentionTokens, chatUsernameKey, isChatAssistantName, isChatClubMentionName, isChatMentionQuery, isChatUsername, matchChatMentionNames, type ChatMention, type ChatMentionMatch } from '../src/game/chat-mentions.ts'
 import { createChatAssistant, type ChatLlmConfig } from './chat-assistant.ts'
 import { createSuperAiCompleter, type SuperAiCompleter, type SuperAiLlmConfig } from './super-ai-llm.ts'
 import { createSuperAiDirector } from './super-ai.ts'
+import { createAiCoachDirector } from './ai-coach-llm.ts'
 import { SUPER_AI_CHAT_PREFIX, SUPER_AI_DEFAULT_COUNT, SUPER_AI_NAME, superAiChatAccountId } from '../src/game/super-ai.ts'
 import { buildAssistantMatchEvidence } from './chat-assistant-match.ts'
 import { highestPublicCA } from './chat-assistant-public.ts'
@@ -333,6 +335,8 @@ export type AppServerOptions = {
   superAiCount?: number
   /** 测试注入的超级AI 模型调用函数（优先于 superAiLlm）。 */
   superAiCompleter?: SuperAiCompleter
+  /** 是否开启普通 AI 俱乐部主教练 LLM 战术复盘（生产默认开启；单测注入 superAiCompleter 时默认关闭，可显式打开）。 */
+  aiCoachLlmEnabled?: boolean
   /** 测试用前端构建标识；省略时自动从 staticDir/index.html 读取。 */
   buildToken?: string
 }
@@ -373,6 +377,7 @@ export type AppServer = {
   runMarketTick: () => void
   /** 驱动一次超级AI 赛前决策与定时发言检查（运维 / 测试）。 */
   runSuperAiTick: () => Promise<void>
+  runAiCoachTick: () => Promise<number>
   runSuperAiBanter: (complete: SuperAiCompleter) => Promise<number>
   /** 查询某支超级AI 存入 SQLite 的持久化记忆（运维 / 测试）。 */
   listSuperAiMemories: (clubId: string, options?: { counterpartAccountId?: string; limit?: number; minSeason?: number }) => import('./account-store.ts').SuperAiMemoryRecord[]
@@ -1102,7 +1107,29 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
     }
   }
-  const reconciledStars = starAudit.syncedClubStars > 0 || starAudit.recoveredStars > 0 || releasedReserveStars > 0
+  const backfilledTemperatureEnvs = backfillWorldTemperatureEnvironments(sharedWorld.world, sharedWorld.seed)
+  if (backfilledTemperatureEnvs > 0) {
+    console.info(`已为 S${sharedWorld.world.seasonIndex} 存量赛程补齐球场气温数据：${backfilledTemperatureEnvs} 个轮次`)
+  }
+  // 同步各玩家存档的 season.environmentPlan（pullSharedWorld 之前未同步该字段，导致首页与赛程页仍读取旧无气温快照）。
+  let syncedAccountTempPlans = 0
+  for (const account of db.accounts) {
+    const season = account.game?.season
+    if (!season || season.index !== sharedWorld.world.seasonIndex) continue
+    const ownDiv = sharedWorld.world.divisions.find((d) => d.divisionId === season.divisionId)
+    if (!ownDiv?.environmentPlan || ownDiv.environmentPlan.seasonIndex !== season.index) continue
+    if (!season.environmentPlan || season.environmentPlan.rounds.some((env) => typeof env?.temperature !== 'number')) {
+      season.environmentPlan = structuredClone(ownDiv.environmentPlan)
+      account.revision++
+      account.updatedAt = now()
+      persistAccount(account)
+      syncedAccountTempPlans++
+    }
+  }
+  if (syncedAccountTempPlans > 0) {
+    console.info(`已同步 ${syncedAccountTempPlans} 个账号的 S${sharedWorld.world.seasonIndex} 球场气温计划`)
+  }
+  const reconciledStars = starAudit.syncedClubStars > 0 || starAudit.recoveredStars > 0 || releasedReserveStars > 0 || backfilledTemperatureEnvs > 0
   // 以前 AI 买进来的球员没排进首发（只修“不合法”的阵容），一直坐在名单外：无主的 AI 球队按名单重排一次。
   // 有教练的球队阵容是教练自己排的，不动；同时确保所有全服球队（含历史 AI 球队）球衣号码唯一且 AI 无 0 号。
   let repairedTeamNumbers = false
@@ -1948,11 +1975,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     log: sharedWorld.auctionLog ?? [],
     version: sharedWorld.marketVersion ?? 1,
   }
+  const sharedAiCompleter = options.superAiCompleter ?? createSuperAiCompleter(options.superAiLlm)
   const superAiDirector = createSuperAiDirector({
     sharedWorld,
     market,
     now,
-    completer: options.superAiCompleter ?? createSuperAiCompleter(options.superAiLlm),
+    completer: sharedAiCompleter,
     count: options.superAiCount ?? SUPER_AI_DEFAULT_COUNT,
     isOwned: (clubId) => Boolean(sharedWorld.owners[clubId] && !isVacantSeat(sharedWorld.owners[clubId])),
     ownerInfo: (clubId) => {
@@ -2030,6 +2058,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       sharedTeamsPublicVersion++
       persistWorld()
     },
+  })
+  const aiCoachLlmEnabled = options.aiCoachLlmEnabled
+    ?? (options.superAiCompleter ? false : process.env.FM_AI_COACH_LLM_ENABLED !== '0')
+  const aiCoachDirector = createAiCoachDirector({
+    sharedWorld,
+    now,
+    completer: sharedAiCompleter,
+    enabled: aiCoachLlmEnabled,
+    isOwned: (clubId) => Boolean(sharedWorld.owners[clubId] && !isVacantSeat(sharedWorld.owners[clubId])),
+    isSuperAi: (clubId) => superAiDirector.isSuperAi(clubId),
+    persistWorld,
   })
   let cachedSharedPlayerIndex: { key: string; byId: Map<string, Player> } | null = null
   function resolveSharedPlayer(playerId: string): Player | undefined {
@@ -2595,7 +2634,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           ? structuredClone(superPlan.autoSubs)
           : undefined,
       injuries,
-      suspended: Object.entries(bans).filter(([, ban]) => ban.matches > 0).map(([id]) => id),
+      suspended: [...new Set([
+        ...Object.entries(bans).filter(([, ban]) => ban.matches > 0).map(([id]) => id),
+        ...(game ? relationshipStrikeIds(game) : []),
+      ])],
       medical: game ? economyOf(game).medical : sharedWorld.aiClubs?.[clubId]?.economy.medical ?? 1,
       tacticsStage: game ? economyOf(game).tactics : sharedWorld.aiClubs?.[clubId]?.economy.tactics,
       stadiumStage: game ? economyOf(game).stadium : sharedWorld.aiClubs?.[clubId]?.economy.stadium ?? 1,
@@ -2750,7 +2792,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           awardRoundIncome(game, due.round, lockedTeam.ffpSnapshot, result.record.playerStats)
           // 先补欠薪再发本轮工资，钱不够的记成欠薪（欠薪期间球员只发挥一半，见 world.ts）。
           if (game.season.index > 1) payWageBill(economy, worldWageBill(game))
-          settleGameRoundFfp(game, due.round, { evaluationOverride: lockedTeam.ffpSnapshot, clubId, accountId: account.id })
+          const ffpEntry = settleGameRoundFfp(game, due.round, { evaluationOverride: lockedTeam.ffpSnapshot, clubId, accountId: account.id })
+          if (!ffpEntry) {
+            applyFinancialDistressSatisfaction(game, {
+              season: sharedWorld.world.seasonIndex ?? game.season.index,
+              round: due.round,
+              hasWageArrears: (economy.wageArrears ?? 0) > 0,
+              hasFfpArrears: false,
+            })
+          }
           if ((sharedWorld.world.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
             const pts = game.ffp?.pointsDeducted ?? 0
             if (pts > 0) (sharedWorld.world.ffpDeductionsByClub ??= {})[clubId] = pts
@@ -2927,6 +2977,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     sync.worldVer = sharedWorldVersion
     sync.marketVer = market.version
     sync.worldSeason = sharedWorld.world.seasonIndex
+    const syncSeasonEnvPlan = (ownDiv: WorldState['divisions'][number] | undefined): boolean => {
+      if (!ownDiv?.environmentPlan || ownDiv.environmentPlan.seasonIndex !== account.game.season.index) return false
+      if (deepEqual(account.game.season.environmentPlan, ownDiv.environmentPlan)) return false
+      account.game.season.environmentPlan = structuredClone(ownDiv.environmentPlan)
+      return true
+    }
     if (deepEqual(account.game.world, canonical)) {
       // 内容一致但引用未共享时直接切至共享只读世界快照（不增加 revision、不触发额外落盘）。
       const ownDiv = canonical.divisions.find((item) => item.divisionId === account.game.season.divisionId)
@@ -2934,12 +2990,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ownDiv.fixtures = account.game.season.fixtures
       }
       account.game.world = canonical
-      return false
+      return syncSeasonEnvPlan(ownDiv)
     }
     const ownDiv = canonical.divisions.find((item) => item.divisionId === account.game.season.divisionId)
     if (ownDiv && ownDiv.index === account.game.season.index && ownDiv.round === account.game.season.round && !account.game.activeMatch?.context.isLeague) {
       ownDiv.fixtures = account.game.season.fixtures
     }
+    syncSeasonEnvPlan(ownDiv)
     account.game.world = canonical
     return true
   }
@@ -5693,10 +5750,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   /**
-   * 超过 3 天未上线的玩家球队：每轮由 AI 自动打理基础阵容与培养——
-   * 1. 若库存已有更高 CA 的球员卡则自动装上（绝不删除玩家已有卡片）；
-   * 2. 修复不合法的首发阵容；
-   * 3. 用球队自有训练精力代练 1 名球员，仅当练出更高 CA 的卡时才收进库存并装备（不花资金、不卖球员）。
+   * 超过 3 天未上线的玩家球队：每轮由 AI 自动打理阵容、财政与培养——
+   * 1. 若存在欠薪或 FFP 欠税且余额足够，优先清缴欠款（还 FFP 税时至少预留 1 轮基础周薪）；
+   * 2. 开启 FFP 时先智能压帽合规，再在工资帽预算内优先给首发/替补装上最高合规 CA 卡（绝不爆帽、绝不删卡）；未开 FFP 时装库存最高 CA 卡；
+   * 3. 修复不合法的首发阵容；
+   * 4. 用球队自有训练精力代练 1 名球员，练出更高 CA 新卡先入库，再按 FFP 合规规则决定是否换装（不花资金、不卖球员）。
    */
   function runAITakeoverUpkeep(account: Account): boolean {
     if (!isAccountAITakeover(account) || account.game.activeMatch) return false
@@ -5704,26 +5762,91 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (account.aiTakeoverKey === key) return false
     account.aiTakeoverKey = key
     const game = account.game
+    const economy = economyOf(game)
     let changed = true
     ensureCards(game)
-    for (const player of game.roster) {
-      const gk = player.positions.GK > 0
-      let bestId: string | null = null
-      let bestCa = caOf(player.attrs, gk) + 0.5
-      for (const card of playerCards(game, player.id)) {
-        const cardCa = caOf(card.attrs, gk)
-        if (cardCa > bestCa) {
-          bestCa = cardCa
-          bestId = card.id
+
+    // 1. 有钱先还欠薪与 FFP 欠税，避免满意度暴跌和罢工
+    if ((economy.wageArrears ?? 0) > 0 && economy.balance >= (economy.wageArrears ?? 0)) {
+      if (payWageArrears(game).ok) changed = true
+    }
+    const ffpArrears = economy.ffpTaxArrears ?? 0
+    if (ffpArrears > 0) {
+      const reserveWage = worldWageBill(game)
+      if (economy.balance >= ffpArrears + reserveWage) {
+        if (payFfpTaxArrears(game).ok) changed = true
+      }
+    }
+
+    const seasonIndex = game.world?.seasonIndex ?? game.season.index
+    const tier = game.season?.tier ?? 'division2'
+    const clubId = game.world?.clubs.find((c) => c.id === 'player')?.squadKey ?? 'player'
+    const ffpOn = isFfpActive(seasonIndex, tier)
+
+    const equipTakeoverCards = () => {
+      if (!ffpOn) {
+        for (const player of game.roster) {
+          const gk = player.positions.GK > 0
+          let bestId: string | null = null
+          let bestCa = caOf(player.attrs, gk) + 0.5
+          for (const card of playerCards(game, player.id)) {
+            const cardCa = caOf(card.attrs, gk)
+            if (cardCa > bestCa) {
+              bestCa = cardCa
+              bestId = card.id
+            }
+          }
+          if (bestId && equipCard(game, player.id, bestId).ok) changed = true
+        }
+        return
+      }
+      // 开启 FFP：先压回 0 档红线，再在余量内按 首发 -> 替补 -> 其余 的顺序贪心升级最高合规卡。
+      const opt = autoOptimizeFfpCards(game)
+      if (opt.changed > 0) changed = true
+      const round = ffpPlanningRound(game)
+      const evalCap = () => evaluateClubFfp({
+        players: game.roster,
+        tier,
+        seasonIndex,
+        round,
+        clubId,
+        accountId: account.id,
+        ffp: game.ffp,
+        lineup: game.lineup,
+      })
+      const baseEval = evalCap()
+      if (baseEval.totalCapHit >= baseEval.capLimit) return
+      const sSet = new Set(game.lineup.starters.map((item) => item.playerId))
+      const bSet = new Set(game.lineup.bench)
+      const ordered = [...game.roster].sort((a, b) => {
+        const pOf = (p: Player) => (sSet.has(p.id) ? 2 : bSet.has(p.id) ? 1 : 0)
+        return pOf(b) - pOf(a) || caOf(b.attrs, b.positions.GK > 0) - caOf(a.attrs, a.positions.GK > 0)
+      })
+      for (const player of ordered) {
+        const gk = player.positions.GK > 0
+        const curCa = caOf(player.attrs, gk)
+        const prevCardId = player.equippedCardId
+        const candidates = playerCards(game, player.id)
+          .filter((card) => caOf(card.attrs, gk) > curCa + 0.5)
+          .sort((a, b) => caOf(b.attrs, gk) - caOf(a.attrs, gk))
+        for (const card of candidates) {
+          if (!equipCard(game, player.id, card.id).ok) continue
+          const after = evalCap()
+          if (after.totalCapHit <= after.capLimit) {
+            changed = true
+            break
+          }
+          if (prevCardId) equipCard(game, player.id, prevCardId)
         }
       }
-      if (bestId && equipCard(game, player.id, bestId).ok) changed = true
     }
+
     const repaired = repairLineup(game.roster, game.lineup)
     if (repaired.changed) {
       game.lineup = repaired.lineup
       changed = true
     }
+    equipTakeoverCards()
     settleSquadEnergy(game, now())
     const starterSet = new Set(game.lineup.starters.map((item) => item.playerId))
     const benchSet = new Set(game.lineup.bench)
@@ -5744,13 +5867,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       })
       const target = ranked[(Math.max(1, game.season.round) - 1) % Math.min(ranked.length, 11)] ?? ranked[0]
       target.energy = Math.max(0, (target.energy ?? 100) - TRAINING_ENERGY_COST)
-      const economy = economyOf(game)
       const seed = splitSeed(sharedWorld.seed, `ai-takeover-train-${account.id}-${game.season.index}-${game.season.round}-${target.id}`)
       const session = simulateAITrainingSession(target, seed, economy, game.season.index, clubCeilingBonus(game), game.roster, undefined, legendCoachClubId(game))
       const gk = target.positions.GK > 0
       if (caOf(session.candidate.attrs, gk) > caOf(target.attrs, gk) + 0.5) {
-        const card = addTrainedCard(game, session)
-        equipCard(game, target.id, card.id)
+        addTrainedCard(game, session)
+        equipTakeoverCards()
       }
       changed = true
     }
@@ -5772,6 +5894,31 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const signaturesAdded = needsMigration ? upgradeLegacySignatures(account.game) : false
       const cardsAdded = ensureCards(account.game)
       const satisfactionAdded = ensureSatisfaction(account.game)
+      const strikeSynced = (() => {
+        if (isVacantSeat(account.id)) return false
+        let updated = enforceRelationshipStrikeStatus(account.game)
+        const strikeIds = relationshipStrikeIds(account.game)
+        if (strikeIds.length > 0 && !account.game.season.finished) {
+          let listedAny = false
+          for (const pid of strikeIds) {
+            if (market.auctions.some((item) => item.playerId === pid)) continue
+            const player = account.game.roster.find((item) => item.id === pid)
+            if (!player) continue
+            const price = forcedStrikeListingPrice(player)
+            if (!(price > 0)) continue
+            const res = createPlayerListing(market, account.game, account.id, pid, price, now(), { forcedByStrike: true })
+            if (res.ok) {
+              listedAny = true
+              updated = true
+            }
+          }
+          if (listedAny) {
+            persistMarket()
+            broadcastMarket()
+          }
+        }
+        return updated
+      })()
       const setPieceRoutinesAdded = ensureSetPieceRoutines(account.game.lineup)
       const peakBaseRepaired = needsMigration ? repairPeakRewardBaseAttrs(account.game.roster, account.game) : false
       const ceilingBreakRepaired = needsMigration ? reconcileCeilingBreakCards(account.game) : false
@@ -5872,6 +6019,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         || signaturesAdded
         || cardsAdded
         || satisfactionAdded
+        || strikeSynced
         || setPieceRoutinesAdded
         || peakBaseRepaired
         || ceilingBreakRepaired
@@ -7263,7 +7411,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (body.action === 'cancel_player_market_listing') {
           settleDueAuctions()
           const playerId = typeof body.playerId === 'string' ? body.playerId : ''
-          const result = cancelPlayerListing(market, agentAccount.id, playerId)
+          const result = cancelPlayerListing(market, agentAccount.id, playerId, {
+            allowForcedCancel: !isPlayerOnRelationshipStrike(agentAccount.game, playerId),
+          })
           if (result.ok) {
             persistMarket()
             broadcastMarket()
@@ -8583,7 +8733,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       advanceAccount(account)
       settleDueAuctions()
       const playerId = typeof body.playerId === 'string' ? body.playerId : ''
-      const result = cancelPlayerListing(market, account.id, playerId)
+      const result = cancelPlayerListing(market, account.id, playerId, {
+        allowForcedCancel: !isPlayerOnRelationshipStrike(account.game, playerId),
+      })
       if (result.ok) {
         persistMarket()
         broadcastMarket()
@@ -11142,6 +11294,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         autoSweepIdleCoaches()
         aiAuctionTick()
         void superAiDirector.tick().catch((error) => console.warn('[super-ai] tick failed', error))
+        void aiCoachDirector.tick().catch((error) => console.warn('[ai-coach-llm] tick failed', error))
       }, tickMs)
     : null
   timer?.unref?.()
@@ -11189,6 +11342,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   lastIdleSweepAt = now()
   flushWorldSync()
   accountStore.flushSync()
+  const aiCoachStartupTimer = tickMs > 0 && aiCoachLlmEnabled && sharedAiCompleter
+    ? setTimeout(() => {
+        if (!closed) void aiCoachDirector.tick().catch((error) => console.warn('[ai-coach-llm] startup tick failed', error))
+      }, 5_000)
+    : null
+  aiCoachStartupTimer?.unref?.()
 
   let stopped: Promise<void> | null = null
   function stopServer(): Promise<void> {
@@ -11197,6 +11356,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     newsDesk?.close()
     chatAssistant.close()
     superAiDirector.close()
+    aiCoachDirector.close()
+    if (aiCoachStartupTimer) clearTimeout(aiCoachStartupTimer)
     invalidateChemistryIndex()
     if (timer) clearInterval(timer)
     if (matchTimer) clearInterval(matchTimer)
@@ -11260,6 +11421,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     runMatchQueue,
     runMarketTick: aiAuctionTick,
     runSuperAiTick: () => superAiDirector.tick(),
+    runAiCoachTick: () => aiCoachDirector.tick(),
     runSuperAiBanter: superAiDirector.banter,
     listSuperAiMemories: (clubId, opts) => accountStore.listSuperAiMemories(clubId, opts),
   }

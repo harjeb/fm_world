@@ -2,6 +2,11 @@ import { caOf, equivalentCaForEconomy } from './ca.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { DAY_MS, SEASON_ROUNDS } from './calendar.ts'
 import { economyOf } from './economy.ts'
+import {
+  applyFinancialDistressSatisfaction,
+  FINANCIAL_FFP_ARREARS_ROOT,
+  resolveFinancialDistressSatisfaction,
+} from './satisfaction-game.ts'
 import { wageForPlayer } from './wages.ts'
 import { isYouthTrainee } from './youth.ts'
 import type {
@@ -1382,7 +1387,13 @@ export function settleRoundFfp(input: {
     ffp.heavyOverCapRounds = (ffp.heavyOverCapRounds ?? 0) + 1
   }
 
-  const safetyFloor = FFP_SAFETY_FLOOR[evaluation.tier] ?? 0
+  // 常规保留 1~2 轮安全垫；若连续欠税已满 2 轮且仍超帽拒不降帽，第 3 轮起取消安全垫（余额仍不扣负，扣至 0），
+  // 让俱乐部真正面临交不起下轮工资、触发欠薪罢工的现实压力。
+  const safetyFloor = (ffp.consecutiveArrearsRounds ?? 0) >= 2
+    && (economy.ffpTaxArrears ?? 0) > 0
+    && evaluation.tierLevel >= 1
+    ? 0
+    : (FFP_SAFETY_FLOOR[evaluation.tier] ?? 0)
   const dueNow = Math.round(evaluation.luxuryTax * taxFactor)
   const payable = Math.max(0, economy.balance - safetyFloor)
   const paidLuxuryTax = Math.min(payable, dueNow)
@@ -1488,6 +1499,12 @@ export function settleGameRoundFfp(
   } else if (game.world?.ffpDeductionsByClub && entry.pointsDeducted === 0) {
     delete game.world.ffpDeductionsByClub[squadKey]
   }
+  applyFinancialDistressSatisfaction(game, {
+    season: seasonIndex,
+    round,
+    hasWageArrears: (economy.wageArrears ?? 0) > 0,
+    hasFfpArrears: (economy.ffpTaxArrears ?? 0) > 0 && evaluation.tierLevel >= 1,
+  })
   return entry
 }
 
@@ -1523,6 +1540,7 @@ export function payFfpTaxArrears(game: GameState): { ok: boolean; error?: string
   economy.balance -= owed
   delete economy.ffpTaxArrears
   if (game.ffp) game.ffp.consecutiveArrearsRounds = 0
+  resolveFinancialDistressSatisfaction(game, FINANCIAL_FFP_ARREARS_ROOT)
   return { ok: true, paid: owed }
 }
 

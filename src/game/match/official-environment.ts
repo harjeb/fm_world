@@ -26,7 +26,7 @@ import {
   type WeatherId,
   type WindCompass,
 } from './environment.ts'
-import type { SeasonState } from '../types.ts'
+import type { SeasonState, WorldState } from '../types.ts'
 
 /** 从这一赛季开始，正式比赛使用固定环境排期。 */
 export const OFFICIAL_ENVIRONMENT_MIN_SEASON = 5
@@ -433,6 +433,94 @@ export function buildClassicCupEnvironments(input: {
     const temperature = tempRng ? pickPhaseTemperature(tempRng, phase, combo.weather, combo.surface) : undefined
     return officialEnvironment(`official-classic-r${index + 1}`, combo.weather, combo.surface, windDir, windSpeed, temperature)
   })
+}
+
+/**
+ * 幂等回填 S6+ 存量世界缺失的气温字段（用于换季发生在气温功能合入之前的存量赛季）：
+ * 严格保留原有每轮天气/场地/风向/风速不变，仅按确定性气温流补齐缺失的 `temperature` 与 `subtitle`。
+ */
+export function backfillWorldTemperatureEnvironments(world: WorldState, worldSeed: number): number {
+  if (world.seasonIndex < TEMPERATURE_MIN_SEASON) return 0
+  let updated = 0
+  const mergeTemperature = (target: MatchEnvironment | undefined, source: MatchEnvironment | undefined): boolean => {
+    if (!target || !source || typeof target.temperature === 'number' || typeof source.temperature !== 'number') return false
+    target.temperature = source.temperature
+    const tempText = formatTemperatureText(source.temperature)
+    if (tempText) {
+      if (target.weather === source.weather && target.surface === source.surface && target.windSpeed === source.windSpeed) {
+        target.subtitle = source.subtitle
+      } else if (!target.subtitle.includes('°C')) {
+        target.subtitle = `${target.subtitle} · ${tempText}`
+      }
+    }
+    return true
+  }
+
+  for (const division of world.divisions) {
+    const divisionId = division.divisionId ?? division.tier ?? 'division'
+    const existing = division.environmentPlan
+    const needsPlan = !existing || existing.seasonIndex !== world.seasonIndex
+    if (needsPlan) {
+      const rebuilt = buildLeagueEnvironmentPlan({
+        worldSeed,
+        seasonIndex: world.seasonIndex,
+        divisionId,
+      })
+      if (rebuilt) {
+        division.environmentPlan = rebuilt
+        updated += rebuilt.rounds.length
+      }
+      continue
+    }
+    if (existing.rounds.some((env) => typeof env?.temperature !== 'number')) {
+      const rebuilt = buildLeagueEnvironmentPlan({
+        worldSeed,
+        seasonIndex: world.seasonIndex,
+        divisionId,
+      })
+      if (rebuilt) {
+        for (let i = 0; i < existing.rounds.length; i++) {
+          if (mergeTemperature(existing.rounds[i], rebuilt.rounds[i])) updated++
+        }
+      }
+    }
+  }
+
+  const cupSlotLeg = (cup: { id: string; dates: readonly number[]; groups?: readonly unknown[] }, index: number): 1 | 2 | undefined => {
+    if (!cup.groups?.length || cup.id === 'promotion' || cup.id === 'd1-promotion') return undefined
+    const groupRounds = 3
+    if (index < groupRounds || index >= cup.dates.length - 1) return undefined
+    return (index - groupRounds) % 2 === 0 ? 1 : 2
+  }
+
+  for (const cup of world.seasonCups?.cups ?? []) {
+    if (!cup.environments?.length) continue
+    const missingEnv = cup.environments.some((env) => typeof env?.temperature !== 'number')
+    const missingRound = cup.rounds.some((r) => r.environment && typeof r.environment.temperature !== 'number')
+    if (!missingEnv && !missingRound) continue
+    const rebuilt = buildSeasonCupEnvironments({
+      worldSeed,
+      seasonIndex: world.seasonIndex,
+      cupId: cup.id,
+      slots: cup.dates.map((kickoffAt, index) => {
+        const leg = cupSlotLeg(cup, index)
+        return { index, kickoffAt, ...(leg ? { leg } : {}), final: index === cup.dates.length - 1 }
+      }),
+      leagueRoundAt: (kickoffAt) => leagueRoundAtTime({
+        index: world.seasonIndex,
+        startedAt: world.seasonStartedAt,
+        ...(world.clockShift ? { clockShift: world.clockShift } : {}),
+      }, kickoffAt),
+    })
+    for (let i = 0; i < cup.environments.length; i++) {
+      if (mergeTemperature(cup.environments[i], rebuilt[i])) updated++
+    }
+    for (let i = 0; i < cup.rounds.length; i++) {
+      if (mergeTemperature(cup.rounds[i]?.environment, cup.environments[i] ?? rebuilt[i])) updated++
+    }
+  }
+
+  return updated
 }
 
 /** 把开球时间映射到联赛轮次（用于杯赛按联赛季节选环境）。 */
