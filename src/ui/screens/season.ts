@@ -1,5 +1,6 @@
 import { scoutPreview, seasonHonoursPanel } from '../season-features.ts'
-import { resolveDerbyInfo, rivalryH2HSummary, rivalryReasonLabel, type DerbyMatchInfo } from '../../game/rivalry.ts'
+import { resolveDerbyInfo, rivalryH2HSummary, type DerbyMatchInfo } from '../../game/rivalry.ts'
+import { derbyFixtureChip } from '../s7-features.ts'
 import { PLAYER_TEAM_ID, currentRoundFixtures, inPostseason, matchdayCountdown, nextMatchCountdown, nextSeasonCountdown, playerFixture, roundKickoffAt, teamName } from '../../game/season.ts'
 import { computeTeamRankTrend } from '../../game/standings-history.ts'
 import { division2ZoneCount, hasDualD1, promotionSpotCount, worldDivisionLabel } from '../../game/world.ts'
@@ -48,8 +49,7 @@ type MyFixtureRow = {
 }
 
 function derbyForecastHtml(derby: DerbyMatchInfo | null): string {
-  if (!derby) return ''
-  return `<div class="derby-fixture-meta"><span class="derby-badge is-sm" title="${esc(`${derby.heatLabel} · ${rivalryReasonLabel(derby.reason)}`)}">🔥 ${esc(derby.label)}</span>${tag(esc(derby.heatLabel), derby.heat >= 3 ? 'bad' : 'gold')}<span class="muted small">历史交锋 ${esc(rivalryH2HSummary(derby.record))}</span></div>`
+  return derby ? derbyFixtureChip(derby, rivalryH2HSummary(derby.record)) : ''
 }
 
 /** 我的联赛赛程：开赛时间跟赛季日历走，不受杯赛加赛影响。 */

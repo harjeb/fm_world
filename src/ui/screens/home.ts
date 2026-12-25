@@ -1,7 +1,7 @@
 import { scoutPreview } from '../season-features.ts'
 import { renderHomePredictionStrip } from './match-prediction.ts'
 import { resolveDerbyInfo } from '../../game/rivalry.ts'
-import { ensureSponsorBountyOffers, isSponsorBountyUnlocked } from '../../game/sponsor-bounty.ts'
+import { renderSponsorBountyStrip } from '../s7-features.ts'
 import { pendingAchievementRewards } from '../achievement-rewards.ts'
 import { UNPAID_PERFORMANCE, economyOf, wageArrearsOf } from '../../game/economy.ts'
 import { FFP_START_SEASON, ffpOverviewAlert, previewGameFfp } from '../../game/ffp.ts'
@@ -652,39 +652,7 @@ export function schedulePollCard(): string {
 }
 
 function sponsorBountyStrip(): string {
-  const seasonIndex = game.world?.seasonIndex ?? game.season.index
-  if (!isSponsorBountyUnlocked(seasonIndex) || game.season.finished) return ''
-  if (!isOnlineMode()) ensureSponsorBountyOffers(game)
-  const sb = game.sponsorBounty
-  if (!sb || sb.seasonIndex !== seasonIndex) return ''
-  if (sb.active) {
-    const c = sb.active
-    return `<section class="sb-strip" role="region" aria-label="赞助商短期悬赏">
-      <div class="sb-strip-main">
-        ${tag('赞助商悬赏', 'gold')}
-        <b>${esc(c.sponsorName)} · ${esc(c.title)}</b>
-        <span class="sb-strip-meta">${esc(c.description)}</span>
-        <span class="tag info num-text">进度 ${c.progress} / ${c.target} · 第 ${c.startRound}–${c.endRound} 轮</span>
-        <span class="sb-strip-meta num-text">奖金 ${c.rewardGold.toLocaleString()} + ${c.rewardFans.toLocaleString()} 球迷</span>
-      </div>
-      <div class="sb-strip-actions">
-        <button type="button" class="btn small" data-action="go-club" data-tab="board">查看详情</button>
-      </div>
-    </section>`
-  }
-  if (sb.offers.length > 0) {
-    return `<section class="sb-strip" role="region" aria-label="赞助商悬赏邀约">
-      <div class="sb-strip-main">
-        ${tag('新悬赏邀约', 'gold')}
-        <b>收到 ${sb.offers.length} 份赞助商短期悬赏合约</b>
-        <span class="sb-strip-meta">${sb.offers.map((o) => `${esc(o.title)}（${o.rewardGold.toLocaleString()}）`).join(' / ')} · 2 选 1 接单，未达标无罚款</span>
-      </div>
-      <div class="sb-strip-actions">
-        <button type="button" class="btn small primary" data-action="go-club" data-tab="board">前往接单 ${icon('right', 12)}</button>
-      </div>
-    </section>`
-  }
-  return ''
+  return renderSponsorBountyStrip(game)
 }
 
 export function renderHome(): string {

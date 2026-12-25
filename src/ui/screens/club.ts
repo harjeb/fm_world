@@ -13,9 +13,8 @@ import { isYouthTrainee } from '../../game/youth.ts'
 import { isRetiringThisSeason } from '../../game/retirement.ts'
 import { conferenceLabel } from '../../game/data/world-clubs.ts'
 import { isOnlineMode, marketState, onlineState, serverNow } from '../../online.ts'
-import { isRivalryUnlocked, rivalryHeatLabel, rivalryReasonLabel } from '../../game/rivalry.ts'
-import { ensureSponsorBountyOffers, isSponsorBountyUnlocked, SPONSOR_BOUNTY_TRIGGER_ROUNDS } from '../../game/sponsor-bounty.ts'
-import { ensureStaffMarket, isClubStaffUnlocked, STAFF_ROLE_META, STAFF_ROLE_ORDER } from '../../game/club-staff.ts'
+import { isClubStaffUnlocked } from '../../game/club-staff.ts'
+import { renderRivalryPanel, renderSponsorBountyPanel, renderStaffTab } from '../s7-features.ts'
 import {
   availablePositionWings,
   formatConstructionRemaining,
@@ -671,73 +670,8 @@ function boardTab(): string {
     ? `<div class="table-scroll"><table class="dt"><thead><tr><th>赛季</th><th>联赛</th><th>档位</th><th class="num">联赛目标 / 实际</th><th>杯赛目标 / 实际</th><th>评级</th><th class="num">信任度变化</th><th class="num">奖金</th><th class="num">下季预算倍率</th></tr></thead><tbody>${historyRows}</tbody></table></div>`
     : '<p class="muted pad">暂无考核记录。第 2 赛季起，每赛季换季结算后将在此记录董事会评定结果与下季预算奖惩。</p>', { flush: true })
 
-  const seasonIndex = game.world?.seasonIndex ?? game.season.index
-  let sponsorBountySection = ''
-  if (isSponsorBountyUnlocked(seasonIndex)) {
-    if (!isOnlineMode() && !game.season.finished) ensureSponsorBountyOffers(game)
-    const sb = game.sponsorBounty
-    const activeContract = sb?.seasonIndex === seasonIndex ? sb.active : undefined
-    const pendingOffers = sb?.seasonIndex === seasonIndex ? (sb.offers ?? []) : []
-    const sbHistory = (sb?.history ?? []).slice().reverse().slice(0, 6)
-    const curRound = Math.max(1, game.season.round ?? 1)
-    const nextTrigger = SPONSOR_BOUNTY_TRIGGER_ROUNDS.find((r) => r > curRound)
-    let sbBody = ''
-    if (activeContract) {
-      const pct = Math.min(100, Math.round((activeContract.progress / Math.max(1, activeContract.target)) * 100))
-      sbBody = `<div class="sb-active-box">
-        <div class="sb-offer-head">
-          <div>${tag('执行中', 'good')} <b>${esc(activeContract.sponsorName)} · ${esc(activeContract.title)}</b></div>
-          <span class="tag info num-text">第 ${activeContract.startRound}–${activeContract.endRound} 轮</span>
-        </div>
-        <p class="sb-offer-desc">${esc(activeContract.description)}</p>
-        <div>${meter(pct)}<div class="muted small num-text" style="margin-top:4px">当前进度：${activeContract.progress} / ${activeContract.target}</div></div>
-        <div class="sb-offer-rewards num-text"><span>达标奖金：+${activeContract.rewardGold.toLocaleString()}</span><span>球迷：+${activeContract.rewardFans.toLocaleString()}</span></div>
-      </div>`
-    } else if (pendingOffers.length > 0) {
-      sbBody = `<p class="muted small">本窗口收到 ${pendingOffers.length} 份短期悬赏邀约，可 2 选 1 接单（达标立即发奖，未达标无现金罚款）：</p>
-        <div class="sb-offers">${pendingOffers.map((offer) => `<article class="sb-offer-card">
-          <div class="sb-offer-head">
-            <b>${esc(offer.sponsorName)} · ${esc(offer.title)}</b>
-            ${tag(offer.difficulty === 'hard' ? '高难' : '标准', offer.difficulty === 'hard' ? 'gold' : 'info')}
-          </div>
-          <p class="sb-offer-desc">${esc(offer.description)}（${offer.windowRounds} 轮窗口）</p>
-          <div class="sb-offer-rewards num-text"><span>+${offer.rewardGold.toLocaleString()} 金币</span><span>+${offer.rewardFans.toLocaleString()} 球迷</span></div>
-          <div class="sb-offer-foot"><button type="button" class="btn small primary" data-action="sponsor-bounty-accept" data-offer-id="${esc(offer.id)}">签下此悬赏</button></div>
-        </article>`).join('')}</div>
-        <div style="margin-top:8px;display:flex;justify-content:flex-end"><button type="button" class="btn small ghost" data-action="sponsor-bounty-decline">暂不接单</button></div>`
-    } else {
-      sbBody = `<p class="muted">${nextTrigger ? `当前无待签约的短期悬赏。下一批赞助商邀约将于第 ${nextTrigger} 轮送达。` : '本赛季短期悬赏窗口已全部结束。'}</p>`
-    }
-    const sbHistoryHtml = sbHistory.length
-      ? `<div class="sb-history">${sbHistory.map((h) => `<div class="sb-history-row">
-          <span><b>S${h.seasonIndex}</b> · ${esc(h.sponsorName)} · ${esc(h.title)} <small class="muted">(${h.progress}/${h.target})</small></span>
-          <span>${h.status === 'completed' ? tag(`达标 +${h.rewardGold.toLocaleString()}`, 'good') : tag('未达标', '')}</span>
-        </div>`).join('')}</div>`
-      : ''
-    sponsorBountySection = panel('赞助商短期悬赏', `${sbBody}${sbHistoryHtml}`, {
-      aside: activeContract ? tag('合约执行中', 'good') : pendingOffers.length ? tag('待签约', 'gold') : tag('每 6 轮触发', 'info'),
-    })
-  }
-
-  let rivalrySection = ''
-  if (isRivalryUnlocked(seasonIndex)) {
-    const rivals = game.rivalries ?? []
-    const rivalryBody = rivals.length
-      ? `<div class="rivalry-list">${rivals.map((r) => `<div class="rivalry-row">
-          <div class="rivalry-row-main">
-            <span class="derby-badge is-sm">🔥 ${esc(r.label)}</span>
-            <b>${esc(r.opponentName)}</b>
-            ${tag(rivalryHeatLabel(r.heat), r.heat >= 3 ? 'bad' : 'gold')}
-            ${tag(rivalryReasonLabel(r.reason), 'info')}
-          </div>
-          <span class="muted small num-text">历史交锋 ${r.wins}胜 ${r.draws}平 ${r.losses}负 · 结仇于 S${r.createdSeason}</span>
-        </div>`).join('')}</div>`
-      : '<p class="muted">当前尚未建立宿敌档案。与同赛区传统德比对手交手、或赛季末与争冠对手分差 ≤ 6 分时将自动记入宿敌档案。</p>'
-    rivalrySection = panel('俱乐部宿敌与德比档案', `${rivalryBody}<p class="hint">德比战主场门票收入额外 +18%（世纪德比 +25%），赢下德比额外涨粉 +40%，并在赛前预告与对手球探报告中突出展示。</p>`, {
-      aside: tag(`${rivals.length} / 3 宿敌`, rivals.length ? 'gold' : 'info'),
-    })
-  }
-
+  const sponsorBountySection = renderSponsorBountyPanel(game)
+  const rivalrySection = renderRivalryPanel(game)
   return `${offseasonSection}${headerCard}${currentSection}${sponsorBountySection}${rivalrySection}${historySection}`
 }
 
@@ -1399,74 +1333,7 @@ function ffpTab(): string {
 }
 
 function staffTab(): string {
-  const seasonIndex = game.world?.seasonIndex ?? game.season.index
-  if (!isClubStaffUnlocked(seasonIndex)) {
-    return panel('教练组 / 助教团', '<p class="muted">教练组与助教团系统将于第 7 赛季开放。</p>')
-  }
-  if (!isOnlineMode()) ensureStaffMarket(game)
-  const state = game.staff ?? { slots: {}, market: [], marketSeason: seasonIndex }
-  const balance = economyOf(game).balance
-  const starsText = (n: number) => '★'.repeat(n) + '☆'.repeat(5 - n)
-
-  const slotsHtml = STAFF_ROLE_ORDER.map((role) => {
-    const meta = STAFF_ROLE_META[role]
-    const hired = state.slots[role]
-    if (!hired || seasonIndex > hired.expiresSeason) {
-      return `<article class="staff-card">
-        <div class="staff-card-head">
-          <b>${esc(meta.title)}</b>
-          ${tag('席位空缺', '')}
-        </div>
-        <p class="muted small" style="margin:0">${esc(meta.shortDesc)}</p>
-        <div class="muted small">从下方本季候选名单中签约即可生效（不占 FFP 球员薪资帽）。</div>
-      </article>`
-    }
-    const seasonsLeft = Math.max(1, hired.expiresSeason - seasonIndex + 1)
-    const canRenew = hired.expiresSeason < seasonIndex + 3 && balance >= hired.seasonSalary
-    const buyout = Math.round(seasonsLeft * hired.seasonSalary * 0.3)
-    return `<article class="staff-card is-filled">
-      <div class="staff-card-head">
-        <div><b>${esc(meta.title)} · ${esc(hired.name)}</b> <span class="staff-stars">${starsText(hired.stars)}</span></div>
-        ${tag(`合约至 S${hired.expiresSeason}`, 'good')}
-      </div>
-      <div class="staff-effect">${esc(meta.effectLabel(hired.stars))}</div>
-      ${(hired.paidThroughSeason ?? seasonIndex) < seasonIndex ? '<div class="staff-cost">年薪未付，加成暂停。每轮联赛结算时将尝试补缴。</div>' : ''}
-      <div class="staff-cost num-text">专长：${esc(hired.specialty)} · 续约年薪 ${hired.seasonSalary.toLocaleString()}</div>
-      <div class="staff-card-foot">
-        <button type="button" class="btn small primary" data-action="staff-renew" data-role="${esc(role)}" ${canRenew ? '' : 'disabled'}>续约 +1 季（${hired.seasonSalary.toLocaleString()}）</button>
-        <button type="button" class="btn small ghost" data-action="staff-dismiss" data-role="${esc(role)}" ${balance >= buyout ? '' : 'disabled'}>解约（违约金 ${buyout.toLocaleString()}）</button>
-      </div>
-    </article>`
-  }).join('')
-
-  const marketByRole = STAFF_ROLE_ORDER.map((role) => {
-    const meta = STAFF_ROLE_META[role]
-    const list = (state.market ?? []).filter((c) => c.role === role)
-    if (!list.length) return ''
-    return `<div style="margin-top:12px">
-      <h4 class="fm-h" style="margin:0 0 6px">${esc(meta.title)}候选</h4>
-      <div class="staff-market-grid">${list.map((c) => {
-        const total = c.signingFee + c.seasonSalary
-        const occupied = !!state.slots[role]
-        const affordable = balance >= total
-        return `<article class="staff-card">
-          <div class="staff-card-head">
-            <b>${esc(c.name)}</b>
-            <span class="staff-stars">${starsText(c.stars)}</span>
-          </div>
-          <div class="staff-effect">${esc(meta.effectLabel(c.stars))}</div>
-          <div class="staff-cost num-text">专长：${esc(c.specialty)} · 合同 ${c.contractSeasons} 季</div>
-          <div class="staff-cost num-text">签约费 ${c.signingFee.toLocaleString()} + 首季年薪 ${c.seasonSalary.toLocaleString()}</div>
-          <div class="staff-card-foot">
-            <button type="button" class="btn small primary" data-action="staff-hire" data-candidate-id="${esc(c.id)}" ${affordable && !occupied ? '' : 'disabled'}>${occupied ? '请先解约现任教练' : '签约（' + total.toLocaleString() + '）'}</button>
-          </div>
-        </article>`
-      }).join('')}</div>
-    </div>`
-  }).join('')
-
-  return `${panel('在职教练组席位', `<p class="hint">教练组提供轻度非属性策略增益（不直接修改球员属性或 CA），所有签约费与年薪均使用俱乐部自有现金支付，<strong>不占用 FFP 球员薪资帽</strong>。</p><div class="staff-slots-grid">${slotsHtml}</div>`, { aside: tag(`${Object.values(state.slots).filter(Boolean).length} / 4 在职`, 'info') })}
-    ${panel(`第 ${seasonIndex} 赛季教练人才市场`, marketByRole || '<p class="muted">本季候选名单已全部签约，新赛季开启时将刷新人才市场。</p>', { aside: tag('每季刷新', 'info') })}`
+  return renderStaffTab(game)
 }
 
 export function renderClub(): string {
