@@ -26,9 +26,13 @@ export type SeasonIntroIcon =
   | 'analytics'
   | 'stadium'
   | 'bag'
+  | 'coach'
+  | 'search'
+  | 'training'
+  | 'world'
 
-export type SeasonIntroScreen = 'events' | 'lineup' | 'club' | 'transfer' | 'shop' | 'academy' | 'season' | 'challenge'
-export type SeasonIntroClubTab = 'board' | 'ffp' | 'facilities' | 'contracts' | 'hall-of-fame'
+export type SeasonIntroScreen = 'events' | 'lineup' | 'club' | 'transfer' | 'shop' | 'academy' | 'season' | 'challenge' | 'youth'
+export type SeasonIntroClubTab = 'board' | 'ffp' | 'facilities' | 'staff' | 'contracts' | 'hall-of-fame'
 export type SeasonIntroTransferTab = 'sell' | 'radar' | 'free' | 'offers' | 'ledger'
 
 export type SeasonIntroHighlight = {
@@ -75,6 +79,136 @@ export type SeasonIntro = {
 export const SEASON_INTRO_STORAGE_KEY = 'fm-world-season-intro-seen'
 
 export const SEASON_INTROS: Readonly<Record<number, SeasonIntro>> = {
+  7: {
+    seasonIndex: 7,
+    kicker: 'SEASON 7 · 新赛季开启',
+    headline: '第 7 赛季 · 赛事预测、幕后团队与新星觉醒',
+    tagline: '每日双期竞猜全服焦点战，组建四大幕后教练组、外派全球青训球探网，并在德比战、赞助悬赏与财团风云中发掘能够突破成长上限的潜力新星。',
+    topbarLabel: 'S7 新玩法',
+    startButtonLabel: '开启第 7 赛季',
+    slides: [
+      {
+        id: 'match-prediction',
+        badge: 'S7 赛季活动',
+        badgeTone: 'gold',
+        shortTitle: '每日赛事预测',
+        title: '每日双期「赛事预测」开启，看球也能赢点券与称号',
+        subtitle: '白昼 14:00 与夜场 22:00 纯 AI 焦点战，胜平负与进球区间双维竞猜',
+        summary: '每天自动从三级联赛各精选一场势均力敌的纯 AI 对阵，开球前 30 分钟封盘（13:30 / 21:30）。无论零成本免费档还是金币加注档，猜中都能领奖，单期全中更可触发大满贯奖励。',
+        image: 'assets/banners/banner-season-cups.webp',
+        imagePos: '68% 45%',
+        accent: '#f5b841',
+        icon: 'star',
+        chips: ['每日 2 期 · 6 场焦点战', '免费档 & 金币档', '全服神预测榜'],
+        highlights: [
+          { icon: 'clock', label: '两档固定节奏', detail: '白昼档 14:00（13:30 封盘）与夜场档 22:00（21:30 封盘），封盘前随时可改单。' },
+          { icon: 'coin', label: '免费参与无负担', detail: '免费档同样赢取金币与商店点券，不触发 FFP 收入预扣；余额充裕且无欠款时还可选轻注或重注。' },
+          { icon: 'badge', label: '三场全中与完美 6/6', detail: '单期三场全中享大满贯加奖，六项全中额外得青训招募刷新券并解锁称号「绿茵预言家」。' },
+        ],
+        cta: { label: '前往每日赛事预测', screen: 'events' },
+      },
+      {
+        id: 'club-staff',
+        badge: '幕后团队',
+        badgeTone: 'gold',
+        shortTitle: '俱乐部教练组',
+        title: '组建四大幕后教练组，强化客场、球探、医疗与谈判',
+        subtitle: '每季刷新教练人才市场，使用俱乐部现金签约且不占 FFP 薪资帽',
+        summary: '在「俱乐部 → 教练组」招募首席助教、球探总监、体能与医疗主管和谈判总监，为球队提供稳定的非属性策略加成，合约到期可续约或调整人选。',
+        image: 'assets/s7/staff-assistant_coach.webp',
+        imagePos: '50% 35%',
+        accent: '#78d7af',
+        icon: 'coach',
+        chips: ['四大幕后席位', '不占 FFP 薪资帽', '每季刷新市场'],
+        highlights: [
+          { icon: 'tactics', label: '首席助教 & 医疗主管', detail: '首席助教提升客场临场抗压并深化赛后诊断；医疗主管加速轻伤恢复并降低伤病风险。' },
+          { icon: 'search', label: '球探总监 & 谈判总监', detail: '球探总监缩短考察耗时并提高情报精度；谈判总监助你压低买人要价、抬高卖人溢价。' },
+          { icon: 'coin', label: '清晰年薪与续约', detail: '签约费与年薪均走俱乐部自有现金，不计入球员薪资帽；多季合同按赛季自动结算年薪。' },
+        ],
+        cta: { label: '前往俱乐部教练组', screen: 'club', clubTab: 'staff' },
+      },
+      {
+        id: 'youth-regions',
+        badge: '青训策略',
+        badgeTone: 'good',
+        shortTitle: '全球青训球探网',
+        title: '全球地区青训球探网，定向寻觅心仪流派新苗',
+        subtitle: '五大特色足球大区自由派驻，总潜力期望完全一致',
+        summary: '在「青训」页选择球探网派驻地区：南美技术流、西欧传控、北欧东欧硬汉、非洲速度或意德门将学院。各区总潜力期望完全一致，只改变下期招募与刷新的位置分布和球风轮廓。',
+        image: 'assets/s7/region-south_america.webp',
+        imagePos: '50% 40%',
+        accent: '#4fd08a',
+        icon: 'world',
+        chips: ['五大足球流派', '每季免费切换 1 次', '总潜力公平一致'],
+        highlights: [
+          { icon: 'world', label: '按建队思路选区', detail: '缺边锋与前腰去南美或非洲，缺中场节拍器去西欧，补高空防线去北欧东欧，找未来门神去门将摇篮。' },
+          { icon: 'training', label: '兼顾重点寻找位', detail: '原有「下期重点寻找」依然严格保底至少 1 名对应位置苗子，与大区倾向叠加生效。' },
+          { icon: 'coin', label: '每季一次免费切换', detail: '每赛季首次切换大区免费，再次切换只需少量俱乐部现金，切换后立即作用于下期招募与刷新券。' },
+        ],
+        cta: { label: '前往青训球探网', screen: 'youth' },
+      },
+      {
+        id: 'sponsor-bounty',
+        badge: '俱乐部经营',
+        badgeTone: 'gold',
+        shortTitle: '赞助商悬赏',
+        title: '赞助商短期悬赏合约，赛程中段抢金又涨粉',
+        subtitle: '常规赛定期送达二选一短期目标，达标即奖、未达标不扣现金',
+        summary: '常规赛中会分批收到赞助商发来的 3–4 轮短期悬赏邀约，可从两份不同风格的挑战中二选一接单。达标立即发放奖金与球迷，未达标也没有现金罚款。',
+        image: 'assets/facilities/facility-sponsor.webp',
+        imagePos: '50% 45%',
+        accent: '#efbd5a',
+        icon: 'coin',
+        chips: ['二选一自由接单', '达标即时发奖', '未达标无罚款'],
+        highlights: [
+          { icon: 'flag', label: '多样短期赛场目标', detail: '涵盖抢分冲刺、连续零封、火力全开、客场破冰、青春风暴与豪门阻击等挑战。' },
+          { icon: 'coin', label: '按级别缩放收益', detail: '合约奖金与球迷增长按当前联赛级别匹配，独立于董事会考核与 FFP 工资帽。' },
+          { icon: 'info', label: '总览实时追踪进度', detail: '接单后可在首页悬赏条与「俱乐部 → 董事会」随时查看当前进度与往期履历。' },
+        ],
+        cta: { label: '查看赞助商悬赏', screen: 'club', clubTab: 'board' },
+      },
+      {
+        id: 'rivalry-derby',
+        badge: '赛场氛围',
+        badgeTone: 'warn',
+        shortTitle: '宿敌与德比',
+        title: '宿敌与德比战系统，每一场恩怨对决都载入档案',
+        subtitle: '传统德比与跨季动态结仇，点燃主场票房与赛前交锋火药味',
+        summary: '同赛区传统德比自动激活；联赛争冠贴身缠斗、杯赛淘汰赛宿怨或转会挖角恩怨也会沉淀为俱乐部宿敌档案，最多记录 3 支活跃宿敌。',
+        image: 'assets/banners/banner-home-matchday.webp',
+        imagePos: '50% 45%',
+        accent: '#f97316',
+        icon: 'flag',
+        chips: ['经典德比 + 动态结仇', '主场门票与涨粉加成', '德比头版战报'],
+        highlights: [
+          { icon: 'stadium', label: '主场票房与胜场涨粉', detail: '德比战主场享有额外门票收入加成，赢下德比额外提升球迷增长并提振更衣室士气。' },
+          { icon: 'analytics', label: '全界面德比预告', detail: '首页下一轮、赛程表与对手球探报告醒目标注德比热度与历史交锋战绩，赛后优先登上足坛头条。' },
+          { icon: 'club', label: '超级 AI 赛前交锋', detail: '遇上超级 AI 宿敌时，赛前还可能触发名帅专属德比放狠话，社区话题感拉满。' },
+        ],
+        cta: { label: '查看宿敌与德比档案', screen: 'club', clubTab: 'board' },
+      },
+      {
+        id: 'talent-and-tycoon',
+        badge: '新星与风云',
+        badgeTone: 'gold',
+        shortTitle: '觉醒与财团',
+        title: '年轻球员潜力觉醒 & 顶级财团入驻风云',
+        subtitle: '用实战历练激发新秀成长上限，在财团搅局的转会窗捕捉良机',
+        summary: '年轻新秀在正式比赛积累出场并打出高光表现后，有机会触发潜力觉醒，永久拓展个人属性上限；同时联赛不定期出现顶级财团入驻 AI 俱乐部，带来更活跃的转会博弈。',
+        image: 'assets/banners/banner-transfer.webp',
+        imagePos: '55% 45%',
+        accent: '#36cbb9',
+        icon: 'swap',
+        chips: ['新秀实战潜力觉醒', '球探「值得跟踪」短评', '顶级财团入驻事件'],
+        highlights: [
+          { icon: 'search', label: '留心球探参考短评', detail: '自由市场与考察列表中部分年轻球员会附带「值得跟踪」短评，适合作为重点观察线索。' },
+          { icon: 'training', label: '实战觉醒拓展上限', detail: '觉醒会直接提高对应主属性或隐藏属性的个人上限（当前能力不变），已练满球员也能重获培养空间。' },
+          { icon: 'coin', label: '财团注资搅动转会窗', detail: '无主 AI 俱乐部偶发顶级财团注资并挂出金色「财团」徽记（仍遵守 FFP），正是高价出货与防挖人的窗口期。' },
+        ],
+        cta: { label: '前往自由市场淘宝', screen: 'transfer', transferTab: 'free' },
+      },
+    ],
+  },
   6: {
     seasonIndex: 6,
     kicker: 'SEASON 6 · 新赛季开启',
