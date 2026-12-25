@@ -140,7 +140,7 @@ import { preserveTalents, publicTalentPlayer } from './talent-authority.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
 import { migrateGameSchedule, migrateWorldSchedule } from '../src/game/schedule.ts'
 import { aiBuyDayOf, aiBuysLeft, aiSaleReplacementCreditsOf, collectAIOfferCommitments, noteAIBuy } from '../src/game/transfer-rules.ts'
-import { aiTransferOffers, settleMarket, signClubPlayer } from '../src/game/market.ts'
+import { aiTransferOffers, settleMarket, signClubPlayer, valuationSeasonOf } from '../src/game/market.ts'
 import { elevenAITeam, upgradeElevenASide } from '../src/game/eleven.ts'
 import { elevenFormationFor, isLegacyFormation } from '../src/game/data/formations.ts'
 import { startChallengeWithOpponent, startLegendChallenge, startPeakChallenge, startTrainingWithSupport } from '../src/game/actions.ts'
@@ -5908,7 +5908,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             if (market.auctions.some((item) => item.playerId === pid)) continue
             const player = account.game.roster.find((item) => item.id === pid)
             if (!player) continue
-            const price = forcedStrikeListingPrice(player)
+            const price = forcedStrikeListingPrice(player, valuationSeasonOf(account.game))
             if (!(price > 0)) continue
             const res = createPlayerListing(market, account.game, account.id, pid, price, now(), { forcedByStrike: true })
             if (res.ok) {
@@ -6816,7 +6816,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const auction = market.auctions.find((item) => item.playerId === player.id)
       return {
         player: playerView(untrainedPlayer(player), account.game, now()),
-        price: minimumBid(player, auction),
+        price: minimumBid(player, auction, valuationSeasonOf(account.game)),
       }
     })
     ;(view.market as Record<string, unknown>).auctions = market.auctions.map((auction) => {
@@ -7744,7 +7744,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             await sendJson(400, { ok: false, error: `${checked.candidate.playerName} 已离开候选池，无法发起竞拍`, revision: agentAccount.revision, game: agentState() }, true)
             return
           }
-          const bidAmount = body.amount === undefined || body.amount === null || body.amount === '' ? minimumBid(poolPlayer) : Number(body.amount)
+          const bidAmount = body.amount === undefined || body.amount === null || body.amount === '' ? minimumBid(poolPlayer, undefined, sharedWorld.world.seasonIndex) : Number(body.amount)
           if (promotedFromReserve) market.pool.push(poolPlayer)
           const nextGame = structuredClone(agentAccount.game)
           const bid = placeBid(market, nextGame, agentAccount.id, targetId, bidAmount, t)
@@ -9146,7 +9146,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         await sendJson(400, { error: `${checked.candidate.playerName} 已离开候选池，无法发起竞拍`, revision: account.revision, game: publicGame(account) }, true)
         return
       }
-      const bidAmount = body.amount === undefined || body.amount === null || body.amount === '' ? minimumBid(poolPlayer) : Number(body.amount)
+      const bidAmount = body.amount === undefined || body.amount === null || body.amount === '' ? minimumBid(poolPlayer, undefined, sharedWorld.world.seasonIndex) : Number(body.amount)
       if (promotedFromReserve) market.pool.push(poolPlayer)
       const nextGame = structuredClone(account.game)
       const bid = placeBid(market, nextGame, account.id, targetId, bidAmount, t)

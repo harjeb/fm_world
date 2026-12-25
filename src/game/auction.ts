@@ -1,5 +1,5 @@
 import { bestMarketValue, joinRoster, transferWindowOpen } from './market.ts'
-import { basePlayerMarketValue } from './pricing.ts'
+import { basePlayerMarketValue, valuationSeasonOf } from './pricing.ts'
 import { checkTransferBudget, checkWageCapForSigning, creditTransferSale, spendTransferFunds } from './board.ts'
 import { closeFinishedTraining, destroyPlayerCards, untrainedPlayer } from './cards.ts'
 import { economyOf } from './economy.ts'
@@ -109,6 +109,7 @@ function applyBidWithProxyDefense(
   bid: AuctionBid,
   player: Player,
   now: number,
+  seasonIndex?: number,
 ): boolean {
   if (auction.bids.length === 0) {
     raise(auction, bid)
@@ -117,7 +118,7 @@ function applyBidWithProxyDefense(
   const prevLeader = leadingBid(auction)
   raise(auction, bid)
   if (prevLeader.maxBid && prevLeader.maxBid >= bid.amount && prevLeader.accountId !== bid.accountId) {
-    const floor = auction.listing?.askingPrice ?? basePlayerMarketValue(player)
+    const floor = auction.listing?.askingPrice ?? basePlayerMarketValue(player, seasonIndex)
     const minRaise = Math.max(bid.amount + 1, Math.ceil(bid.amount * (1 + AUCTION_MIN_RAISE)), floor)
     const defenseAmount = Math.min(prevLeader.maxBid, minRaise)
     if (defenseAmount > bid.amount) {
@@ -250,9 +251,9 @@ export function cancelPlayerListing(
   return { ok: true }
 }
 
-/** 开拍按原始属性估值；已有出价时至少加 5% 且至少多 1。 */
-export function minimumBid(player: Player, auction?: Auction | null): number {
-  return minimumBidFromValue(basePlayerMarketValue(player), auction)
+/** 开拍按原始属性估值（S7+ 含年龄动态加权）；已有出价时至少加 5% 且至少多 1。 */
+export function minimumBid(player: Player, auction?: Auction | null, seasonIndex?: number): number {
+  return minimumBidFromValue(basePlayerMarketValue(player, seasonIndex), auction)
 }
 
 // Stamp duty is per player, but all leading bids share one seasonal allowance.
@@ -320,7 +321,7 @@ export function placeAIBid(market: FreeMarket, club: { id: string; name: string 
   if (auction && auction.bids.length > 0 && leadingBid(auction).accountId === accountId) return fail('已经是最高出价')
   const maxBids = aiMaxBidsForSeason(seasonIndex, balance)
   if (auction && auction.bids.filter((bid) => bid.accountId === accountId).length >= maxBids) return fail('这支球队已经放弃这名球员')
-  const minimum = minimumBid(player, auction)
+  const minimum = minimumBid(player, auction, seasonIndex)
   if (minimum <= 0) return fail('球员估值无效')
   if (amount < minimum) return fail(`出价至少 ${minimum.toLocaleString()}`)
   const bid: AuctionBid = { accountId, club: club.name, amount, at: now }
@@ -330,7 +331,7 @@ export function placeAIBid(market: FreeMarket, club: { id: string; name: string 
     return { ok: true, auction: created, outbid: null, fee: 0 }
   }
   const outbid = auction.bids.length > 0 ? leadingBid(auction).accountId : null
-  const proxyAutoOutbid = applyBidWithProxyDefense(auction, bid, player, now)
+  const proxyAutoOutbid = applyBidWithProxyDefense(auction, bid, player, now, seasonIndex)
   // 手续费由调用方从电脑球队的账上扣（这里没有它的经济数据）。
   return { ok: true, auction, outbid: proxyAutoOutbid ? null : outbid, fee: auctionRaiseFee(amount), ...(proxyAutoOutbid ? { proxyAutoOutbid } : {}) }
 }
@@ -347,7 +348,8 @@ export function placeBid(market: FreeMarket, game: GameState, accountId: string,
   if (ffpErr) return fail(ffpErr)
   if (game.roster.some((item) => item.id === playerId)) return fail('他已经在你的阵容里')
   if (auction && auction.bids.length > 0 && leadingBid(auction).accountId === accountId) return fail('你已经是最高出价')
-  const minimum = minimumBid(player, auction)
+  const seasonIndex = valuationSeasonOf(game)
+  const minimum = minimumBid(player, auction, seasonIndex)
   if (minimum <= 0) return fail('球员估值无效')
   if (amount < minimum) return fail(`出价至少 ${minimum.toLocaleString()}`)
   const wageCheck = checkWageCapForSigning(game, player)
@@ -361,7 +363,7 @@ export function placeBid(market: FreeMarket, game: GameState, accountId: string,
     return { ok: true, auction: created, outbid: null, fee: 0 }
   }
   const prevLeader = auction.bids.length > 0 ? leadingBid(auction) : null
-  const proxyAutoOutbid = applyBidWithProxyDefense(auction, bid, player, now)
+  const proxyAutoOutbid = applyBidWithProxyDefense(auction, bid, player, now, seasonIndex)
   if (proxyAutoOutbid) {
     return { ok: true, auction, outbid: null, fee: 0, proxyAutoOutbid: true }
   }
@@ -380,7 +382,8 @@ export function placeProxyBid(market: FreeMarket, game: GameState, accountId: st
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player })
   if (ffpErr) return fail(ffpErr)
   if (game.roster.some((item) => item.id === playerId)) return fail('他已经在你的阵容里')
-  const minimum = minimumBid(player, auction)
+  const seasonIndex = valuationSeasonOf(game)
+  const minimum = minimumBid(player, auction, seasonIndex)
   if (minimum <= 0) return fail('球员估值无效')
   const wageCheck = checkWageCapForSigning(game, player)
   if (!wageCheck.ok) return fail(wageCheck.error)
@@ -432,7 +435,7 @@ export function directSignRegularFreeAgent(market: FreeMarket, game: GameState, 
   if (player.starKey || isTsubasaPlayer(player)) return { ok: false, error: '自由球星需通过 60 分钟竞拍公平签约，不可直签' }
   if (market.auctions.some((item) => item.playerId === playerId)) return { ok: false, error: '该球员正在竞拍中，请参与竞价' }
   if (game.roster.some((item) => item.id === playerId)) return { ok: false, error: '他已经在你的阵容里' }
-  const amount = basePlayerMarketValue(player)
+  const amount = basePlayerMarketValue(player, valuationSeasonOf(game))
   if (!(amount > 0)) return { ok: false, error: '球员估值无效' }
   const freeSigningFee = requiredFreeSigningFee(player, amount)
   const buyerTax = computeBuyerTransferTax({ amount, tier: game.season?.tier, spentBefore: seasonTransferSpendOf(game) })

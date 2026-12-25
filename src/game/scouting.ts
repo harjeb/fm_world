@@ -9,7 +9,7 @@ import { mainDetailedPosition, POSITION_LINE_OF } from './detailed-positions.ts'
 import { activeFacilityStage, analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from './economy.ts'
 import { staffScoutPrecisionMultiplier, staffScoutingTimeMultiplier } from './club-staff.ts'
 import { hiddenPotentialSummary, personalHiddenCeilingsOf, type HiddenPotentialSummary } from './hidden-ceilings.ts'
-import { basePlayerMarketValue } from './pricing.ts'
+import { basePlayerMarketValue, valuationSeasonOf } from './pricing.ts'
 import { initialDisplayCA } from './rating.ts'
 import { derivedRng } from './rng.ts'
 import {
@@ -688,7 +688,7 @@ export function startScoutExpedition(
       skills: [...base.skills],
       ...(base.skillTiers ? { skillTiers: { ...base.skillTiers } } : {}),
       baseCa: Math.round(initialDisplayCA(base) * 10) / 10,
-      openingBid: basePlayerMarketValue(base),
+      openingBid: basePlayerMarketValue(base, valuationSeasonOf(game)),
       positions: { ...base.positions },
       ...(base.detailedPositions ? { detailedPositions: { ...base.detailedPositions } } : {}),
       ...(primaryDetailedPosition ? { primaryDetailedPosition } : {}),

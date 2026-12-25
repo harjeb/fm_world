@@ -7,7 +7,7 @@ import { untrainedPlayer } from './cards.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { FFP_START_SEASON, aiFfpAllowsSigning } from './ffp.ts'
 import { TIER_RANK, negotiationDemands } from './negotiation.ts'
-import { basePlayerMarketValue } from './pricing.ts'
+import { basePlayerMarketValue, isAgeValuationActive } from './pricing.ts'
 import { isRetiringThisSeason } from './retirement.ts'
 import { derivedRng } from './rng.ts'
 import { rankSuperAiCandidates, type SuperAiTarget } from './super-ai.ts'
@@ -25,13 +25,13 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
     if (!auctions.has(p.id) && !available(p)) continue
     const player = untrainedPlayer(p)
     untrainedById.set(player.id, player)
-    targets.push({ player, value: minimumBid(p), ca: caOf(player.attrs, player.positions.GK > 0) })
+    targets.push({ player, value: minimumBid(p, undefined, season), ca: caOf(player.attrs, player.positions.GK > 0) })
   }
   for (const auction of market.auctions) {
     if (!auction.listing || auction.endsAt <= now || untrainedById.has(auction.playerId)) continue
     const player = untrainedPlayer(auction.listing.player)
     untrainedById.set(player.id, player)
-    targets.push({ player, value: minimumBid(player), ca: caOf(player.attrs, player.positions.GK > 0) })
+    targets.push({ player, value: minimumBid(player, undefined, season), ca: caOf(player.attrs, player.positions.GK > 0) })
   }
   if (!targets.length) return { bids, fees }
   const buyDay = aiBuyDayOf(now, clockShift)
@@ -78,8 +78,10 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
   const hasClubListings = market.auctions.some(a => Boolean(a.listing) && a.endsAt > now)
   // 存在玩家俱乐部挂牌时，预构建同位置更便宜的「自由市场 / 其他 AI 俱乐部可售球员」比价索引：
   // 若市面上已有同位置、原始 CA 不低于挂牌球员且价格更低的可买替代人选，AI 不会高价接盘玩家挂牌。
-  const freeAltByPos = new Map<string, Array<{ playerId: string; ca: number; price: number }>>()
-  const clubAltByPos = new Map<string, Array<{ clubId: string; ca: number; price: number }>>()
+  // S7 起引入年龄动态加权后，显著年长的老将不视为年轻/巅峰挂牌球员的等价替代品。
+  const ageWeightedMarket = isAgeValuationActive(season)
+  const freeAltByPos = new Map<string, Array<{ playerId: string; ca: number; price: number; age: number }>>()
+  const clubAltByPos = new Map<string, Array<{ clubId: string; ca: number; price: number; age: number }>>()
   if (hasClubListings) {
     for (const t of targets) {
       if (!t.value || auctions.get(t.player.id)?.listing) continue
@@ -87,14 +89,14 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
       const a = auctions.get(t.player.id)
       const altPrice = a ? minimumBidFromValue(t.value, a) : t.value
       const list = freeAltByPos.get(pos) ?? []
-      list.push({ playerId: t.player.id, ca: t.ca, price: altPrice })
+      list.push({ playerId: t.player.id, ca: t.ca, price: altPrice, age: t.player.age ?? 24 })
       freeAltByPos.set(pos, list)
     }
     for (const other of clubs) {
       const untouchables = aiUntouchableIds(other.team)
       for (const p of other.team.players) {
         if (untouchables.has(p.id) || p.loan || isTsubasaPlayer(p) || isRetiringThisSeason(season, p)) continue
-        const otherVal = basePlayerMarketValue(p)
+        const otherVal = basePlayerMarketValue(p, season)
         if (!(otherVal > 0)) continue
         const terms = assessRelease({
           player: p,
@@ -108,7 +110,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
         const pos = primaryPosition(p)
         const otherCa = caOf(p.baseAttrs ?? p.attrs, (p.basePositions ?? p.positions).GK > 0)
         const list = clubAltByPos.get(pos) ?? []
-        list.push({ clubId: other.id, ca: otherCa, price: terms.asking })
+        list.push({ clubId: other.id, ca: otherCa, price: terms.asking, age: p.age ?? 24 })
         clubAltByPos.set(pos, list)
       }
     }
@@ -116,10 +118,11 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
   const hasCheaperEquivalent = (buyerClubId: string, player: Player, playerCa: number, listingPrice: number): boolean => {
     const pos = primaryPosition(player)
     const minCa = playerCa - 2
+    const maxAltAge = (player.age ?? 24) + 2
     const freeAlts = freeAltByPos.get(pos)
-    if (freeAlts?.some((alt) => alt.playerId !== player.id && alt.ca >= minCa && alt.price < listingPrice)) return true
+    if (freeAlts?.some((alt) => alt.playerId !== player.id && alt.ca >= minCa && alt.price < listingPrice && (!ageWeightedMarket || alt.age <= maxAltAge))) return true
     const clubAlts = clubAltByPos.get(pos)
-    if (clubAlts?.some((alt) => alt.clubId !== buyerClubId && alt.ca >= minCa && alt.price < listingPrice)) return true
+    if (clubAlts?.some((alt) => alt.clubId !== buyerClubId && alt.ca >= minCa && alt.price < listingPrice && (!ageWeightedMarket || alt.age <= maxAltAge))) return true
     return false
   }
   for (const club of orderedClubs) {

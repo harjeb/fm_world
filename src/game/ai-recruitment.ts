@@ -172,7 +172,7 @@ export function aiRecruitmentContext({ team, state, season, tier, settledRound, 
     get currentDepth() { return getCurrentDepth() },
     get depth() { return getProjectedDepth() },
     fillsStarting,
-    get squadStats() { return (cachedSquadStats ??= summarizeAISquadStats(projected)) },
+    get squadStats() { return (cachedSquadStats ??= summarizeAISquadStats(projected, season)) },
     commitments, committedFunds, availableBudget: state.economy.balance - committedFunds,
     spentSlots: aiBuysUsed(state, season), ordinaryBuysLeft, maxBuysLeft, buysLeft, usesReplacementCredit,
   }

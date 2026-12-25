@@ -306,8 +306,8 @@ export function registerAIStar(
 }
 
 /** 电脑球队眼里的身价：和市场估值同一份曲线，出价才不会总是低于起拍价。 */
-export function playerValue(player: Pick<Player, 'attrs' | 'positions'>): number {
-  return playerMarketValue(player)
+export function playerValue(player: Pick<Player, 'attrs' | 'positions'> & Partial<Pick<Player, 'era' | 'starKey' | 'youthOrigin' | 'age'>>, seasonIndex?: number): number {
+  return playerMarketValue(player, seasonIndex)
 }
 
 export function playerCa(player: Pick<Player, 'attrs' | 'positions'>): number {
@@ -1906,7 +1906,7 @@ export type AISquadStats = {
   byPos: Record<string, { sameLen: number; weakest: number; weakestRandom: number }>
 }
 
-export function summarizeAISquadStats(squad: readonly Player[]): AISquadStats {
+export function summarizeAISquadStats(squad: readonly Player[], seasonIndex?: number): AISquadStats {
   const byPos: AISquadStats['byPos'] = {}
   for (const item of squad) {
     const pos = primaryPosition(item)
@@ -1921,7 +1921,7 @@ export function summarizeAISquadStats(squad: readonly Player[]): AISquadStats {
     get averageValue() {
       if (cachedAverageValue !== undefined) return cachedAverageValue
       let totalValue = 0
-      for (const item of squad) totalValue += basePlayerMarketValue(item)
+      for (const item of squad) totalValue += basePlayerMarketValue(item, seasonIndex)
       cachedAverageValue = squad.length ? totalValue / squad.length : 0
       return cachedAverageValue
     },
@@ -2109,7 +2109,7 @@ export function aiSignFreeAgents(
     .filter(p => isOnMarketToday(anchor, p, effectiveNow) && !(scoutView && scoutKeepsOnMarket(scoutView, p.id, effectiveNow)))
     .map(p => {
       const player = untrainedPlayer(p)
-      return { player, price: basePlayerMarketValue(player), ca: originalCa(player) }
+      return { player, price: basePlayerMarketValue(player, season), ca: originalCa(player) }
     })
   const holds = aiOfferCommitments({ roster: game.roster ?? [], transferOffers: game.transferOffers }, 'local', effectiveNow)
   const taken = new Set<string>()

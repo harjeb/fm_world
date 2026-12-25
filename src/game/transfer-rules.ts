@@ -670,6 +670,7 @@ export function freeSigningFeeRateForBaseCa(baseEffectiveCa: number): number {
 export function requiredFreeSigningFee(
   player: Player,
   baseValueOverride?: number,
+  seasonIndex?: number,
 ): number {
   const positions = player.basePositions ?? player.positions
   const attrs = player.baseAttrs ?? player.attrs
@@ -679,7 +680,7 @@ export function requiredFreeSigningFee(
   if (rate <= 0) return 0
   const baseValue = baseValueOverride !== undefined
     ? Math.max(0, baseValueOverride)
-    : basePlayerMarketValue({ ...player, attrs, positions })
+    : basePlayerMarketValue({ ...player, attrs, positions }, seasonIndex)
   if (baseValue <= 0) return 0
   return Math.max(1_000, Math.round((baseValue * rate) / 1_000) * 1_000)
 }

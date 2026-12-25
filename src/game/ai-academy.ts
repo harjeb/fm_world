@@ -121,7 +121,7 @@ export function grantAISeasonYouth(
       delete listed.marketDay
       delete listed.unhappy
       listed.releasedToMarket = true
-      const value = basePlayerMarketValue(listed)
+      const value = basePlayerMarketValue(listed, seasonIndex)
       const amount = Math.round(value * ACADEMY_SALE_RATIO)
       state.economy.balance += amount
       pool.push(listed)

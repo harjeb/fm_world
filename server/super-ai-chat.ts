@@ -27,7 +27,7 @@ import { FFP_START_SEASON, aiFfpAllowsSigning, evaluateClubFfp } from '../src/ga
 import { bestMarketValue, sellerSquadError } from '../src/game/market.ts'
 import { aiAcquisitionCapValue } from '../src/game/market-valuation.ts'
 import { TIER_RANK, negotiationDemands } from '../src/game/negotiation.ts'
-import { basePlayerMarketValue } from '../src/game/pricing.ts'
+import { basePlayerMarketValue, isAgeValuationActive } from '../src/game/pricing.ts'
 import { isRetiringThisSeason } from '../src/game/retirement.ts'
 import { completedWorldRound } from '../src/game/season-cups.ts'
 import { MIN_SQUAD } from '../src/game/squad.ts'
@@ -301,6 +301,8 @@ function hasCheaperMarketAlternative(input: {
   const { market, allClubs, buyerClubId, player, playerCa, listingPrice, season, round, at } = input
   const pos = primaryPosition(player)
   const minCa = playerCa - 2
+  const ageWeightedMarket = isAgeValuationActive(season)
+  const maxAltAge = (player.age ?? 24) + 2
   const auctionsById = new Map(market.auctions.map((a) => [a.playerId, a]))
   for (const p of market.pool) {
     if (p.id === player.id) continue
@@ -309,9 +311,10 @@ function hasCheaperMarketAlternative(input: {
     if (a && a.endsAt <= at) continue
     const base = untrainedPlayer(p)
     if (primaryPosition(base) !== pos) continue
+    if (ageWeightedMarket && (base.age ?? 24) > maxAltAge) continue
     const altCa = caOf(base.attrs, base.positions.GK > 0)
     if (altCa < minCa) continue
-    const val = minimumBid(base)
+    const val = minimumBid(base, undefined, season)
     const altPrice = a ? minimumBidFromValue(val, a) : val
     if (altPrice > 0 && altPrice < listingPrice) return true
   }
@@ -321,7 +324,8 @@ function hasCheaperMarketAlternative(input: {
     for (const p of other.team.players) {
       if (untouchables.has(p.id) || p.loan || isTsubasaPlayer(p) || isRetiringThisSeason(season, p)) continue
       if (primaryPosition(p) !== pos) continue
-      const otherVal = basePlayerMarketValue(p)
+      if (ageWeightedMarket && (p.age ?? 24) > maxAltAge) continue
+      const otherVal = basePlayerMarketValue(p, season)
       if (!(otherVal > 0)) continue
       const terms = assessRelease({
         player: p,
@@ -436,7 +440,7 @@ export function buildSuperAiChatContext(input: {
   const clubCrisis = lastTier >= 4 || (lastTier >= 3 && !intentionalPush)
 
   const selfSquad = team.players.map((p) => {
-    const val = basePlayerMarketValue(p)
+    const val = basePlayerMarketValue(p, season)
     const fireSale = fireSaleSet.has(p.id)
     const untouchable = untouchables.has(p.id)
     const depthShortage = !untouchable && !depth.expendable.has(p.id)
@@ -594,7 +598,7 @@ export function buildSuperAiChatContext(input: {
       .filter((a) => a.endsAt > at && a.listing && a.listing.sellerAccountId === speaker.accountId)
       .map((a) => {
         const base = untrainedPlayer(a.listing!.player)
-        const val = minimumBid(base)
+        const val = minimumBid(base, undefined, season)
         const minRequired = minimumBidFromValue(val, a)
         const lead = a.bids.length > 0 ? leadingBid(a) : undefined
         const alreadyLeading = lead?.accountId === `ai:${clubId}`
@@ -887,7 +891,7 @@ export function executeSuperAiChatAction(input: {
     if (ownBids >= maxBids) return { ok: false, summary: '', error: '我队对该球员的竞价次数已达上限' }
 
     const base = untrainedPlayer(auction.listing.player)
-    const baseVal = minimumBid(base)
+    const baseVal = minimumBid(base, undefined, season)
     const minRequired = minimumBidFromValue(baseVal, auction)
     const amount = roundK(action.amount)
     if (amount < minRequired) return { ok: false, summary: '', error: `出价 ${amount.toLocaleString()} 低于最低加价 ${minRequired.toLocaleString()}` }
@@ -1022,7 +1026,7 @@ export function executeSuperAiChatAction(input: {
     if (!targetPlayer) return { ok: false, summary: '', error: '找不到该观察目标球员' }
     const val = speaker?.game.roster.some((p) => p.id === targetPlayer.id)
       ? bestMarketValue(speaker.game, targetPlayer)
-      : (basePlayerMarketValue(targetPlayer) || minimumBid(targetPlayer))
+      : (basePlayerMarketValue(targetPlayer, season) || minimumBid(targetPlayer, undefined, season))
     const hardCap = Math.min(
       aiMaxBid(aiClub, tier, val, 0) || val,
       season >= FFP_START_SEASON ? aiAcquisitionCapValue(targetPlayer, val) : Number.POSITIVE_INFINITY,

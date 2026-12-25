@@ -221,7 +221,7 @@ export function aiPoachRound(input: {
       && !(seller.state.economy.ffpTaxArrears && seller.state.economy.ffpTaxArrears > 0)
     return seller.team.players.flatMap(player => {
       if (sellerSquadError(seller.team, player, depth)) return []
-      const value = basePlayerMarketValue(player)
+      const value = basePlayerMarketValue(player, season)
       const untouchable = untouchables.has(player.id)
       const depthShortage = !depth.expendable.has(player.id)
       const fireSale = Boolean(seller.state.fireSalePlayerIds?.includes(player.id))

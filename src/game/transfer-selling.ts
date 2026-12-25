@@ -15,7 +15,7 @@ import { economyOf } from './economy.ts'
 import { aiFfpAllowsSigning, breakYouthLoyalty, creditFfpRecycledCap, ffpTransferRestrictionError } from './ffp.ts'
 import { aiAcquisitionCapValue, marketValuation } from './market-valuation.ts'
 import { sanitizeAutoSubPlan, validateAutoSubPlan } from './match/management.ts'
-import { basePlayerMarketValue } from './pricing.ts'
+import { basePlayerMarketValue, valuationSeasonOf } from './pricing.ts'
 import { forcedStrikeListingPrice, isPlayerOnRelationshipStrike } from './satisfaction-game.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { archiveDepartingLegend } from './hall-of-fame.ts'
@@ -94,7 +94,7 @@ export function setPlayerTransferStatus(
     return { ok: false, error: retiringLockReason(player) }
   }
   if (isPlayerOnRelationshipStrike(game, playerId)) {
-    const forcedPrice = forcedStrikeListingPrice(player)
+    const forcedPrice = forcedStrikeListingPrice(player, valuationSeasonOf(game))
     if (status !== 'listed' || (options?.askingPrice !== undefined && options.askingPrice > forcedPrice)) {
       return { ok: false, error: `该球员因关系破裂/承诺未兑现正在罢赛并强制按原始身价 80%（${forcedPrice.toLocaleString()}）挂牌，撤回转会申请前不可设为非卖品或抬价` }
     }
@@ -146,7 +146,7 @@ function findInterestedAIBuyers(input: {
 }): Array<{ club: SellClubRef; willingness: number; openingBid: number }> {
   const { game, player, clubs, askingPrice, minAcceptable, maxCap, season, round, now } = input
   const clean = untrainedPlayer(player)
-  const baseVal = basePlayerMarketValue(clean)
+  const baseVal = basePlayerMarketValue(clean, season)
   const position = mainDetailedPosition(clean)
   const candidateCa = aiBaseCa(clean)
   const localHolds = aiOfferCommitments(game, 'local', now)

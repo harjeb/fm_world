@@ -426,8 +426,8 @@ function gatherCandidates(input: {
     const auction = auctions.get(player.id)
     if (!auction && !isMarketAvailable(player, at)) continue
     if (auction && auction.endsAt <= at) continue
-    const price = minimumBid(player, auction)
-    const baseVal = basePlayerMarketValue(player) || price
+    const price = minimumBid(player, auction, season)
+    const baseVal = basePlayerMarketValue(player, season) || price
     if (price > 0) pushIfValid(player, baseVal, price, auction ? 'auction' : 'free')
   }
 
@@ -449,7 +449,7 @@ function gatherCandidates(input: {
       const depthShortage = !untouchables.has(player.id) && !depth.expendable.has(player.id)
       const fireSale = Boolean(sellerState.fireSalePlayerIds?.includes(player.id))
       if (!depthShortage && !depth.expendable.has(player.id) && !fireSale) continue
-      const value = basePlayerMarketValue(player)
+      const value = basePlayerMarketValue(player, season)
       if (!(value > 0)) continue
       const terms = assessRelease({
         player,
@@ -546,7 +546,7 @@ export function buildSuperAiPrompt(input: {
       injured: Boolean(injuries[p.id] && injuries[p.id] > kickoffAt),
       suspended: Boolean(suspensions[p.id] && suspensions[p.id].matches > 0),
       starter: starterIds.has(p.id),
-      value: Math.round(basePlayerMarketValue(p)),
+      value: Math.round(basePlayerMarketValue(p, sharedWorld.world.seasonIndex)),
       wage: Math.round(p.contract?.wage ?? 0),
       skills: p.skills.slice(0, 6),
       profs,

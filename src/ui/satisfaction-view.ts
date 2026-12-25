@@ -1,5 +1,5 @@
 import type { Player } from '../game/types.ts'
-import { basePlayerMarketValue } from '../game/pricing.ts'
+import { basePlayerMarketValue, valuationSeasonOf } from '../game/pricing.ts'
 import { goalCriterionText } from '../game/satisfaction-goals.ts'
 import { forcedStrikeListingPrice, isSatisfactionStrike, satisfactionDialogueOptionsFor, satisfactionStateOf } from '../game/satisfaction-game.ts'
 import { SATISFACTION_ROLE_MIN_SHARE, type SatisfactionBand, type SatisfactionConcernKind, type SatisfactionState } from '../game/satisfaction.ts'
@@ -87,7 +87,7 @@ function concernActions(state: SatisfactionState, concernId: string): string {
   const concern = state.concerns.find(item => item.id === concernId)
   if (!concern || concern.status === 'resolved') return ''
   const player = game.roster.find(item => item.id === state.playerId)
-  const suggested = Math.max(1000, Math.round(player?.transferSettings?.askingPrice || (player ? basePlayerMarketValue(player) : 1000)))
+  const suggested = Math.max(1000, Math.round(player?.transferSettings?.askingPrice || (player ? basePlayerMarketValue(player, valuationSeasonOf(game)) : 1000)))
   const newRole = state.role === 'star' ? 'first-team' : state.role === 'first-team' ? 'rotation' : undefined
   const options = satisfactionDialogueOptionsFor(game, state.playerId, concern.id)
   if (state.clock.matchSequence < concern.nextDiscussibleMatchSequence) {
@@ -221,7 +221,7 @@ export function renderSatisfactionPanel(player: Player, options?: { urgent?: boo
     <div class="tag-row">${tag(`赛果 ${state.factors.results > 0 ? '+' : ''}${Math.round(state.factors.results)}`, state.factors.results < 0 ? 'warn' : '')}${tag(`出场 ${state.factors.playingTime > 0 ? '+' : ''}${Math.round(state.factors.playingTime)}`, state.factors.playingTime < 0 ? 'warn' : '')}${tag(`目标 ${state.factors.ambition > 0 ? '+' : ''}${Math.round(state.factors.ambition)}`, state.factors.ambition < 0 ? 'warn' : '')}${tag(`关系 ${state.factors.relationship > 0 ? '+' : ''}${Math.round(state.factors.relationship)}`, state.factors.relationship < 0 ? 'warn' : '')}</div>
     <p class="hint">${state.role ? `定位：${state.role === 'star' ? '绝对核心' : state.role === 'first-team' ? '常规首发' : state.role === 'rotation' ? '重要轮换' : '培养球员'} · ` : '定位未记录 · '}${share === null ? '尚无有效出场样本' : `近 ${state.appearances.length} 场有效出场份额 ${Math.round(share * 100)}%${threshold !== null ? ` / 目标 ${Math.round(threshold * 100)}%` : ''}`}${exemptText}${state.roleWarning ? ' · 出场不足预警' : ''}</p>
     ${isSatisfactionStrike(state)
-      ? `<div class="banner bad">${icon('alert', 14)}<span>关系彻底破裂已触发罢赛：该球员拒绝出战（比赛日自动移出名单），并已按原始身价 80%（${forcedStrikeListingPrice(player).toLocaleString()}）强制挂牌出售，撤回转会申请前不可取消或设为非卖品。</span></div>`
+      ? `<div class="banner bad">${icon('alert', 14)}<span>关系彻底破裂已触发罢赛：该球员拒绝出战（比赛日自动移出名单），并已按原始身价 80%（${forcedStrikeListingPrice(player, valuationSeasonOf(game)).toLocaleString()}）强制挂牌出售，撤回转会申请前不可取消或设为非卖品。</span></div>`
       : state.transferRequest?.status === 'active'
         ? `<div class="banner warn">${icon('alert', 14)}<span>球员已提出转会请求：${esc(CONCERN_LABELS[state.concerns.find(item => item.id === state.transferRequest?.concernId)?.kind ?? 'playing-time'])}。若持续处于危机状态满 3 场，将触发罢赛并按原始身价 80% 强制挂牌。</span></div>`
         : ''}

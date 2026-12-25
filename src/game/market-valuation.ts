@@ -1,5 +1,14 @@
 import type { GameState, MatchRecord, Player, PlayerMatchStats } from './types.ts'
-import { basePlayerMarketValue, isRealStarValuation, VALUE_CAP } from './pricing.ts'
+import {
+  ageValueMultiplier,
+  ageValueStage,
+  basePlayerMarketValue,
+  isAgeValuationActive,
+  isRealStarValuation,
+  valuationSeasonOf,
+  VALUE_CAP,
+  type AgeValueStage,
+} from './pricing.ts'
 import { isOfficialPlayerStatRecord } from './player-stats.ts'
 import { performanceRating } from './match/performance.ts'
 import { STYLE_IMPRINT_GOLD_XP, STYLE_IMPRINT_MAX_XP } from './style-imprint.ts'
@@ -15,7 +24,18 @@ export const VALUATION_TOTAL_DELTA_MAX = 0.20
 export type MarketValueGame = Partial<Pick<GameState, 'cards' | 'roster' | 'market' | 'season' | 'matchHistory' | 'challengeHistory' | 'world'>>
 export type MarketValuation = {
   value: number
+  /** S1–S6 为纯 CA 底价；S7+ 为叠加年龄动态加权后的市场底价。 */
   baseValue: number
+  /** 未含年龄加权的纯 CA 基准身价（S1–S6 等于 baseValue）。 */
+  rawBaseValue: number
+  /** S7+ 年龄动态加权系数（S1–S6 恒为 1）。 */
+  ageMultiplier: number
+  /** S7+ 年龄加权相对基准的变化比例（如 +0.15 / -0.44；S1–S6 恒为 0）。 */
+  ageDelta: number
+  /** 年龄身价阶段（youth / mature / prime / veteran）。 */
+  ageStage: AgeValueStage
+  /** 当前赛季是否对该球员启用了年龄动态加权。 */
+  ageWeighted: boolean
   /** 实际身价相对底价的变化（百分比，含原有价格上下限）。 */
   changePercent: number
   /** 单一有界加法三因子明细：表现 / 风格烙印 / 合同剩余年限。 */
@@ -163,9 +183,18 @@ export function aiAcquisitionCapValue(player: Player, effectiveValue: number): n
   return Math.min(VALUE_CAP, Math.round(effectiveValue * capRatio / 1_000) * 1_000)
 }
 
-/** S5 有界加法动态估值：锚定原始 CA 底价，叠加表现 (-20%~+15%) + 烙印 (0/+3%/+6%) + 合同年限 (0/-20%)，总上浮硬锁 +20%；支持离队重签后 valuationSince 起点重置。 */
+/** S5 有界加法动态估值（S7 起底价叠加年龄动态加权）：锚定原始 CA / 年龄加权底价，本队球员再叠加表现 (-20%~+15%) + 烙印 (0/+3%/+6%) + 合同年限 (0/-20%)，总上浮硬锁 +20%；支持离队重签后 valuationSince 起点重置。 */
 export function marketValuation(game: MarketValueGame, player: Player): MarketValuation {
-  const baseValue = basePlayerMarketValue(player)
+  const currentSeason = valuationSeasonOf(game)
+  const gk = Boolean((player.basePositions ?? player.positions)?.GK > 0)
+  const rawBaseValue = basePlayerMarketValue(player)
+  const baseValue = basePlayerMarketValue(player, currentSeason)
+  const ageWeighted = Boolean(baseValue && isAgeValuationActive(currentSeason) && typeof player.age === 'number' && Number.isFinite(player.age))
+  const ageMultiplier = ageWeighted ? ageValueMultiplier(player.age, gk, currentSeason) : 1
+  const ageDelta = ageMultiplier - 1
+  const ageStage = ageValueStage(player.age, gk)
+  const ageMeta = { rawBaseValue, ageMultiplier, ageDelta, ageStage, ageWeighted }
+
   const own = Boolean(baseValue && !isYouthTrainee(player) && isClubControlledPlayer(game, player.id))
   let form: PlayerSamples | undefined
   if (own) {
@@ -176,6 +205,7 @@ export function marketValuation(game: MarketValueGame, player: Player): MarketVa
     return {
       value: baseValue,
       baseValue,
+      ...ageMeta,
       changePercent: 0,
       formDelta: 0,
       imprintDelta: 0,
@@ -187,7 +217,6 @@ export function marketValuation(game: MarketValueGame, player: Player): MarketVa
       usesPreviousSeason: false,
     }
   }
-  const currentSeason = game.world?.seasonIndex ?? game.season?.index ?? 1
   const imprintDelta = imprintValueDelta(player)
   const contractDelta = contractValueDelta(player, currentSeason)
   if (!form) {
@@ -196,6 +225,7 @@ export function marketValuation(game: MarketValueGame, player: Player): MarketVa
     return {
       value,
       baseValue,
+      ...ageMeta,
       changePercent: baseValue ? (value / baseValue - 1) * 100 : 0,
       formDelta: 0,
       imprintDelta,
@@ -219,6 +249,7 @@ export function marketValuation(game: MarketValueGame, player: Player): MarketVa
   return {
     value,
     baseValue,
+    ...ageMeta,
     changePercent: (value / baseValue - 1) * 100,
     formDelta,
     imprintDelta,

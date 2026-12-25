@@ -35,7 +35,7 @@ import { caOf } from '../../game/ca.ts'
 import { isPlayerAutoRenew } from '../../game/wages.ts'
 import { caPayroll, ffpCardLockError, isFfpActive } from '../../game/ffp.ts'
 import { evaluateStructuredOffer } from '../../game/transfer-negotiation.ts'
-import { basePlayerMarketValue } from '../../game/pricing.ts'
+import { basePlayerMarketValue, valuationSeasonOf } from '../../game/pricing.ts'
 import { comparisonCandidates, renderPlayerComparison } from './player-comparison.ts'
 import { publicPlayerPanel } from '../club-view.ts'
 import { renderPlayerPerformance } from './player-performance.ts'
@@ -759,7 +759,7 @@ export function renderNegotiationOverlay(): string {
             <div class="form-row" style="grid-column:1 / -1"><label for="nego-swap">${swapOnly ? '必选球员互换（对方阵容触底，附带同位/升级球员即可谈判；命中紧缺位置还可免 +45% 溢价）' : '可选球员互换（命中紧缺位置可免 +45% 溢价）'}</label>
               <select id="nego-swap" data-nego-swap>
                 <option value="">不附带互换球员</option>
-                ${game.roster.filter(p => !isTsubasaPlayer(p) && !p.loan && !isRetiringThisSeason(game, p)).map(p => `<option value="${esc(p.id)}" ${swapIds.includes(p.id) ? 'selected' : ''}>${esc(p.name)} (${primaryPosition(p)} · 身价 ${basePlayerMarketValue(p).toLocaleString()})</option>`).join('')}
+                ${game.roster.filter(p => !isTsubasaPlayer(p) && !p.loan && !isRetiringThisSeason(game, p)).map(p => `<option value="${esc(p.id)}" ${swapIds.includes(p.id) ? 'selected' : ''}>${esc(p.name)} (${primaryPosition(p)} · 身价 ${basePlayerMarketValue(p, valuationSeasonOf(game)).toLocaleString()})</option>`).join('')}
               </select>
             </div>
           </div>

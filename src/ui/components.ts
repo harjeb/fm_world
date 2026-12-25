@@ -8,6 +8,7 @@ import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, DETAILED_TO_POSITION, POS
 import { PITCH_ZONE_RECTS } from '../game/pitch-zones.ts'
 import type { DetailedPosition } from '../game/types.ts'
 import { isClubControlledPlayer, marketValuation } from '../game/market-valuation.ts'
+import { ageValueStageLabel } from '../game/pricing.ts'
 import { isYouthTrainee } from '../game/youth.ts'
 import { customDisplayPosition, displayPositionOptions } from '../game/display-positions.ts'
 import { ATTR_META } from '../game/data/attributes.ts'
@@ -512,17 +513,41 @@ export function playerDisplayPositionSelect(player: Player): string {
 export function marketValueLabel(player: Player, showBreakdown = false): string {
   const info = marketValuation(game, player)
   const label = info.value ? info.value.toLocaleString() : '—'
-  if (isYouthTrainee(player) || !isClubControlledPlayer(game, player.id) || !info.baseValue) return label
+  const isGk = Boolean((player.basePositions ?? player.positions)?.GK > 0)
+  const agePct = Math.round(info.ageDelta * 100)
+  const agePctText = agePct === 0 ? '0%' : `${agePct > 0 ? '+' : ''}${agePct}%`
+  const stageLabel = ageValueStageLabel(info.ageStage)
+  const ageToneClass = info.ageDelta > 0 ? 'up' : info.ageDelta < 0 ? 'down' : 'muted'
+  const ageLine = info.ageWeighted && info.rawBaseValue
+    ? `年龄加权（${Math.round(player.age!)} 岁${isGk ? '门将' : ''} · ${stageLabel}）：${agePctText}（纯 CA 基准 ${info.rawBaseValue.toLocaleString()} → 年龄底价 ${info.baseValue.toLocaleString()}）`
+    : ''
+  if (isYouthTrainee(player) || !isClubControlledPlayer(game, player.id) || !info.baseValue) {
+    if (!info.ageWeighted || !info.baseValue) return label
+    const externalDetails = [
+      ageLine,
+      'S7 起启用年龄动态加权：年轻球员随年龄成长，黄金巅峰期享有市场溢价，高龄老将逐年折旧（门将巅峰与折旧周期较非门将更晚）。',
+    ]
+    if (showBreakdown) {
+      return `<b>${label}</b> <small class="${ageToneClass}">${stageLabel} ${agePctText}</small><details><summary>估价依据</summary>${externalDetails.map(line => `<small class="muted block-sub">${esc(line)}</small>`).join('')}</details>`
+    }
+    return typeof tipAttrs === 'function' ? `<span ${tipAttrs('年龄动态估值', externalDetails.join('\n'))}>${label}</span>` : `<span>${label}</span>`
+  }
   const percent = Math.abs(info.changePercent) < 0.05 ? '0%' : `${info.changePercent > 0 ? '+' : ''}${info.changePercent.toFixed(1)}%`
   const details = [
-    `原始 CA 底价：${info.baseValue.toLocaleString()} · 表现调整 ${percent}`,
+    ...(ageLine ? [ageLine] : []),
+    info.ageWeighted
+      ? `年龄加权底价：${info.baseValue.toLocaleString()} · 表现/烙印/合同调整 ${percent}`
+      : `原始 CA 底价：${info.baseValue.toLocaleString()} · 表现调整 ${percent}`,
     `近 10 场正式赛：${info.recentAverage?.toFixed(2) ?? '—'}（有评分 ${info.recentRatedMatches} 场）`,
     `赛季表现${info.usesPreviousSeason ? '（参考上季）' : ''}：${info.seasonAverage?.toFixed(2) ?? '—'}（有评分 ${info.seasonRatedMatches} 场）`,
     player.valuationSince !== undefined
       ? '仅计算本段效力期本队已记录的正式赛出场（重新签回后重新累计）；少量出场的波动较小。'
       : '仅计算本队已记录的正式赛出场；少量出场的波动较小。',
   ]
-  if (showBreakdown) return `<b>${label}</b> <small class="${info.changePercent > 0 ? 'up' : info.changePercent < 0 ? 'down' : 'muted'}">${percent}</small><details><summary>估价依据</summary>${details.map(line => `<small class="muted block-sub">${esc(line)}</small>`).join('')}</details>`
+  const ageChip = info.ageWeighted && agePct !== 0
+    ? ` <small class="${ageToneClass}">(${stageLabel} ${agePctText})</small>`
+    : ''
+  if (showBreakdown) return `<b>${label}</b> <small class="${info.changePercent > 0 ? 'up' : info.changePercent < 0 ? 'down' : 'muted'}">${percent}</small>${ageChip}<details><summary>估价依据</summary>${details.map(line => `<small class="muted block-sub">${esc(line)}</small>`).join('')}</details>`
   return typeof tipAttrs === 'function' ? `<span ${tipAttrs('动态身价', details.join('\n'))}>${label}</span>` : `<span>${label}</span>`
 }
 
