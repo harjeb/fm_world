@@ -11,6 +11,7 @@ import { fmProfileFor } from './data/fm-profiles.generated.ts'
 import { fmLegendProfileFor } from './data/fm-legend-profiles.generated.ts'
 import { curatedProfileFor } from './data/profiles-curated.ts'
 import { tsubasaProfileFor } from './data/peak-boss-teams.ts'
+import { YOUTH_SCOUT_REGIONS } from './youth-regions.ts'
 import { explicitStyleWeights, seedById } from './data/players.ts'
 
 export type HiddenPotentialTier = 'elite' | 'high' | 'solid' | 'ordinary'
@@ -32,6 +33,22 @@ export type HiddenCeilingSubject = Pick<Player, 'attrs' | 'positions'> & {
   ceilings?: Attributes
   baseAttrs?: Attributes
   youthOrigin?: Player['youthOrigin']
+  talentGrants?: Player['talentGrants']
+}
+
+function grantedDeltaTotals(player: HiddenCeilingSubject, column: 'main' | 'hidden'): Partial<Record<AttrKey, number>> {
+  const totals: Partial<Record<AttrKey, number>> = {}
+  const grants = player.talentGrants
+  if (!Array.isArray(grants) || grants.length === 0) return totals
+  for (const grant of grants) {
+    const delta = grant?.[column]
+    if (!delta) continue
+    for (const [key, value] of Object.entries(delta) as [AttrKey, number][]) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) continue
+      totals[key] = (totals[key] ?? 0) + value
+    }
+  }
+  return totals
 }
 
 const GK_ATTR_SET = new Set<string>(GK_ATTRIBUTES)
@@ -55,9 +72,15 @@ function inferTierFromSubject(player: HiddenCeilingSubject, gk: boolean): number
   }
   if (player.ceilings) {
     const mainKeys = mainAttrsFor(gk)
+    const grantedMain = grantedDeltaTotals(player, 'main')
     const vals = mainKeys
-      .map((key) => player.ceilings?.[key])
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0)
+      .map((key) => {
+        const raw = player.ceilings?.[key]
+        if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return undefined
+        const baseline = raw - (grantedMain[key] ?? 0)
+        return baseline > 0 ? baseline : undefined
+      })
+      .filter((v): v is number => v !== undefined)
     if (vals.length > 0) {
       const avg = vals.reduce((sum, v) => sum + v, 0) / vals.length
       if (avg >= 1320) return 5
@@ -238,6 +261,29 @@ export function personalHiddenCeilingsOf(player: HiddenCeilingSubject): Partial<
     }
     const jitter = hashFraction(`${idKey}|hidden-ceil|${key}`)
     out[key] = hiddenAttrCeiling(profile[key], tier, jitter)
+  }
+  // Swap one pair of generated caps. This keeps the full distribution and any explicit upgrades intact.
+  const region = player.youthOrigin?.scoutRegion
+  const weights = region && YOUTH_SCOUT_REGIONS[region]?.potentialWeights
+  if (weights) {
+    const keys = ALL_ATTRIBUTES.filter(k => (out[k] ?? 0) > 0 && (player.ceilings?.[k] ?? 0) <= HIDDEN_ATTR_MAX)
+    const preferred = keys.filter(k => weights[k]).sort((a, b) => weights[b]! - weights[a]!)[0]
+    const donor = keys.filter(k => !weights[k]).sort((a, b) => out[b]! - out[a]!)[0]
+    if (preferred && donor && out[donor]! > out[preferred]!) {
+      const previous = out[preferred]
+      out[preferred] = out[donor]
+      out[donor] = previous
+    }
+  }
+  // Awakened hidden increments are applied after the stable personal/regional baseline.
+  const grantedHidden = grantedDeltaTotals(player, 'hidden')
+  for (const key of ALL_ATTRIBUTES) {
+    if (isMainAttr(key, gk)) continue
+    const delta = grantedHidden[key]
+    if (!delta || delta <= 0) continue
+    const current = out[key]
+    if (typeof current !== 'number' || !Number.isFinite(current) || current <= 0) continue
+    out[key] = Math.min(HIDDEN_ATTR_HARD_MAX, Math.round((current + delta) * 10) / 10)
   }
   return out
 }

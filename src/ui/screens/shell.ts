@@ -34,7 +34,10 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     items: [
       { id: 'lineup', label: '战术', icon: 'lineup' },
       { id: 'academy', label: '球员', icon: 'academy' },
-      { id: 'youth', label: '青训', icon: 'training' },
+      { id: 'youth', label: '青训', icon: 'training', badge: () => {
+        const report = game.youth?.scoutReport
+        return (report?.briefs ?? report?.candidates)?.length || game.youth?.scoutInvestigation?.completed ? 1 : 0
+      } },
       { id: 'inventory', label: '库存', icon: 'cards' },
       { id: 'training', label: '培养', icon: 'training', badge: trainingAttention },
     ],

@@ -1,4 +1,7 @@
 import { analyzeAIDepth } from './ai-depth.ts'
+import { recordReleaseClausePoaching } from './rivalry.ts'
+import { tycoonWillingnessMultiplier } from './ai-tycoon.ts'
+import { staffSellPriceMultiplier } from './club-staff.ts'
 import { AI_SQUAD_LIMIT, aiBaseCa, aiTransferCashBudget, isRealStar, primaryPosition, recordAISigning, registerAIStar } from './ai-club.ts'
 import { aiRecruitmentContext, settledLocalRecruitmentRound } from './ai-recruitment.ts'
 import { aiOfferCommitments } from './ai-transfer-commitments.ts'
@@ -12,7 +15,7 @@ import { economyOf } from './economy.ts'
 import { aiFfpAllowsSigning, breakYouthLoyalty, creditFfpRecycledCap, ffpTransferRestrictionError } from './ffp.ts'
 import { aiAcquisitionCapValue, marketValuation } from './market-valuation.ts'
 import { sanitizeAutoSubPlan, validateAutoSubPlan } from './match/management.ts'
-import { basePlayerMarketValue } from './pricing.ts'
+import { basePlayerMarketValue, valuationSeasonOf } from './pricing.ts'
 import { forcedStrikeListingPrice, isPlayerOnRelationshipStrike } from './satisfaction-game.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { archiveDepartingLegend } from './hall-of-fame.ts'
@@ -91,7 +94,7 @@ export function setPlayerTransferStatus(
     return { ok: false, error: retiringLockReason(player) }
   }
   if (isPlayerOnRelationshipStrike(game, playerId)) {
-    const forcedPrice = forcedStrikeListingPrice(player)
+    const forcedPrice = forcedStrikeListingPrice(player, valuationSeasonOf(game))
     if (status !== 'listed' || (options?.askingPrice !== undefined && options.askingPrice > forcedPrice)) {
       return { ok: false, error: `该球员因关系破裂/承诺未兑现正在罢赛并强制按原始身价 80%（${forcedPrice.toLocaleString()}）挂牌，撤回转会申请前不可设为非卖品或抬价` }
     }
@@ -143,7 +146,7 @@ function findInterestedAIBuyers(input: {
 }): Array<{ club: SellClubRef; willingness: number; openingBid: number }> {
   const { game, player, clubs, askingPrice, minAcceptable, maxCap, season, round, now } = input
   const clean = untrainedPlayer(player)
-  const baseVal = basePlayerMarketValue(clean)
+  const baseVal = basePlayerMarketValue(clean, season)
   const position = mainDetailedPosition(clean)
   const candidateCa = aiBaseCa(clean)
   const localHolds = aiOfferCommitments(game, 'local', now)
@@ -167,7 +170,7 @@ function findInterestedAIBuyers(input: {
     // 真实 AI 心理承受上限：在有效市值与反套利护栏内，至多略高要价 8%–12%，绝不超出 maxCap / 预算。
     const pos = primaryPosition(clean)
     const samePos = context.projected.filter(p => primaryPosition(p) === pos)
-    const needBonus = samePos.length < (pos === 'GK' ? 2 : 3) ? 1.12 : 1.05
+    const needBonus = (samePos.length < (pos === 'GK' ? 2 : 3) ? 1.12 : 1.05) * tycoonWillingnessMultiplier(club.state, season) * staffSellPriceMultiplier(game)
     const willingness = Math.min(maxCap, budget, roundK(Math.max(askingPrice, baseVal) * needBonus))
     if (willingness < minAcceptable) continue
     const openingBid = Math.min(willingness, roundK(askingPrice <= willingness ? Math.max(minAcceptable, willingness * 0.90) : willingness))
@@ -389,6 +392,14 @@ export function executePlayerSaleToAI(input: {
   const { game, player, buyer, grossUpfront, now, season, kind, offerValue, buyOptions } = input
   const instTotal = Math.max(0, Math.round(input.installmentsTotal ?? 0))
   const totalGross = grossUpfront + instTotal
+  const clause = player.contract?.releaseClause
+  if (kind === 'offer' && clause && clause > 0 && grossUpfront >= clause) {
+    recordReleaseClausePoaching(game, {
+      opponentId: buyer.id, opponentName: buyer.name, seasonIndex: season,
+      playerId: player.id, playerName: player.name,
+      wasStarter: game.lineup.starters.some(slot => slot.playerId === player.id),
+    })
+  }
 
   archiveDepartingLegend(game, player, 'departed', now)
   creditFfpRecycledCap(game, player)

@@ -1,4 +1,5 @@
 import { analyzeAIDepth } from './ai-depth.ts'
+import { recordBosmanPoaching } from './rivalry.ts'
 import { aiRecruitmentContext } from './ai-recruitment.ts'
 import { checkTransferBudget, checkWageCapForSigning, spendTransferFunds } from './board.ts'
 import { caOf } from './ca.ts'
@@ -131,7 +132,7 @@ export function ensureAIClubContracts(
         : age <= 24
           ? (rng.chance(0.6) ? 4 : 3)
           : (1 + rng.int(4))
-      const val = basePlayerMarketValue(p)
+      const val = basePlayerMarketValue(p, seasonIndex)
       const isCore = untouchables.has(p.id) || (p.starKey && tier === 'champions')
       let releaseClause: number | undefined
       if (tier === 'champions') {
@@ -311,7 +312,7 @@ export function loanInFromAIClub(input: {
   }
   if (game.roster.some(p => p.id === player.id)) return fail('该球员已在你的阵容中')
 
-  const baseVal = basePlayerMarketValue(player)
+  const baseVal = basePlayerMarketValue(player, seasonIdx)
   const depth = analyzeAIDepth(team)
   const terms = aiTermsForTarget(game, team, player, game.aiClubs?.[team.id], depth)
   const age = player.age ?? 24
@@ -464,7 +465,7 @@ export function offerLoanOutToAI(input: {
   if (!borrower) return fail('全服暂未找到有薪资预算且有位置需求接盘外租的 AI 俱乐部')
 
   const wageShare: 0.5 | 0.75 | 1.0 = shareForTier(borrower.tier)
-  const baseVal = basePlayerMarketValue(player)
+  const baseVal = basePlayerMarketValue(player, seasonIdx)
   const loanFee = recallAllowed
     ? 0
     : borrower.state.economy.balance > baseVal * 0.15 ? Math.round((baseVal * 0.04) / 1000) * 1000 : 0
@@ -731,6 +732,11 @@ export function settleSeasonTransferLedger(input: {
       const buyer = teamById.get(pre.toClubId)
       const source = game.roster.find(p => p.id === pre.playerId)
       if (buyer && source && game.roster.length > MIN_SQUAD) {
+        recordBosmanPoaching(game, {
+          opponentId: buyer.id, opponentName: buyer.name, seasonIndex: nextSeasonIndex,
+          playerId: source.id, playerName: source.name,
+          wasStarter: game.lineup.starters.some(slot => slot.playerId === source.id),
+        })
         archiveDepartingLegend(game, source, 'departed')
         creditFfpRecycledCap(game, source)
         game.roster = game.roster.filter(p => p.id !== pre.playerId)

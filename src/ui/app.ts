@@ -100,7 +100,7 @@ import { setPlayerDisplayPosition } from '../game/display-positions.ts'
 import { setPlayerDisplayPositionOnline } from '../online.ts'
 import { bookKey, hasLegendBook, legendBookLabel, upgradeTrainingBookKeys } from '../game/legend-books.ts'
 import { PEAK_STAGE_COUNT, canPreviewPeakStage } from '../game/peak.ts'
-import { isYouthTrainee, youthCA, youthPlayer } from '../game/youth.ts'
+import { isYouthTrainee, youthCA, youthPlayer, youthScoutBriefFor } from '../game/youth.ts'
 import { youthStars } from '../game/youth-rating.ts'
 import {
   cloneInstructions,
@@ -135,7 +135,7 @@ import {
 import { aiTransferOffers } from '../game/market.ts'
 import { isLocalFreeAgentAvailable } from '../game/free-market.ts'
 import { upgradeBurstAttr, upgradeNames, upgradeStarTraits } from '../game/names.ts'
-import { PLAYER_TEAM_ID, catchUpSeason, lineupLockState, settleGameConditions, skipToPostseasonEnd } from '../game/season.ts'
+import { PLAYER_TEAM_ID, catchUpSeason, lineupLockState, settleGameConditions, shortCountdown, skipToPostseasonEnd } from '../game/season.ts'
 import { cancelBatchUnfinishedOnline, clearPendingBatchTraining, fetchFriendlyTeam, flushOnlineNow, hasPendingOnlineSave, isBatchRetryableOnlineError, isOnlineMode, prepareBatchTrainingOnline, settleBatchTrainingRoundOnline, TrainingSettlementClosedError } from '../online.ts'
 import { advanceLeagueRealtime, leagueDisplayClock, leagueElapsed, leagueMatchClock, setLeagueClock } from '../game/realtime.ts'
 import { displayClock } from '../game/match/time.ts'
@@ -149,16 +149,19 @@ import { FACILITIES, availableFacilityIds, MAX_FACILITY_STAGE, economyOf, payWag
 import { isPositionFacilityId, nextPositionBuilderCost, POSITION_FACILITIES, positionComplexBuilders, positionComplexOf, startPositionWingUpgrade, unlockPositionBuilder } from '../game/position-complex.ts'
 import { rosterWageBill } from '../game/wages.ts'
 import { BOARD_AMBITION_META, BOARD_FOCUS_META, BOARD_WAGE_SLIDER_ROUNDS, adjustBoardBudgetSlider, chooseBoardAmbition, chooseBoardFocus, isBoardAmbition, isBoardFocus, isBoardTier, requestExtraTransferBudget } from '../game/board.ts'
+import { acceptSponsorBounty, declineSponsorBounty, ensureSponsorBountyOffers } from '../game/sponsor-bounty.ts'
+import { isYouthScoutRegionId, setYouthScoutRegion, YOUTH_SCOUT_REGIONS } from '../game/youth-regions.ts'
+import { dismissClubStaff, ensureStaffMarket, hireClubStaff, isStaffRoleId, renewClubStaff, STAFF_ROLE_META } from '../game/club-staff.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, executeFfpComplianceReset, ffpClubContext, payFfpTaxArrears, resolveFfpRegistration, resolveRegisteredIds, setFfpRegistration } from '../game/ffp.ts'
 import { directSignRegularFreeAgent, leadingBid, placeProxyBid, type Auction, type AuctionResult } from '../game/auction.ts'
-import { bestMarketValue, buyFreeAgent, cancelListing, clubSaleTerms, freeAgentAsking, listPlayer, releasePlayer, renewContract, signWorldClubPlayer, signFreeAgent, suggestedPrice } from '../game/market.ts'
+import { bestMarketValue, buyFreeAgent, cancelListing, clubSaleTerms, freeAgentAsking, listPlayer, releasePlayer, renewContract, signWorldClubPlayer, signFreeAgent, suggestedPrice, valuationSeasonOf } from '../game/market.ts'
 import { minimumBid } from '../game/auction.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, negotiationDemands, negotiationTerms, type NegotiationDemands, type SeasonGoal, type SquadRole } from '../game/negotiation.ts'
 import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, startReleaseClauseNegotiation, submitClubNegotiationRound, submitPlayerContractStage } from '../game/transfer-negotiation.ts'
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../game/transfer-selling.ts'
 import { exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, payTransferDebtArrears, recallLoanOutPlayer } from '../game/transfer-contracts-loans.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { OnlineUncertainError, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, cancelPlayerListingOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, listPlayerOnMarketOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, payTransferDebtArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, unlockPositionBuilderOnline, upgradeFacilityOnline, upgradePositionWingOnline } from '../online.ts'
+import { OnlineUncertainError, acceptSponsorBountyOnline, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, cancelPlayerListingOnline, counterOfferOnline, declineSponsorBountyOnline, directSignOnline, dismissClubStaffOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, hireClubStaffOnline, listPlayerOnMarketOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, payTransferDebtArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, renewClubStaffOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, setYouthScoutRegionOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, unlockPositionBuilderOnline, upgradeFacilityOnline, upgradePositionWingOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { TRANSFER_SOLIDARITY_TAX_RATE, UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -183,6 +186,7 @@ import { applyLoadedCupSeason, applyLoadedMatchRecords, inductHallOfFameOnline, 
 import { renderChallenge } from './screens/challenge.ts'
 import { renderSeasonEvents } from './screens/events.ts'
 import { handlePitchCardsUiAction, leavePitchCardsScreen, refreshPitchCardsLeaderboard, shouldPollPitchCardsLeaderboard } from './screens/pitch-cards.ts'
+import { handleMatchPredictionAction, refreshPredictionsAsync, shouldRefreshPredictions } from './screens/match-prediction.ts'
 import { createRevealTimer } from './pitch-card-countdown.ts'
 import { installCardTilt } from './pitch-card-art.ts'
 import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, selectClassicSlot, setClassicPreview, shouldPollClassicView } from './screens/classic-cup.ts'
@@ -321,6 +325,26 @@ function maybeOpenSeasonIntro(): boolean {
   return false
 }
 
+let lastTalentBatch = ''
+
+function showTalentNews(): void {
+  if (!game.talentNews?.length || ui.accountOpen || ui.newGameOpen || ui.screen === 'match' || ui.screen === 'spectate') return
+  const key = 'fm_talent_news:' + seasonIntroScope()
+  const ids = JSON.stringify(game.talentNews.map(n => n.id))
+  if (lastTalentBatch === key + ids) return
+  lastTalentBatch = key + ids
+  let seen: string[] = []
+  try {
+    seen = JSON.parse(localStorage.getItem(key) ?? '[]')
+    localStorage.setItem(key, ids)
+  } catch {}
+  const fresh = game.talentNews.filter(n => !Array.isArray(seen) || !seen.includes(n.id))
+  if (fresh.length) {
+    const names = fresh.map(n => n.player + '觉醒了「' + n.name + '」').join('、')
+    ui.notice = '教练组报告 · ' + names + '。个人上限已提高，详情可查看本次变化。'
+  }
+}
+
 const RETIRE_NOTICE_KEY = 'fm_world_retire_notice_v1'
 
 function hasSeenRetirementNotice(seasonIndex: number, scope: string): boolean {
@@ -451,7 +475,7 @@ function openPlayerDetail(id: string): void {
   ui.playerCompareTab = 'overview'
   ui.playerPerformancePeriod = 'season'
   ui.playerPerformanceCompetition = 'all'
-  if (isOnlineMode()) void fetchPlayerCareerOnline(id)
+  if (isOnlineMode() && !youthScoutBriefFor(game.youth, id)) void fetchPlayerCareerOnline(id)
 }
 
 function go(screen: Screen): void {
@@ -594,6 +618,7 @@ function render(): void {
     return
   }
   // 服务器确认写入前锁住交互，避免其它操作用旧状态提交存档。
+  showTalentNews()
   app.toggleAttribute('inert', trainingStartPending || cardActionPending)
   app.setAttribute('aria-busy', String(trainingStartPending || cardActionPending))
   if (ui.screen === 'lineup' && !ui.lineupDraft) ui.lineupDraft = structuredClone(game.lineup)
@@ -2395,7 +2420,7 @@ function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerI
       ? clubTerms!.asking!
       : kind === 'pre-contract'
         ? 0
-        : minimumBid(player, auction)
+        : minimumBid(player, auction, valuationSeasonOf(game))
   const demands = negotiationDemands(game, player)
   const draft: NonNullable<typeof ui.negotiation> = {
     kind,
@@ -2968,6 +2993,14 @@ document.addEventListener('click', async (event) => {
     }
     return
   }
+  if (action.startsWith('mp-')) {
+    await handleMatchPredictionAction(action, actionEl, {
+      rerender: render,
+      save: () => { commitOfflineTransaction(() => ({ ok: true })) },
+      showNotice,
+    })
+    return
+  }
   switch (action) {
     case 'style-imprint-menu': {
       const menu = actionEl.nextElementSibling as HTMLElement | null
@@ -3008,6 +3041,8 @@ document.addEventListener('click', async (event) => {
     case 'youth-plan':
     case 'youth-recruit_position':
     case 'youth-refresh_intake':
+    case 'youth-investigate':
+    case 'youth-end_investigation':
     case 'youth-sign':
     case 'youth-call_up':
     case 'youth-return':
@@ -3023,6 +3058,31 @@ document.addEventListener('click', async (event) => {
         focus: (card?.querySelector<HTMLSelectElement>('[data-youth-focus]')?.value ?? '') as YouthPlan['focus'],
       }
       if (kind === 'recruit_position') body.position = (document.querySelector<HTMLSelectElement>('#youth-recruit-position')?.value ?? '') as YouthAction['position']
+      const prospect = playerId && youthScoutBriefFor(game.youth, playerId)
+      const investigation = game.youth?.scoutInvestigation
+      const samePeriod = investigation && investigation.period === game.youth?.scoutReport?.period
+      const retained = investigation && !samePeriod && investigation.playerId === playerId
+      if (prospect && kind === 'investigate' && !await confirmModal({
+        kicker: '球探报告 · 详细调查',
+        title: `详细调查「${prospect.name}」？`,
+        message: '36 小时后可确认潜力星级，并查看更精确的主属性和隐藏属性上限范围。每次只能调查 1 人，换期仍会保留。提前签入本期任意球员将结束调查。',
+        confirmText: '开始调查',
+        confirmTone: 'primary',
+      })) break
+      if (prospect && kind === 'end_investigation' && !await confirmModal({
+        kicker: '球探报告 · 详细调查',
+        title: retained ? `放弃「${prospect.name}」？` : '取消详细调查？',
+        message: retained ? '原报告已过期，放弃后无法再签入此人。' : '本期名单不会改变，再次调查需要重新等待 36 小时。',
+        confirmText: retained ? '放弃球员' : '停止调查',
+      })) break
+      if (prospect && kind === 'sign' && !await confirmModal({
+        kicker: retained ? '球探报告 · 往期保留' : '球探报告 · 本期签约',
+        title: `签入「${prospect.name}」？`,
+        message: (retained ? '使用原报告名额，不影响新一期签约。' : '本期只能签 1 人，其他候选人将离开名单。')
+          + (samePeriod || (retained && !investigation.completed) ? '这将提前结束调查。' : '') + '签入免费，不占每周招募名额。',
+        confirmText: '签入青训营',
+        confirmTone: 'primary',
+      })) break
       const member = game.youth?.members.find(m => m.player.id === playerId)
       const guidanceWarning = member?.guidance && (isOnlineMode() ? serverNow() : Date.now()) < member.endsAt ? ' 当前青训指导将终止，不退碎片。' : ''
       if (kind === 'rename') {
@@ -3070,7 +3130,9 @@ document.addEventListener('click', async (event) => {
         confirmText: '确认刷新',
         confirmTone: 'primary',
       })) break
-      const messages: Record<YouthAction['action'], string> = { refresh_intake: '已使用青训招募刷新券，本期候选人已更新。', plan: '培养方向已保存，下个周期生效。', recruit_position: '下期招募方向已保存。', sign: '青年已免费加入青训营。', call_up: '已临时征召，可到战术页安排上场。', return: '已返回青训营，体能和伤停保留。', promote: '已正式提拔，可以开始培养角色卡。', rename: '青训球员姓名已保存。', release: '已解约。', buy_guidance: '已兑换青训指导。' }
+      const messages: Record<YouthAction['action'], string> = {
+        investigate: '已开始详细调查，36 小时后送达报告。', end_investigation: '已结束调查。',
+        refresh_intake: '已使用青训招募刷新券，本期候选人已更新。', plan: '培养方向已保存，下个周期生效。', recruit_position: '下期招募方向已保存。', sign: '青年已免费加入青训营。', call_up: '已临时征召，可到战术页安排上场。', return: '已返回青训营，体能和伤停保留。', promote: '已正式提拔，可以开始培养角色卡。', rename: '青训球员姓名已保存。', release: '已解约。', buy_guidance: '已兑换青训指导。' }
       cardActionPending = true
       try {
         if (isOnlineMode()) {
@@ -4106,6 +4168,113 @@ document.addEventListener('click', async (event) => {
         persist()
       }
       showNotice(result.ok ? makeSuccessText(economyOf(game).balance) : (result.error ?? '董事会操作失败'))
+      break
+    }
+    case 'sponsor-bounty-accept': {
+      const offerId = actionEl.dataset.offerId ?? ''
+      if (!offerId) break
+      if (isOnlineMode()) {
+        try {
+          const next = await acceptSponsorBountyOnline(offerId)
+          applyOnlineGame(next, '已签下赞助商短期悬赏合约，达成目标后自动发奖。')
+        } catch (failure) {
+          showNotice(failure instanceof Error ? failure.message : '接单失败')
+        }
+        break
+      }
+      ensureSponsorBountyOffers(game)
+      const outcome = acceptSponsorBounty(game, offerId)
+      if (outcome.ok) persist()
+      showNotice(outcome.ok ? `已签下「${outcome.contract.sponsorName} · ${outcome.contract.title}」（第 ${outcome.contract.startRound}–${outcome.contract.endRound} 轮）。` : outcome.error)
+      break
+    }
+    case 'sponsor-bounty-decline': {
+      if (isOnlineMode()) {
+        try {
+          const next = await declineSponsorBountyOnline()
+          applyOnlineGame(next, '已婉拒本轮赞助商悬赏邀约。')
+        } catch (failure) {
+          showNotice(failure instanceof Error ? failure.message : '操作失败')
+        }
+        break
+      }
+      declineSponsorBounty(game)
+      persist()
+      showNotice('已婉拒本轮赞助商悬赏邀约。')
+      break
+    }
+    case 'youth-scout-region': {
+      const region = actionEl.dataset.region
+      if (!isYouthScoutRegionId(region)) break
+      const label = YOUTH_SCOUT_REGIONS[region].name
+      if (isOnlineMode()) {
+        try {
+          const { game: next, cost } = await setYouthScoutRegionOnline(region)
+          applyOnlineGame(next, cost > 0 ? `已派驻青训球探网至「${label}」（花费 ${cost.toLocaleString()} 金币）。` : `已免费派驻青训球探网至「${label}」。`)
+        } catch (failure) {
+          showNotice(failure instanceof Error ? failure.message : '切换青训大区失败')
+        }
+        break
+      }
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
+      settleYouth(game, Date.now())
+      const outcome = setYouthScoutRegion(game, region)
+      if (outcome.ok) persist()
+      showNotice(outcome.ok
+        ? (outcome.cost > 0 ? `已派驻青训球探网至「${label}」（花费 ${outcome.cost.toLocaleString()} 金币）。` : `已免费派驻青训球探网至「${label}」。`)
+        : outcome.error)
+      break
+    }
+    case 'staff-hire': {
+      const candidateId = actionEl.dataset.candidateId ?? ''
+      if (!candidateId) break
+      if (isOnlineMode()) {
+        try {
+          const { game: next, cost } = await hireClubStaffOnline(candidateId)
+          applyOnlineGame(next, `签约成功，已支付 ${cost.toLocaleString()} 金币，加成立即生效。`)
+        } catch (failure) {
+          showNotice(failure instanceof Error ? failure.message : '签约教练失败')
+        }
+        break
+      }
+      ensureStaffMarket(game)
+      const outcome = hireClubStaff(game, candidateId)
+      if (outcome.ok) persist()
+      showNotice(outcome.ok ? `已签约 ${STAFF_ROLE_META[outcome.staff.role].title}「${outcome.staff.name}」，花费 ${outcome.cost.toLocaleString()} 金币。` : outcome.error)
+      break
+    }
+    case 'staff-renew': {
+      const role = actionEl.dataset.role
+      if (!isStaffRoleId(role)) break
+      if (isOnlineMode()) {
+        try {
+          const { game: next, cost } = await renewClubStaffOnline(role)
+          applyOnlineGame(next, `已续约 ${STAFF_ROLE_META[role].title} 1 个赛季（花费 ${cost.toLocaleString()} 金币）。`)
+        } catch (failure) {
+          showNotice(failure instanceof Error ? failure.message : '续约失败')
+        }
+        break
+      }
+      const outcome = renewClubStaff(game, role)
+      if (outcome.ok) persist()
+      showNotice(outcome.ok ? `已续约 ${STAFF_ROLE_META[role].title}「${outcome.staff.name}」至 S${outcome.staff.expiresSeason}（花费 ${outcome.cost.toLocaleString()} 金币）。` : outcome.error)
+      break
+    }
+    case 'staff-dismiss': {
+      const role = actionEl.dataset.role
+      if (!isStaffRoleId(role)) break
+      if (isOnlineMode()) {
+        try {
+          const { game: next, buyout } = await dismissClubStaffOnline(role)
+          applyOnlineGame(next, `已解约 ${STAFF_ROLE_META[role].title}，支付违约金 ${buyout.toLocaleString()} 金币。`)
+        } catch (failure) {
+          showNotice(failure instanceof Error ? failure.message : '解约失败')
+        }
+        break
+      }
+      const outcome = dismissClubStaff(game, role)
+      if (outcome.ok) persist()
+      showNotice(outcome.ok ? `已解约 ${STAFF_ROLE_META[role].title}，支付违约金 ${outcome.buyout.toLocaleString()} 金币。` : outcome.error)
       break
     }
     case 'board-choose-focus': {
@@ -7073,7 +7242,7 @@ document.addEventListener('click', async (event) => {
     case 'toggle-facility-panel': {
       const section = actionEl.dataset.section
       if (section === 'basic' || section === 'complex') {
-        ui.facilityCollapsed[section] = !ui.facilityCollapsed[section]
+        ui.facilityCollapsed[section] = actionEl.getAttribute('aria-expanded') === 'true'
         render()
       }
       return
@@ -8486,6 +8655,9 @@ window.setInterval(() => {
   if (ui.screen === 'events' && (isSeasonEventModeEnabled('pitch_cards', game.season.index) || ui.pitchCardsPracticeOpen) && !ui.completing && shouldPollPitchCardsLeaderboard()) {
     void refreshPitchCardsLeaderboard().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
   }
+  if ((ui.screen === 'events' || ui.screen === 'home') && isSeasonEventModeEnabled('match_prediction', game.season.index) && !ui.completing && shouldRefreshPredictions(at)) {
+    refreshPredictionsAsync(() => { if (ui.screen === 'events' || ui.screen === 'home') render() })
+  }
   if (isOnlineMode() && !scoutRefreshPending && !cardActionPending && !trainingStartPending && at - lastScoutRefreshAttempt >= 30_000 &&
       ((game.scoutReports ?? []).some(report => report.readyAt <= at && !report.estimatedAttrs) ||
        (game.scoutExpeditions ?? []).some(exp => exp.readyAt <= at && !exp.candidates))) {
@@ -8493,6 +8665,16 @@ window.setInterval(() => {
     // 只合并报告的后台读取不能冻结青训或其它页面。
     scoutRefreshPending = true
     void refreshGameOnline(() => game).catch(() => { /* 可通过报告面板手动重试 */ }).finally(() => { scoutRefreshPending = false })
+  }
+  for (const scoutClock of document.querySelectorAll<HTMLElement>('[data-youth-scout-due]')) {
+    const left = Number(scoutClock.dataset.youthScoutDue) - (isOnlineMode() ? at : Date.now())
+    scoutClock.textContent = left <= 0 ? '报告整理中' : left < 60_000 ? countdownText(left) : shortCountdown(left)
+    const progress = scoutClock.closest('.s7-scout-route')?.querySelector('progress')
+    if (progress) progress.value = progress.max - left
+    if (left <= 0 && offlineProgressAllowed() && settleYouth(game, Date.now())) {
+      persist()
+      render()
+    }
   }
   for (const element of document.querySelectorAll<HTMLElement>('[data-countdown-end]')) {
     const clock = element.closest('[data-peak-reset-at], [data-legend-reset-at], [data-radar-cooldown]') && !isOnlineMode() ? Date.now() : serverNow()

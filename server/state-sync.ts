@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import v8 from 'node:v8'
 import zlib from 'node:zlib'
+import { publicTalentPlayer } from './talent-authority.ts'
 import { hasColdStats } from './history-player-stats.ts'
 import { promisify } from 'node:util'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -567,7 +568,8 @@ export function compareTeamPlayers(a: readonly Player[], b: readonly Player[]): 
 
 /** 投影对手球队：不修改原对象；slim 模式顺带省略前端不需要的冗余底表字段。 */
 export function projectAiTeam(team: AITeam, slim: boolean): AITeam {
-  const players = team.players.map((player) => {
+  const players = team.players.map((source) => {
+    const player = publicTalentPlayer(source)
     const out: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(player)) {
       if (AI_TEAM_STRIP_KEYS.has(key)) continue

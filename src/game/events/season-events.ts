@@ -44,6 +44,8 @@ import {
   type PitchCardPackPull,
 } from './pitch-cards/index.ts'
 
+import { MATCH_PREDICTION_MIN_SEASON } from './match-prediction.ts'
+
 export const EVENT_DAILY_LIMIT = 4
 export const EVENT_STAGE_COUNT = 9
 export const MAX_STAGES_PER_PLAYER = 3
@@ -51,7 +53,7 @@ export const STAGE_3_REWARD_COINS = 350_000
 export const STAGE_6_REWARD_COINS = 650_000
 export const DUPLICATE_ALL_BOOKS_SHOP_POINTS = 300
 
-export type SeasonEventMode = 'penalty' | 'draft' | 'classic' | 'pitch_cards'
+export type SeasonEventMode = 'penalty' | 'draft' | 'classic' | 'pitch_cards' | 'match_prediction'
 
 /** 正式挑战使用同一名对手；不读取俱乐部阵容或门将属性。 */
 export const PENALTY_EVENT_KEEPER = {
@@ -89,7 +91,7 @@ export interface SeasonEventsState {
 
 export const SEASON_EVENTS_MIN_SEASON = 3
 export const DRAFT_EVENT_MIN_SEASON = 4
-export const ENABLED_SEASON_EVENT_MODES: readonly SeasonEventMode[] = ['penalty', 'draft', 'classic', 'pitch_cards']
+export const ENABLED_SEASON_EVENT_MODES: readonly SeasonEventMode[] = ['penalty', 'draft', 'classic', 'pitch_cards', 'match_prediction']
 
 export function isSeasonEventsOpen(game: GameState): boolean {
   return (game.season?.index ?? 1) >= SEASON_EVENTS_MIN_SEASON
@@ -97,6 +99,7 @@ export function isSeasonEventsOpen(game: GameState): boolean {
 
 export function featuredEventForSeason(seasonIndex: number): SeasonEventMode {
   const s = Math.floor(seasonIndex)
+  if (s >= MATCH_PREDICTION_MIN_SEASON) return 'match_prediction'
   if (s >= PITCH_CARDS_MIN_SEASON) return 'pitch_cards'
   if (s >= CLASSIC_CUP_MIN_SEASON) return 'classic'
   return s >= DRAFT_EVENT_MIN_SEASON ? 'draft' : 'penalty'

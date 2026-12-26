@@ -1,3 +1,4 @@
+import { localAcademyDraw, settleLocalTalents } from './talents.ts'
 import type { AITeam, Fixture, GameState, MatchContext, MatchRecord, SeasonState, SeasonTableRow } from './types.ts'
 import { splitSeed } from './rng.ts'
 import { buildMatchEngineForGame, createMatchRecord, fixtureScorers, preparePlayerMatch, simulateAIvsAIState } from './match/setup.ts'
@@ -58,6 +59,8 @@ import { buildLeagueEnvironmentPlan, leagueRoundEnvironment } from './match/offi
 import { extractMatchPerfs, fixtureKickoffMs, recordOfflineMatchPerfs, refreshOfflineDailyBestXI } from './daily-best-xi.ts'
 import { recordAwardMatch, refreshSeasonHonours } from './season-honours.ts'
 import { ensureSatisfaction, settleSatisfactionForOfficialMatch, settleSatisfactionSeasonEnd } from './satisfaction-game.ts'
+import { settleStaffSeasonSalaries } from './club-staff.ts'
+import { findClassicDerby, resolveDerbyInfo } from './rivalry.ts'
 
 export { LINEUP_LOCK_MS, lineupLockState, playerFixture, roundKickoffAt } from './lineup-lock.ts'
 
@@ -173,6 +176,7 @@ export function startNextSeason(game: GameState, now = Date.now()): { ok: boolea
     shiftInjuries(game, offseasonDelta, now)
   }
   const economy = economyOf(game)
+  settleStaffSeasonSalaries(game, index)
   awardRoundIncome(game, season.round)
   settleGameRoundFfp(game, season.round)
   if (market) settleMarket(game, season.round)
@@ -570,6 +574,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   record.createdAt = now
   settleLocalStyleImprints(game, record)
   recordYouthMatch(game, record)
+  settleLocalTalents(game, record)
   recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
   consumeAutoSubDelegation(game.autoSubs)
   if (auto) record.autoSimulated = true
@@ -577,6 +582,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   fixture.played = true
   fixture.score = { ...record.score }
   fixture.matchId = record.id
+  if (state.teams[0].derby) fixture.derbyLabel = resolveDerbyInfo(game, context.opponentId)?.label
   const tally = fixtureScorers(state)
   fixture.scorers = tally.scorers
   fixture.assisters = tally.assisters
@@ -607,6 +613,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   ensureSatisfaction(game)
   settleSatisfactionForOfficialMatch(game, {
     matchId: record.id,
+    derby: state.teams[0].derby,
     competition: 'league',
     result: record.result,
     season: record.seasonIndex ?? game.season.index,
@@ -679,6 +686,7 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
     }
     fixture.score = { home: state.score.home, away: state.score.away }
     fixture.played = true
+    if (state.teams[0].derby) fixture.derbyLabel = findClassicDerby(home, away)?.label
     const tally = fixtureScorers(state)
     fixture.scorers = tally.scorers
     fixture.assisters = tally.assisters
@@ -693,6 +701,8 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
       ...(environment ? { environment } : {}),
     })
     record.autoSimulated = true
+    record.createdAt = now
+    settleLocalTalents(game, record)
     settleLocalStyleImprints(game, record)
     if (!game.shared) recordAwardMatch(game.season, fixture, record, home, away)
     recordLocalAIAchievements(game, record, now)
@@ -761,7 +771,9 @@ export function catchUpSeason(game: GameState, now = Date.now()): { advanced: nu
     simulateAIFixturesInRound(game, round, roundKickoffAt(game, round), true)
     updateSeasonTable(game)
     if (!isRoundComplete(game, round)) break
-    awardRoundIncome(game, round)
+    localAcademyDraw(game, round)
+    const current = records.at(-1)
+    awardRoundIncome(game, round, undefined, current?.round === round ? current.playerStats : undefined)
     settleMarket(game, round)
     runLocalAIClubs(game, round, now)
     // AI 互相挖人、给玩家报价（单机；联机由服务器在共享名册上做）。
@@ -799,6 +811,7 @@ export function advanceSeasonRound(game: GameState, now = Date.now()): { ok: boo
   simulateAIFixturesInRound(game, round, now)
   updateSeasonTable(game)
   if (!isRoundComplete(game, round)) return { ok: false, error: '本轮仍有比赛未完成' }
+  localAcademyDraw(game, round)
   awardRoundIncome(game, round)
   settleMarket(game, round)
   runLocalAIClubs(game, round, now)
@@ -1040,6 +1053,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
     settleLocalStyleImprints(game, record)
   }
   recordYouthMatch(game, record)
+  settleLocalTalents(game, record)
   recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
   consumeAutoSubDelegation(game.autoSubs)
   // 只有联赛扣体能：挑战里的比赛（友谊赛、单场挑战、世界挑战）都不扣。
@@ -1051,6 +1065,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
     ensureSatisfaction(game)
     settleSatisfactionForOfficialMatch(game, {
       matchId: record.id,
+      derby: state.teams[0].derby,
       competition: 'league',
       result: record.result,
       season: record.seasonIndex ?? game.season.index,
@@ -1070,6 +1085,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
       fixture.played = true
       fixture.score = { ...record.score }
       fixture.matchId = record.id
+      if (state.teams[0].derby) fixture.derbyLabel = resolveDerbyInfo(game, active.context.opponentId)?.label
       const tally = fixtureScorers(state)
       fixture.scorers = tally.scorers
       fixture.assisters = tally.assisters
@@ -1108,6 +1124,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
       recordMatchDiscipline(game, state)
     }
     if (isRoundComplete(game, round)) {
+      localAcademyDraw(game, round)
       awardRoundIncome(game, round)
       settleMarket(game, round)
       if (!game.shared) runLocalAIClubs(game, round, now)

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createWorldGame } from '../src/game/world.ts'
-import { ensureYouth, settleYouth, S4_YOUTH_COMPENSATION_ID, YOUTH_WEEK_MS } from '../src/game/youth.ts'
+import { ensureYouth, publicYouthScouting, settleYouth, S4_YOUTH_COMPENSATION_ID, YOUTH_WEEK_MS } from '../src/game/youth.ts'
 import { applyYouthAction } from '../src/game/youth-actions.ts'
 import { roundKickoffAt } from '../src/game/season.ts'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -15,6 +15,68 @@ beforeEach(() => {
   vi.stubGlobal('document', { documentElement: { dataset: {} }, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} })
 })
 afterEach(() => { vi.unstubAllGlobals() })
+
+it('shows the scouting deadline, actionable report, prospect detail and signing result', async () => {
+  const { setGame, ui } = await import('../src/ui/state.ts')
+  const { renderYouth } = await import('../src/ui/screens/youth.ts')
+  const { renderDetailOverlay } = await import('../src/ui/screens/overlays.ts')
+  const { onlineState } = await import('../src/online.ts')
+  onlineState.status = 'offline'
+  const now = Date.now()
+  const game = createWorldGame(8094, undefined, 'Scouting', now)
+  game.season.index = game.world!.seasonIndex = 7
+  settleYouth(game, now)
+  setGame(game)
+  ui.screen = 'youth'
+  const waiting = renderYouth()
+  expect(waiting).toContain('23 小时')
+  expect(waiting).toContain('首份报告')
+  expect(waiting.match(/id="youth-recruit-position"/g)).toHaveLength(1)
+  const at = now + 23 * 3_600_000
+  settleYouth(game, at)
+  const report = renderYouth()
+  expect(report).toContain('重点位置')
+  expect(report).toContain('地区推荐')
+  expect(report).toContain('有待加强')
+  expect(report.match(/data-action="youth-sign"/g)).toHaveLength(4)
+  expect(report.match(/data-action="youth-investigate"/g)).toHaveLength(4)
+  expect(report).toContain('4 选 1')
+  expect(report.match(/aria-label="预估潜力：\d(?:\.5)?～\d(?:\.5)? 星"/g)).toHaveLength(4)
+  expect(report.match(/class="star-rating youth-potential-range"/g)).toHaveLength(4)
+  expect(report).toMatch(/\d+–\d+/)
+  const player = game.youth!.scoutReport!.candidates[0].player
+  ui.detailPlayerId = player.id
+  ui.playerDetailView = 'profile'
+  expect(renderDetailOverlay()).toContain('youth-ratings')
+  expect(renderDetailOverlay()).toContain('预估潜力')
+  expect(renderDetailOverlay()).toContain('youth-potential-range')
+  expect(renderDetailOverlay()).not.toContain('aria-label="潜力：')
+  expect(renderDetailOverlay()).not.toContain('隐藏属性上限')
+  expect(applyYouthAction(game, { action: 'investigate', playerId: player.id }, at).ok).toBe(true)
+  expect(renderYouth()).toContain('调查中')
+  const due = at + 36 * 3_600_000
+  settleYouth(game, due)
+  expect(renderYouth()).toContain('查看详细报告')
+  expect(renderDetailOverlay()).toContain('隐藏属性上限')
+  const projected = { ...game.youth!, ...publicYouthScouting(game.youth!) }
+  setGame({ ...game, youth: projected })
+  expect(renderYouth()).toContain('查看详细报告')
+  expect(renderDetailOverlay()).toContain('aria-label="潜力：')
+  expect(renderDetailOverlay()).not.toContain('预估潜力')
+  expect(renderDetailOverlay()).not.toContain('youth-potential-range')
+  expect(renderDetailOverlay()).toContain('隐藏属性上限')
+  ui.detailPlayerId = projected.scoutReport!.briefs[0].id
+  expect(renderDetailOverlay()).toContain('部分属性上限')
+  expect(renderDetailOverlay()).not.toContain('隐藏属性上限')
+  setGame(game)
+  ui.detailPlayerId = null
+  expect(applyYouthAction(game, { action: 'sign', playerId: player.id }, due).ok).toBe(true)
+  expect(renderYouth().match(/data-action="youth-sign"/g)).toHaveLength(4)
+  const currentId = game.youth!.scoutReport!.candidates[0].player.id
+  expect(applyYouthAction(game, { action: 'sign', playerId: currentId }, due).ok).toBe(true)
+  expect(renderYouth()).toContain('本期已签入')
+  expect(renderYouth()).not.toContain('data-action="youth-sign"')
+})
 
 it('独立页面、位置能力选择、成长记录和永久标记，不向玩家说明设施概率机制', async () => {
   const { setGame, ui } = await import('../src/ui/state.ts')

@@ -45,7 +45,7 @@ import {
 import { resolveOfferOfficeDialog } from '../src/game/transfer-selling.ts'
 import { enquireClubTransfer, submitClubNegotiationRound, submitPlayerContractStage } from '../src/game/transfer-negotiation.ts'
 import { AI_OFFER_OFFLINE_PAUSE_MS, aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, isHighOffer, isPlayerNotForSale, joinAIClub, localMarketClubs, pendingOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
-import { analyzeAIDepth } from '../src/game/ai-depth.ts'
+import { analyzeAIDepth, analyzeAINaturalDepth, analyzeAIPositionBalance } from '../src/game/ai-depth.ts'
 import { AI_DEPTH_TARGET, AI_SQUAD_LIMIT, aiBidFor, aiSignFreeAgents, aiUpgradeFloor, playerValue, primaryPosition, registerAIStar, releaseDepthSurplus } from '../src/game/ai-club.ts'
 import { AI_BID_PREFIX } from '../src/game/auction.ts'
 import { aiTransferOffers, buyFromClub, clubSaleTerms, previewClubSigning, signClubPlayer } from '../src/game/market.ts'
@@ -288,7 +288,8 @@ describe('玩家向 AI 球队买人', () => {
     }
     team.players = kept
     refreshAILineups(game.aiTeams)
-    const soldRes = signClubPlayer(game, teamId, player.id, offer, { goal: 'title', role: 'star' })
+    const saleOffer = Math.max(offer, clubSaleTerms(game, team, player).asking ?? offer)
+    const soldRes = signClubPlayer(game, teamId, player.id, saleOffer, { goal: 'title', role: 'star' })
     expect(soldRes.ok, soldRes.error).toBe(true)
     expect(aiSaleReplacementCreditsOf(seller, 5)).toBe(1)
 
@@ -348,9 +349,13 @@ describe('玩家向 AI 球队买人', () => {
     const nextDayStarter = assessRelease({ player: starterTarget, lineup: team.lineup, value: 1_000_000, untouchable: false, starterOutflowSeason: 2, starterOutflowDay: 0 })
     expect(nextDayStarter.requiredPremium!).toBeCloseTo(baseStarter.requiredPremium! + 2 * AI_STARTER_OUTFLOW_STEP_PREMIUM, 6)
 
-    // 3. 顶级/一级队在两套阵容齐全时，裁冗员阈值提高到 28 人（27 人不再主动削到 26 人）
+    // 3. 顶级/一级队在两套阵容齐全且无位置囤积失衡时，裁冗员阈值提高到 28 人（27 人不再主动削到 26 人）
     const freshGame = createWorldGame(2105)
-    const fullDepthTeam = freshGame.aiTeams.find((t) => analyzeAIDepth(t).missing === 0)!
+    const fullDepthTeam = freshGame.aiTeams.find((t) =>
+      analyzeAIDepth(t).missing === 0
+      && analyzeAINaturalDepth(t).missing === 0
+      && analyzeAIPositionBalance(t, 5).shortBuckets.length === 0,
+    )!
     const fullDepthState = freshGame.aiClubs![fullDepthTeam.id]!
     const fullDepthClub = freshGame.world!.clubs.find((c) => c.id === fullDepthTeam.id)!
     fullDepthClub.tier = 'champions'

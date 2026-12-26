@@ -1,5 +1,5 @@
 import type { GameState, MatchRecord, Player, TransferOffer } from './types.ts'
-import { basePlayerMarketValue } from './pricing.ts'
+import { basePlayerMarketValue, valuationSeasonOf } from './pricing.ts'
 import { previewContractRenewal } from './wages.ts'
 import {
   activeSatisfactionConcern,
@@ -29,6 +29,7 @@ import {
 } from './satisfaction-dialogue.ts'
 
 export type SatisfactionMatchSettlement = {
+  derby?: boolean
   matchId: string
   competition: 'league' | 'season-cup'
   result: 'win' | 'draw' | 'loss'
@@ -192,6 +193,7 @@ export function settleSatisfactionForOfficialMatch(game: GameState, input: Satis
     const played = exempt ? null : Math.max(0, Math.min(available, rawPlayed))
     const event: SatisfactionMatch = {
       id: input.matchId,
+      derby: input.derby,
       competition: input.competition,
       result: input.result,
       participation: exempt ? 'exempt' : 'eligible',
@@ -451,14 +453,17 @@ export type SatisfactionDialogueCommand = {
   newRole?: SatisfactionState['role']
 }
 
-export function maxReleaseAskingPrice(game: Pick<GameState, 'transferOffers'>, player: Player): number {
+export function maxReleaseAskingPrice(
+  game: Pick<GameState, 'transferOffers'> & Partial<Pick<GameState, 'season' | 'world'>>,
+  player: Player,
+): number {
   const highestPendingOffer = Math.max(
     0,
     ...(game.transferOffers ?? [])
       .filter(offer => offer.playerId === player.id && offer.status === 'pending')
       .map(offer => (offer.structured?.upfront ?? offer.amount) + (offer.structured?.installments?.total ?? 0)),
   )
-  return Math.max(1000, Math.round(basePlayerMarketValue(player) * 2.5), Math.round(highestPendingOffer * 1.5))
+  return Math.max(1000, Math.round(basePlayerMarketValue(player, valuationSeasonOf(game)) * 2.5), Math.round(highestPendingOffer * 1.5))
 }
 
 /** 按最短合法续约年限生成可兑现的续约承诺条款（允许带转会请求的球员通过面谈进入续约路径）。 */
@@ -483,7 +488,7 @@ export function satisfactionDialogueOptionsFor(
   if (!player || !state) return []
   const concern = state.concerns.find(item => item.id === concernId)
   if (!concern) return satisfactionDialogueOptions(state, { concernId })
-  const suggested = Math.max(1000, Math.round(player.transferSettings?.askingPrice || basePlayerMarketValue(player) || 1000))
+  const suggested = Math.max(1000, Math.round(player.transferSettings?.askingPrice || basePlayerMarketValue(player, valuationSeasonOf(game)) || 1000))
   const newRole = state.role === 'star' ? 'first-team' : state.role === 'first-team' ? 'rotation' : undefined
   const renewal = renewalTermsForPlayer(game, player)
   return satisfactionDialogueOptions(state, {
@@ -638,9 +643,9 @@ export function relationshipStrikeIds(game: Pick<GameState, 'roster' | 'satisfac
   return ids
 }
 
-/** 关系破裂罢赛时的强制挂牌价：原始身价的 80%。 */
-export function forcedStrikeListingPrice(player: Player): number {
-  const base = basePlayerMarketValue(player)
+/** 关系破裂罢赛时的强制挂牌价：原始身价的 80%（S7+ 含年龄动态加权）。 */
+export function forcedStrikeListingPrice(player: Player, seasonIndex?: number): number {
+  const base = basePlayerMarketValue(player, seasonIndex)
   if (!(base > 0)) return 0
   return Math.max(10_000, Math.round(base * FORCED_STRIKE_LISTING_RATE))
 }
@@ -661,9 +666,10 @@ export function enforceRelationshipStrikeStatus(game: GameState): boolean {
     else delete game.notForSalePlayerIds
     changed = true
   }
+  const seasonIndex = valuationSeasonOf(game)
   for (const player of game.roster) {
     if (!strikeSet.has(player.id)) continue
-    const price = forcedStrikeListingPrice(player)
+    const price = forcedStrikeListingPrice(player, seasonIndex)
     const cur = player.transferSettings
     if (
       cur?.status !== 'listed'

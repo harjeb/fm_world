@@ -20,6 +20,7 @@ import { keyAttrsOf } from '../../game/data/key-attrs.ts'
 import { activityColor, assetUrl, attrBreakthroughBadge, attrColor, attributeRadar, attrHeat, bookArt, bookTitle, cardName, icon, mainAttrs, meter, pageHead, panel, playerPortrait, playerPositionBadge, playerPositionLabel, posBadge, skillGroups, tag, tile, traitLabel } from '../components.ts'
 import { attrLabel, attrValue, caDelta, displayEventHint, esc, gainHtml, gainText, pct, playerCA, positionLabel, skillName, trainingLogText } from '../format.ts'
 import { fmRich } from '../fm-text.ts'
+import { renderTalentTrainingSnapshotNotice } from '../talent-view.ts'
 import { game, ui } from '../state.ts'
 import { currentEnergy } from '../../game/energy.ts'
 import { serverNow } from '../../online.ts'
@@ -919,6 +920,7 @@ function renderTrainingPlayer(player: Player): string {
   const showAction = !pendingEvent && !currentSession.completed && !candidate
   return `
     ${trainingHeader(player, currentSession, cand)}
+    ${renderTalentTrainingSnapshotNotice(player, currentSession)}
     ${currentSession.scheduleVersion === 1 ? trainingCalendar(currentSession) : ''}
     ${pendingEvent ? eventPanel(currentSession, pendingEvent) : ''}
     ${currentSession.completed || candidate ? candidatePanel(player, cand, currentSession) : ''}

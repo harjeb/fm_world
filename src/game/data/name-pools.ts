@@ -135,9 +135,10 @@ function compose(pool: NamePool, first: Part, last: Part): RandomName {
 type NameRng = { float(): number; int(maxExclusive: number): number }
 
 /** family 是英文姓，用来避免同一支球队里出现太多同姓的人。 */
-export function pickRandomName(rng: NameRng): RandomName & { family: string } {
-  let roll = rng.float() * TOTAL_WEIGHT
-  const pool = NAME_POOLS.find((item) => (roll -= item.weight) < 0) ?? NAME_POOLS[0]
+export function pickRandomName(rng: NameRng, countries?: readonly string[]): RandomName & { family: string } {
+  const pools = countries ? NAME_POOLS.filter(item => countries.includes(item.country)) : NAME_POOLS
+  let roll = rng.float() * (countries ? pools.reduce((sum, pool) => sum + pool.weight, 0) : TOTAL_WEIGHT)
+  const pool = pools.find((item) => (roll -= item.weight) < 0) ?? pools[0] ?? NAME_POOLS[0]
   const last = pool.last[rng.int(pool.last.length)]
   return { ...compose(pool, pool.first[rng.int(pool.first.length)], last), family: last[0] }
 }

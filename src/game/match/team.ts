@@ -198,6 +198,15 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
     ...(input.setPiecePlan ? { setPiecePlan: structuredClone(input.setPiecePlan) } : {}),
     ...(input.setPieceRoutines ? { setPieceRoutines: structuredClone(input.setPieceRoutines) } : {}),
     ...(input.legendCoachClubId ? { legendCoachClubId: input.legendCoachClubId } : {}),
+    ...(typeof input.awayComposureBonus === 'number' && Number.isFinite(input.awayComposureBonus) && input.awayComposureBonus > 0
+      ? { awayComposureBonus: input.awayComposureBonus }
+      : {}),
+    ...(typeof input.injuryRiskMultiplier === 'number' && Number.isFinite(input.injuryRiskMultiplier) && input.injuryRiskMultiplier > 0 && input.injuryRiskMultiplier !== 1
+      ? { injuryRiskMultiplier: input.injuryRiskMultiplier }
+      : {}),
+    ...(typeof input.injuryDurationMultiplier === 'number' && Number.isFinite(input.injuryDurationMultiplier) && input.injuryDurationMultiplier > 0 && input.injuryDurationMultiplier !== 1
+      ? { injuryDurationMultiplier: input.injuryDurationMultiplier }
+      : {}),
     players,
     bench,
     autoSubs: input.autoSubs ? structuredClone(input.autoSubs) : undefined,

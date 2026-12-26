@@ -1936,7 +1936,7 @@ export class SettlementKernel {
   foulShare(defender: MatchPlayerState, opp: MatchTeamState): number {
     const pressLevel = opp.instructions ? PRESS_LEVEL.mid : PRESS_LEVEL[opp.tactics.press]
     const base = clamp(0.16 + ROLES[defender.role].pressBias * 0.05 + pressLevel * 0.02, 0.1, 0.35)
-    let scale = 1
+    let scale = opp.derby ? 1.05 : 1
     if (!this.hooks.legacyRules && defender.skills.includes('sh_clean_tackle')) {
       scale *= 1 - 0.18 * skillTierMultiplier(defender, 'sh_clean_tackle')
     }
@@ -2020,16 +2020,29 @@ export class SettlementKernel {
       team?.weatherStage,
       !!team?.weatherHomeAdvantage,
     )
+    const staffRisk = typeof team?.injuryRiskMultiplier === 'number' && Number.isFinite(team.injuryRiskMultiplier) && team.injuryRiskMultiplier > 0
+      ? team.injuryRiskMultiplier
+      : 1
     const risk = baseAfterPrevention
       * (injuryTrait?.kind === 'injury' ? 1 - injuryTrait.risk / 100 : 1)
       * injuryRiskScale(player, team, contact, this.hooks.legacyRules, (p, id, cond, app) => this.hooks.markSkill(p, id, cond, app))
       * tempInjury
+      * staffRisk
     return { personId, risk }
   }
 
   recoveryDays(rng: Parameters<typeof injuryRecoveryDays>[0], player: MatchPlayerState, contact?: InjuryContactKind): number {
     const days = injuryRecoveryDays(rng, false)
-    return injuryRecoveryDaysWithSkills(days, player, contact, this.hooks.legacyRules, (p, id, cond, app) => this.hooks.markSkill(p, id, cond, app))
+    const base = injuryRecoveryDaysWithSkills(days, player, contact, this.hooks.legacyRules, (p, id, cond, app) => this.hooks.markSkill(p, id, cond, app))
+    const team = this.ratings.teamOf?.(player.side)
+    const staffDuration = typeof team?.injuryDurationMultiplier === 'number' && Number.isFinite(team.injuryDurationMultiplier) && team.injuryDurationMultiplier > 0
+      ? team.injuryDurationMultiplier
+      : 1
+    if (staffDuration >= 1 || base <= 1 || base > 6) return base
+    // Fractional days otherwise round away every low-star benefit on minor injuries.
+    const reduced = base * staffDuration
+    const whole = Math.floor(reduced)
+    return Math.max(1, whole + (rng.int(100) < Math.round(100 * (reduced - whole)) ? 1 : 0))
   }
 
   /** 点球大战的主罚顺序：场上外场球员按 射术 + 镇定 从高到低。 */

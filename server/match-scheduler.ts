@@ -1,4 +1,5 @@
 import { recordAwardMatch, refreshSeasonHonours } from '../src/game/season-honours.ts'
+import { findClassicDerby, isRivalryUnlocked } from '../src/game/rivalry.ts'
 import type { AIClubState, AITeam, Fixture, WorldState } from '../src/game/types.ts'
 import { awardAISeasonCup, crossCupLowerTierGateReceipt } from '../src/game/season-cup-rewards.ts'
 import { recordAIMatchAchievements, syncWorldAIAchievements } from '../src/game/achievements.ts'
@@ -49,7 +50,8 @@ export class MatchScheduler {
     /** 开发期安全开关：完整接入和迁移验证前不主动改变生产赛程。 */
     private readonly enableSeasonCups = false,
     /** 每场正式赛（联赛 / 赛季杯赛）公布后回调，用于实时累计全服球员跨队生涯数据。 */
-    private readonly onMatchPublished?: (record: import('../src/game/types.ts').MatchRecord) => void,
+    private readonly onMatchPublished?: (record: import('../src/game/types.ts').MatchRecord, job: MatchJob) => void,
+    private readonly onDerbyLocked?: (job: MatchJob) => void,
   ) { shared.matchBook ??= emptyMatchBook() }
 
   /**
@@ -242,7 +244,16 @@ export class MatchScheduler {
         return superAiShoutSchedule(locked.superAi.shouts, side, LOGIC_MATCH_SECONDS, onPitch)
       })
       if (superShouts.length) job.liveShouts = normalizeScheduledShouts([...(job.liveShouts ?? []), ...superShouts])
-      if (this.queue.enqueue(job, true)) enqueued++
+      if (isRivalryUnlocked(world.seasonIndex)) {
+        const label = findClassicDerby(home.team, away.team)?.label
+          ?? home.rivals?.find(r => r.opponentId === fixture.awayId)?.label
+          ?? away.rivals?.find(r => r.opponentId === fixture.homeId)?.label
+        if (label) job.derbyLabel = label
+      }
+      if (this.queue.enqueue(job, true)) {
+        enqueued++
+        if (job.derbyLabel && now < kickoffAt) this.onDerbyLocked?.(job)
+      }
     }
     if (enqueued > 0) this.queue.flushIndex()
   }
@@ -266,6 +277,7 @@ export class MatchScheduler {
         const { input, result } = this.queue.read(id)
         this.applyEffects(input, result)
         Object.assign(fixture, result.fixture, { played: true })
+        if (input.derbyLabel) fixture.derbyLabel = input.derbyLabel
         recordAwardMatch(division, fixture, result.record, input.home.team, input.away.team)
       }
       const names = new Map(world.clubs.map((club) => [club.id, club.name]))
@@ -541,7 +553,7 @@ export class MatchScheduler {
 
   private applyEffects(job: MatchJob, result: MatchJobResult): void {
     const book = this.shared.matchBook!
-    this.onMatchPublished?.(result.record)
+    this.onMatchPublished?.(result.record, job)
     recordMatchChemistry(book, result.record.playerStats, job.kickoffAt, job.gameDayMs, { prune: false })
     const ids = new Set(Object.keys(result.appearances))
     const discipline = job.competition

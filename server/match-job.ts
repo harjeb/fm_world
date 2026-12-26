@@ -37,6 +37,9 @@ export type MatchBook = {
 export const emptyMatchBook = (): MatchBook => ({ injuries: {}, suspensions: {}, yellowCounts: {}, appearances: {}, conditionAt: {}, chemistry: {} })
 
 export type LockedTeam = {
+  staffEffects?: Pick<import('../src/game/match/types.ts').MatchTeamInput,
+    'awayComposureBonus' | 'injuryRiskMultiplier' | 'injuryDurationMultiplier'>
+  rivals?: { opponentId: string; label: string }[]
   team: AITeam
   chemistry?: Record<string, number>
   chemistryBonds?: Record<string, import('../src/game/types.ts').PairChemistryBond>
@@ -76,6 +79,7 @@ export type LockedTeam = {
   superAi?: { restBelow: number; shouts: import('../src/game/super-ai.ts').SuperAiShout[]; conserveStamina?: boolean }
 }
 export type MatchJob = {
+  derbyLabel?: string
   id: string
   season: number
   divisionId: string
@@ -170,6 +174,11 @@ export function computeMatchJobWithTrace(
       ...(locked.setPieceRoutines ? { setPieceRoutines: locked.setPieceRoutines } : {}),
     })
     if (locked.chemistry) team.chemistry = { ...locked.chemistry }
+    if (job.season >= 7 && !job.classicFixtureId && locked.staffEffects) {
+      team.injuryDurationMultiplier = locked.staffEffects.injuryDurationMultiplier
+      team.injuryRiskMultiplier = locked.staffEffects.injuryRiskMultiplier
+      if (locked === job.away) team.awayComposureBonus = locked.staffEffects.awayComposureBonus
+    }
     if (locked.chemistryBonds) team.chemistryBonds = structuredClone(locked.chemistryBonds)
     if (locked.chemistryLocks) team.chemistryLocks = structuredClone(locked.chemistryLocks)
     if (locked.chemistryBondVersion) team.chemistryBondVersion = locked.chemistryBondVersion
@@ -204,6 +213,7 @@ export function computeMatchJobWithTrace(
   const engine: GameEngine = (live || job.classicFixtureId)
     ? new PesEngine({ seed: job.seed, ...environment, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })
     : new MatchEngine({ seed: job.seed, ...environment, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true, recordPlayback: false, rulesVersion: 2, keeperOnTargetXg: true, homeAtmosphereScale: 0.5, rebalanceV2: true, normalShotGoalBase: 0.28 })
+  if (job.derbyLabel) for (const team of engine.state.teams) team.derby = true
   prepareMatchInjuries(engine.state, { ...job.home.injuries, ...job.away.injuries }, job.kickoffAt)
   // 超级AI 的预约喊话在锁阵时写进 liveShouts；电脑对电脑的比赛也要执行。
   if ((live || job.home.superAi || job.away.superAi) && job.liveShouts?.length) engine.scheduleShouts(job.liveShouts)

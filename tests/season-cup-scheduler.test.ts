@@ -5,6 +5,7 @@ import path from 'node:path'
 import { createOwnerlessWorld, buildOwnerlessTeams } from '../src/game/world.ts'
 import { seedAIClubs } from '../src/game/ai-club.ts'
 import { SEASON_CUP_REWARDS } from '../src/game/data/season-cup-rewards.ts'
+import { crossCupLowerTierGateReceipt } from '../src/game/season-cup-rewards.ts'
 import { kickoffAtForRound } from '../src/game/calendar.ts'
 import { paysSeasonCupAppearanceGold, seasonRoundKickoff } from '../src/game/season-cups.ts'
 import { MatchQueue } from '../server/match-queue.ts'
@@ -117,7 +118,12 @@ describe('赛季杯赛任务调度', () => {
       expect(champion.achievements?.claimed.trophy_1).toBeDefined()
       expect(champion.seasonCupGoldClaims?.[`champion:1:${cup.id}`]).toBe(SEASON_CUP_REWARDS[cup.id].champion)
       for (const round of cup.rounds) for (const fixture of round.fixtures) for (const club of [fixture.homeId, fixture.awayId]) {
-        const expected = paysSeasonCupAppearanceGold(fixture) ? SEASON_CUP_REWARDS[cup.id].appearance : undefined
+        const opponent = fixture.homeId === club ? fixture.awayId : fixture.homeId
+        const gate = crossCupLowerTierGateReceipt({
+          cupId: cup.id, ownTier: world.clubs.find(c => c.id === club)?.tier,
+          opponentTier: world.clubs.find(c => c.id === opponent)?.tier, opponentEconomy: aiClubs[opponent].economy,
+        })
+        const expected = paysSeasonCupAppearanceGold(fixture) ? SEASON_CUP_REWARDS[cup.id].appearance + gate : undefined
         expect(aiClubs[club].seasonCupGoldClaims?.[`match:${fixture.matchId}`]).toBe(expected)
       }
     }

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -129,7 +130,8 @@ describe('v1.0 成就系统与巅峰首胜 100 万福利', () => {
     const pts0 = shopPointsOf(game)
 
     const summary = achievementSummary(game)
-    expect(summary.total).toBe(ACHIEVEMENTS.length)
+    expect(summary.total).toBe(ACHIEVEMENTS.length - 3)
+    expect(summary.items.some(item => item.id.startsWith('prediction_'))).toBe(false)
     expect(summary.claimable).toBeGreaterThanOrEqual(7)
     expect(summary.pendingMoney).toBe(PEAK_WELFARE_MONEY)
     expect(summary.pendingShopPoints).toBe(20 + 30 + 20 + 20)
@@ -160,7 +162,7 @@ describe('v1.0 成就系统与巅峰首胜 100 万福利', () => {
 
   it('联机服务器自动为已过巅峰 1 关老账号补发 100 万，并权威校验 /api/achievements/claim 防篡改', async () => {
     const first = await startServer()
-    const registered = await requestApp(first.app, '/api/register', { method: 'POST', body: { username: 'ach_alice', password: 'secret123' } })
+    const registered = await requestApp(first.app, '/api/register', { method: 'POST', body: { username: 'ach_alice', password: randomUUID().slice(0, 16) } })
     expect(registered.status).toBe(201)
 
     // 模拟重启前的老存档：无 achievements，但已通关巅峰第 5 关且有 1 张培养卡
@@ -309,9 +311,9 @@ describe('高难隐藏成就', () => {
   it('包含原有和新增常规成就、隐藏挑战，未解锁时 UI 与对外视图均以 ？？？ 脱敏展示', () => {
     const standard = ACHIEVEMENTS.filter((a) => !a.hidden)
     const hidden = ACHIEVEMENTS.filter((a) => a.hidden)
-    expect(standard).toHaveLength(48)
+    expect(standard).toHaveLength(51)
     expect(hidden).toHaveLength(54)
-    expect(ACHIEVEMENTS).toHaveLength(102)
+    expect(ACHIEVEMENTS).toHaveLength(105)
 
     const game = createWorldGame(1007)
     const pub = publicAchievementSummary(game)

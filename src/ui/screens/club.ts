@@ -13,6 +13,8 @@ import { isYouthTrainee } from '../../game/youth.ts'
 import { isRetiringThisSeason } from '../../game/retirement.ts'
 import { conferenceLabel } from '../../game/data/world-clubs.ts'
 import { isOnlineMode, marketState, onlineState, serverNow } from '../../online.ts'
+import { isClubStaffUnlocked } from '../../game/club-staff.ts'
+import { renderRivalryPanel, renderSponsorBountyPanel, renderStaffTab } from '../s7-features.ts'
 import {
   availablePositionWings,
   formatConstructionRemaining,
@@ -137,6 +139,7 @@ const TABS: { id: ClubTab; label: string }[] = [
   { id: 'board', label: '董事会' },
   { id: 'ffp', label: 'FFP 薪资帽' },
   { id: 'facilities', label: '设施' },
+  { id: 'staff', label: '教练组' },
   { id: 'contracts', label: '合同与工资' },
   { id: 'shirt-numbers', label: '球衣号码' },
   { id: 'hall-of-fame', label: '名人堂' },
@@ -667,7 +670,9 @@ function boardTab(): string {
     ? `<div class="table-scroll"><table class="dt"><thead><tr><th>赛季</th><th>联赛</th><th>档位</th><th class="num">联赛目标 / 实际</th><th>杯赛目标 / 实际</th><th>评级</th><th class="num">信任度变化</th><th class="num">奖金</th><th class="num">下季预算倍率</th></tr></thead><tbody>${historyRows}</tbody></table></div>`
     : '<p class="muted pad">暂无考核记录。第 2 赛季起，每赛季换季结算后将在此记录董事会评定结果与下季预算奖惩。</p>', { flush: true })
 
-  return `${offseasonSection}${headerCard}${currentSection}${historySection}`
+  const sponsorBountySection = renderSponsorBountyPanel(game)
+  const rivalrySection = renderRivalryPanel(game)
+  return `${offseasonSection}${headerCard}${currentSection}${sponsorBountySection}${rivalrySection}${historySection}`
 }
 
 const POSITION_WING_ICONS: Readonly<Record<PositionFacilityId, IconName>> = {
@@ -678,8 +683,7 @@ const POSITION_WING_ICONS: Readonly<Record<PositionFacilityId, IconName>> = {
   gk: 'lock',
 }
 
-function facilityPanel(section: 'basic' | 'complex', title: string, body: string, aside: string): string {
-  const collapsed = ui.facilityCollapsed[section]
+function facilityPanel(section: 'basic' | 'complex', title: string, body: string, aside: string, collapsed = ui.facilityCollapsed[section]): string {
   const toggle = `<button type="button" class="facility-toggle" data-action="toggle-facility-panel" data-section="${section}" aria-expanded="${!collapsed}" aria-controls="facility-${section}">
     ${title}${icon('chevron', 17)}
   </button>`
@@ -812,7 +816,8 @@ function facilitiesTab(): string {
   const facilityBudget = boardActive ? game.board!.current!.facilityBudget : null
   const initialFacilityBudget = boardActive ? game.board!.current!.initialFacilityBudget : null
   const facilities = availableFacilityIds(game.season.index)
-  const cards = facilities.map((id) => {
+  const basicCollapsed = ui.facilityCollapsed.basic ?? facilities.every(id => economy[id] >= MAX_FACILITY_STAGE)
+  const cards = basicCollapsed ? '' : facilities.map((id) => {
     const info = FACILITY_INFO[id]
     const stage = economy[id]
     const level = facilityLevel(stage)
@@ -904,7 +909,7 @@ function facilitiesTab(): string {
   const complexPanel = renderPositionComplexPanel(game.season.index, economy, rosterWageBill(game.roster), isOnlineMode() ? serverNow() : Date.now())
   return `${budgetBanner}<div class="grid club-grid">
     <div class="club-main-col">
-      ${facilityPanel('basic', '俱乐部设施', `<div class="facility-cards">${cards}</div>`, `<button type="button" class="btn small ghost" data-action="chat-share-facilities" title="把俱乐部设施等级晒到全服聊天">${icon('chat', 12)}晒设施</button>`)}
+      ${facilityPanel('basic', '俱乐部设施', `<div class="facility-cards">${cards}</div>`, `<button type="button" class="btn small ghost" data-action="chat-share-facilities" title="把俱乐部设施等级晒到全服聊天">${icon('chat', 12)}晒设施</button>`, basicCollapsed)}
       ${complexPanel}
     </div>
     ${panel('设施规则', `<ul class="rule-list">
@@ -1327,6 +1332,10 @@ function ffpTab(): string {
     ${ledgerRows ? panel('最近 FFP 结算记录', `<div class="table-scroll"><table class="dt"><thead><tr><th>轮次</th><th>档位</th><th class="num">计帽总额</th><th class="num">收入预扣</th><th class="num">实缴奢侈税</th><th class="num">累计扣分</th></tr></thead><tbody>${ledgerRows}</tbody></table></div>`, { flush: true }) : ''}`
 }
 
+function staffTab(): string {
+  return renderStaffTab(game)
+}
+
 export function renderClub(): string {
   const economy = economyOf(game)
   const wages = worldWageBill(game)
@@ -1341,7 +1350,9 @@ export function renderClub(): string {
   const netIncome = (income: number) => income - wagesDue - Math.round(income * (ffpTopEval?.forecast?.revCutRate ?? 0)) - (ffpTopEval?.forecast?.luxuryTax ?? 0)
   const net = netIncome(homeIncome)
   const awayNet = netIncome(awayIncome)
-  const body = ui.clubTab === 'board' ? boardTab() : ui.clubTab === 'ffp' ? ffpTab() : ui.clubTab === 'contracts' ? contractsTab() : ui.clubTab === 'shirt-numbers' ? shirtNumbersTab() : ui.clubTab === 'hall-of-fame' ? hallOfFameTab() : ui.clubTab === 'appearance' ? appearanceTab() : ui.clubTab === 'history' ? historyTab() : facilitiesTab()
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const visibleTabs = TABS.filter((tab) => tab.id !== 'staff' || isClubStaffUnlocked(seasonIndex))
+  const body = ui.clubTab === 'board' ? boardTab() : ui.clubTab === 'ffp' ? ffpTab() : ui.clubTab === 'staff' ? staffTab() : ui.clubTab === 'contracts' ? contractsTab() : ui.clubTab === 'shirt-numbers' ? shirtNumbersTab() : ui.clubTab === 'hall-of-fame' ? hallOfFameTab() : ui.clubTab === 'appearance' ? appearanceTab() : ui.clubTab === 'history' ? historyTab() : facilitiesTab()
   return `
     ${pageHead({
       kicker: '俱乐部',
@@ -1363,7 +1374,7 @@ export function renderClub(): string {
       ${tile('预计主场净收入', `<span class="${net >= 0 ? 'up' : 'down'}">${net >= 0 ? '+' : ''}${net.toLocaleString()}</span>`, `客场净 ${awayNet >= 0 ? '+' : ''}${awayNet.toLocaleString()}（${ffpTopEval?.forecast ? '含预计税费，' : ''}不含奖金交易）`)}
     </div>
     <div class="tabs" role="tablist">
-      ${TABS.map((tab) => `<button class="tab ${ui.clubTab === tab.id ? 'active' : ''}" role="tab" aria-selected="${ui.clubTab === tab.id}" data-club-tab="${tab.id}">${tab.label}</button>`).join('')}
+      ${visibleTabs.map((tab) => `<button class="tab ${ui.clubTab === tab.id ? 'active' : ''}" role="tab" aria-selected="${ui.clubTab === tab.id}" data-club-tab="${tab.id}">${tab.label}</button>`).join('')}
     </div>
     ${body}
   `

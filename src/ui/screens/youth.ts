@@ -2,11 +2,14 @@ import { youthGuidanceIssue } from '../../game/youth-guidance.ts'
 import type { DetailedPosition } from '../../game/types.ts'
 import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, POSITION_LINES, POSITION_LINE_LABELS, POSITIONS_BY_LINE } from '../../game/detailed-positions.ts'
 import { DAY_MS } from '../../game/calendar.ts'
-import { lineupLockState } from '../../game/season.ts'
-import { S4_YOUTH_COMPENSATION_ID, YOUTH_CAPACITY, YOUTH_FOCUSES, YOUTH_INTAKE_KEEP, YOUTH_WAGE, pendingYouthDowntimeCompensation, youthCA, youthNextIntakeAt, youthPlayer, type YouthMember } from '../../game/youth.ts'
+import { lineupLockState, shortCountdown } from '../../game/season.ts'
+import { S4_YOUTH_COMPENSATION_ID, YOUTH_CAPACITY, YOUTH_FOCUSES, YOUTH_INTAKE_KEEP, YOUTH_INVESTIGATION_MS, YOUTH_SCOUT_INTERVAL_MS, YOUTH_WAGE, pendingYouthDowntimeCompensation, publicYouthScouting, youthCA, youthNextIntakeAt, youthNextScoutAt, youthPlayer, type YouthMember, type YouthState } from '../../game/youth.ts'
+import { currentYouthScoutRegion, isYouthRegionUnlocked, YOUTH_SCOUT_REGIONS } from '../../game/youth-regions.ts'
+import { renderYouthRegionsPanel } from '../s7-features.ts'
 import { isOnlineMode, serverNow } from '../../online.ts'
 import { assetUrl, icon, pageHead, panel, playerPortrait, staffAvatar, tag, youthBadge } from '../components.ts'
 import { esc } from '../format.ts'
+import { scoutFindings, scoutIdentity } from '../youth-scout.ts'
 import { game } from '../state.ts'
 import '../youth.css'
 import { starRating, youthRatingSummary, youthStars } from '../stars.ts'
@@ -80,6 +83,70 @@ function memberCard(member: YouthMember, now: number, locked: boolean, candidate
     `}
   </article>`
 }
+function recruitControls(youth: YouthState): string {
+  return `<div class="youth-recruit">${staffAvatar('youth-director', 40, '青训总监')}
+    <label>下期重点寻找<select id="youth-recruit-position">${positionOptions(youth.recruitPosition)}</select></label>
+    <button class="btn" data-action="youth-recruit_position">保存招募方向</button></div>`
+}
+
+function scoutBriefing(youth: YouthState, now: number): string {
+  const region = currentYouthScoutRegion(youth)
+  const { scoutReport: report, scoutInvestigation: investigation } = publicYouthScouting(youth)
+  const next = youthNextScoutAt(youth)
+  const remaining = next - now
+  const full = youth.members.length >= YOUTH_CAPACITY
+  const retained = investigation?.brief
+  const tracked = retained ?? report?.briefs.find(b => b.id === investigation?.playerId)
+  const tracking = investigation && tracked ? `<section class="s7-scout-track" data-key="scout-track-${esc(tracked.id)}">
+    ${scoutIdentity(tracked)}
+    <div class="s7-scout-route">
+      ${investigation.completed
+        ? `<div><b>第 ${investigation.period} 期 · 详细报告已送达</b></div><small>已确认潜力星级，补充了主属性与隐藏属性的上限范围。</small>`
+        : `<div><b>第 ${investigation.period} 期 · 调查中</b>
+            <span class="num-text" data-youth-scout-due="${investigation.readyAt}">${shortCountdown(Math.max(0, investigation.readyAt - now))}</span>
+          </div>
+          <progress max="${YOUTH_INVESTIGATION_MS}" value="${Math.max(0, YOUTH_INVESTIGATION_MS - (investigation.readyAt - now))}" aria-label="详细调查进度"></progress>
+          <small>预计 ${esc(date(investigation.readyAt))} 送达 · 新名单不会替换此人</small>`}
+    </div>
+    <div class="s7-scout-actions">
+      <button class="btn small ghost" data-action="youth-end_investigation" data-player="${esc(tracked.id)}">${retained ? '放弃球员' : '取消调查'}</button>
+      ${retained ? `<button class="btn small" data-action="detail" data-player="${esc(tracked.id)}">${retained.detailed ? '查看详细报告' : '查看初报'}</button>
+        <button class="btn small primary" data-action="youth-sign" data-player="${esc(tracked.id)}" ${full ? 'disabled' : ''}>${full ? '青训营已满' : '免费签入'}</button>` : ''}
+    </div>
+  </section>` : ''
+  const prospects = report?.briefs.map((brief, i) => {
+    const id = esc(brief.id)
+    const selected = brief.id === investigation?.playerId
+    return `<article class="youth-card s7-prospect${selected ? ' is-tracked' : ''}" data-youth-member="${id}" data-key="report-${id}">
+      <header class="youth-card-head">${scoutIdentity(brief)}
+        ${selected ? tag('调查中', 'good') : i === 0 ? tag('重点位置', 'good') : tag('地区推荐', 'info')}
+      </header>
+      ${scoutFindings(brief)}
+      <div class="s7-scout-actions">
+        ${investigation ? `<button class="btn small" data-action="detail" data-player="${id}">查看初报</button>`
+          : `<button class="btn small" data-action="youth-investigate" data-player="${id}" ${remaining <= 0 ? 'disabled' : ''}>详细调查 · 36h</button>`}
+        <button class="btn small primary" data-action="youth-sign" data-player="${id}" ${full || (!selected && remaining <= 0) ? 'disabled' : ''}>免费签入</button>
+      </div>
+    </article>`
+  }).join('')
+  return `<div class="s7-scout-desk">
+    <img src="${esc(assetUrl(`assets/s7/region-${region}.webp`))}" alt="">
+    <div class="s7-scout-route">
+      <div><b>${report ? '下一份报告' : '首份报告'} · ${esc(date(next))}</b>
+        <span class="num-text" data-youth-scout-due="${next}">${remaining > 0 ? shortCountdown(remaining) : '报告整理中'}</span>
+      </div>
+      <progress max="${YOUTH_SCOUT_INTERVAL_MS}" value="${Math.max(0, YOUTH_SCOUT_INTERVAL_MS - remaining)}" aria-label="球探考察进度"></progress>
+      <small>${esc(YOUTH_SCOUT_REGIONS[region].styleLabel)} · 每 23 小时推荐 4 人，含 1 名重点位置球员。</small>
+    </div>
+    ${recruitControls(youth)}
+  </div>
+  <p class="hint">每期免费签 1 人，不占每周招募名额。潜力金星表示下限，深色星待确认。可选 1 人详细调查 36 小时，确认潜力星级并查看主属性和隐藏属性的上限范围。换期只保留调查对象，离线也计时。</p>
+  ${tracking}
+  ${report ? `<div class="s7-scout-heading">${icon('search', 15)}第 ${report.period} 期 · ${esc(YOUTH_SCOUT_REGIONS[report.region].name)}
+    ${report.signedName ? tag(`本期已签入 · ${esc(report.signedName)}`, 'good') : full ? tag('青训营已满，请先提拔或解约', 'warn') : tag(`${report.briefs.length} 选 1`, 'good')}</div>
+    ${prospects ? `<div class="s7-prospects">${prospects}</div>` : ''}` : ''}`
+}
+
 export function renderYouth(): string {
   const youth = game.youth
   if (!youth) return pageHead({ title: '青训', sub: '正在准备青训营，请稍候刷新。', banner: assetUrl('assets/banners/banner-youth.webp'), bannerPosition: '78% 58%', accent: '#4fd08a' })
@@ -90,10 +157,13 @@ export function renderYouth(): string {
   const remaining = YOUTH_INTAKE_KEEP - youth.intake.signed.length
   const refreshTickets = game.youthRefreshTickets ?? 0
   const called = youth.members.filter(m => m.calledUp).length
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const regionsPanel = isYouthRegionUnlocked(seasonIndex) ? renderYouthRegionsPanel(youth, seasonIndex, scoutBriefing(youth, now)) : ''
   return `${pageHead({ kicker: 'YOUTH ACADEMY', title: '青训', sub: '发现苗子，塑造位置，培养属于俱乐部的未来。', actions: '<button class="btn ghost" data-nav="shop">前往商店兑换青训指导</button>', banner: assetUrl('assets/banners/banner-youth.webp'), bannerPosition: '78% 58%', accent: '#4fd08a' })}
-    <div class="youth-overview"><div><span>在营人数</span><b>${youth.members.length}<small> / ${YOUTH_CAPACITY}</small></b></div><div><span>临时征召</span><b>${called}</b></div><div><span>本期可签</span><b>${youth.intake.period > 0 || youth.intake.refreshCount || refreshTickets > 0 ? Math.max(0, remaining) : 0}</b></div><div><span>下一期招募</span><b class="youth-countdown">${duration(youthNextIntakeAt(game) - now)}</b></div></div>
+    <div class="youth-overview"><div><span>在营人数</span><b>${youth.members.length}<small> / ${YOUTH_CAPACITY}</small></b></div><div><span>临时征召</span><b>${called}</b></div><div><span>周招募可签</span><b>${youth.intake.period > 0 || youth.intake.refreshCount || refreshTickets > 0 ? Math.max(0, remaining) : 0}</b></div><div><span>下期周招募</span><b class="youth-countdown">${duration(youthNextIntakeAt(game) - now)}</b></div></div>
+    ${regionsPanel}
     ${panel('在营球员', `<p class="hint">按「位置＋重点能力」自动培养，每 24 小时结算一次，离线同样成长。修改方向从下个培养周期生效。星级为青训基础能力与潜力评价，18 岁所在赛季结束后停止成长。普通培养不保证兑现全部潜力；使用特级指导后，留营到期必达潜力上限。</p>${lockNotice ? `<p class="hint">${lockNotice}</p>` : ''}<div class="youth-grid">${youth.members.map(m => memberCard(m, now, !!lockNotice)).join('') || '<p class="hint">青训营暂无球员，等待下期招募。解约不会自动补发新人。</p>'}</div>`)}
-    ${panel('本期招募', `${pendingYouthDowntimeCompensation(game) ? `<div class="banner gold">${icon('star', 16)}<b>服务器宕机补偿 · 下期青训保底 5★ 即战力</b><span>下期招募将额外保底出现 1 名 <b>17 岁 · 5★ 即战力</b> 的定向新星（位置严格按下方「下期重点寻找」生成，下赛季可直接征召上场），请在刷新前选好心仪位置。</span></div>` : ''}<div class="youth-recruit">${staffAvatar('youth-director', 40, '青训总监')}<label>下期重点寻找<select id="youth-recruit-position">${positionOptions(youth.recruitPosition)}</select></label><button class="btn" data-action="youth-recruit_position">保存招募方向</button></div><div class="youth-recruit">
+    ${panel('本期招募', `${pendingYouthDowntimeCompensation(game) ? `<div class="banner gold">${icon('star', 16)}<b>服务器宕机补偿 · 下期青训保底 5★ 即战力</b><span>下期招募将额外保底出现 1 名 <b>17 岁 · 5★ 即战力</b> 的定向新星（位置严格按「下期重点寻找」生成，下赛季可直接征召上场），请在刷新前选好心仪位置。</span></div>` : ''}${regionsPanel ? '' : recruitControls(youth)}<div class="youth-recruit">
       ${tag(`青训招募刷新券 ${refreshTickets} 张`, 'info')}
       <button class="btn" data-action="youth-refresh_intake" ${refreshTickets > 0 && remaining > 0 ? '' : 'disabled'}>使用刷新券</button>
       ${remaining <= 0 ? '<small class="muted">本期签约名额已用完</small>' : ''}

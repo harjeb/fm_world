@@ -34,7 +34,7 @@ import {
   type NegotiationAnswers,
   type NegotiationDemands,
 } from './negotiation.ts'
-import { basePlayerMarketValue, isRealStarValuation } from './pricing.ts'
+import { basePlayerMarketValue, isRealStarValuation, valuationSeasonOf } from './pricing.ts'
 import { endSatisfactionMembership, ensureSatisfaction } from './satisfaction-game.ts'
 import { ensureClubShirtNumbers } from './shirt-numbers.ts'
 import { archiveDepartingLegend } from './hall-of-fame.ts'
@@ -43,6 +43,7 @@ import { sanitizeAutoSubPlan } from './match/management.ts'
 import { recordTransfer } from './transfer-news.ts'
 import { wageForPlayer } from './wages.ts'
 import { youthTransferBlocked } from './youth.ts'
+import { staffBuyPriceMultiplier } from './club-staff.ts'
 import type {
   AIClubState,
   AITeam,
@@ -192,8 +193,19 @@ export function isClubUnderFfpCrisis(aiClub: AIClubState | undefined): boolean {
   return lastTier >= 3
 }
 
+/** Discount the selling club asking price only. */
+export function applyStaffBuyDiscount(
+  game: Pick<GameState, 'staff' | 'season' | 'world'>,
+  asking: number | null,
+): number | null {
+  if (asking === null || !Number.isFinite(asking)) return asking
+  const multiplier = staffBuyPriceMultiplier(game)
+  if (multiplier === 1) return asking
+  return Math.max(1, Math.round(asking * multiplier))
+}
+
 export function aiTermsForTarget(
-  game: Pick<GameState, 'appearances' | 'cards' | 'season' | 'world' | 'aiClubs'>,
+  game: Pick<GameState, 'appearances' | 'cards' | 'season' | 'world' | 'aiClubs' | 'staff'>,
   team: AITeam,
   player: Player,
   aiClub?: AIClubState,
@@ -217,11 +229,11 @@ export function aiTermsForTarget(
   const clubCrisis = isClubRelegatedInWorld(game, team.id) || isClubUnderFfpCrisis(aiClub)
   const day = aiBuyDayOf(now, game.world?.clockShift ?? game.season?.clockShift ?? 0)
   const outflow = aiStarterSalesOf(aiClub, seasonIndex, day)
-  return assessRelease({
+  const terms = assessRelease({
     player,
     lineup: team.lineup,
     minutes: game.appearances?.[player.id],
-    value: basePlayerMarketValue(player),
+    value: basePlayerMarketValue(player, seasonIndex),
     depthShortage: untouchable ? false : !d.expendable.has(player.id),
     untouchable,
     fireSale,
@@ -232,6 +244,8 @@ export function aiTermsForTarget(
     starterOutflowSeason: outflow.seasonCount,
     starterOutflowDay: outflow.dayCount,
   })
+  const asking = applyStaffBuyDiscount(game, terms.asking)
+  return asking === terms.asking ? terms : { ...terms, asking }
 }
 
 export function enquireClubTransfer(
@@ -391,7 +405,8 @@ export function evaluateStructuredOffer(input: {
     }
   }
 
-  const baseTargetVal = targetPlayer ? basePlayerMarketValue(targetPlayer) : Math.max(0, Math.round(input.baseTargetValue ?? 0))
+  const seasonIndex = valuationSeasonOf(game)
+  const baseTargetVal = targetPlayer ? basePlayerMarketValue(targetPlayer, seasonIndex) : Math.max(0, Math.round(input.baseTargetValue ?? 0))
   const targetPrimaryPos = targetPlayer ? primaryPosition(targetPlayer) : input.targetPrimaryPos
   for (const sid of swapIds) {
     const p = game.roster.find(item => item.id === sid)
@@ -401,7 +416,7 @@ export function evaluateStructuredOffer(input: {
     if (game.training[p.id] && !game.training[p.id].completed) return fail(`${p.name} 正在培养中`)
     if (p.loan) return fail(`${p.name} 处于租借期，不可互换`)
     const pos = primaryPosition(p)
-    const val = basePlayerMarketValue(p)
+    const val = basePlayerMarketValue(p, seasonIndex)
     const hitsWanted = wanted.includes(pos) || (targetPrimaryPos !== undefined && pos === targetPrimaryPos)
     const myBaseCa = caOf(p.baseAttrs ?? p.attrs, p.positions.GK > 0)
     let upgradesSamePos = true
@@ -474,7 +489,7 @@ function reservationPriceWithSwap(
     player,
     lineup: team.lineup,
     minutes: game.appearances?.[player.id],
-    value: basePlayerMarketValue(player),
+    value: basePlayerMarketValue(player, seasonIndex),
     depthShortage: untouchable || swapWaivesDepth ? false : !depth.expendable.has(player.id),
     untouchable,
     fireSale,
@@ -485,7 +500,8 @@ function reservationPriceWithSwap(
     starterOutflowSeason: outflow.seasonCount,
     starterOutflowDay: outflow.dayCount,
   })
-  return { asking: terms.asking, terms }
+  const asking = applyStaffBuyDiscount(game, terms.asking)
+  return { asking, terms: asking === terms.asking ? terms : { ...terms, asking } }
 }
 
 /** 发起并推进多轮谈判（阶段 1 俱乐部间谈判）。 */
@@ -550,7 +566,7 @@ export function submitClubNegotiationRound(input: {
       clubName: team.name,
       playerId: player.id,
       playerName: player.name,
-      baseValue: basePlayerMarketValue(player),
+      baseValue: basePlayerMarketValue(player, valuationSeasonOf(game)),
       reservationPrice: asking,
       patience: 3,
       maxPatience: 3,
@@ -661,9 +677,10 @@ export function submitPlayerContractStage(input: {
     if (squadErr) return { ok: false, error: squadErr, session }
   }
 
-  const value = basePlayerMarketValue(player)
+  const seasonIndex = valuationSeasonOf(game)
+  const value = basePlayerMarketValue(player, seasonIndex)
   const demands = negotiationDemands(game, player)
-  const minFreeSigningFee = session.direction === 'pre-contract' ? requiredFreeSigningFee(player) : 0
+  const minFreeSigningFee = session.direction === 'pre-contract' ? requiredFreeSigningFee(player, undefined, seasonIndex) : 0
   const terms = negotiationTerms({
     demands,
     value,
@@ -924,7 +941,7 @@ export function startReleaseClauseNegotiation(input: {
     clubName: team.name,
     playerId: player.id,
     playerName: player.name,
-    baseValue: basePlayerMarketValue(player),
+    baseValue: basePlayerMarketValue(player, valuationSeasonOf(game)),
     reservationPrice: clause,
     patience: 3,
     maxPatience: 3,
@@ -979,7 +996,7 @@ export function startBosmanNegotiation(input: {
     return { ok: false, error: `每赛季最多签订 ${MAX_BOSMAN_PRE_CONTRACTS_PER_SEASON} 份免签预签协议` }
   }
   const demands = negotiationDemands(game, player)
-  const freeSigningFloor = requiredFreeSigningFee(player)
+  const freeSigningFloor = requiredFreeSigningFee(player, undefined, seasonIdx)
   const previewSigningFee = Math.max(demands.expectedSigningFee, freeSigningFloor)
   const session: TransferNegotiationSession = {
     id: `bosman-nego-${game.seed}-${player.id}-${now}`,
@@ -989,7 +1006,7 @@ export function startBosmanNegotiation(input: {
     clubName: team.name,
     playerId: player.id,
     playerName: player.name,
-    baseValue: basePlayerMarketValue(player),
+    baseValue: basePlayerMarketValue(player, seasonIdx),
     reservationPrice: 0,
     patience: 3,
     maxPatience: 3,

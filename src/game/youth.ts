@@ -1,19 +1,23 @@
 import type { AIClubState, AITeam, AttrKey, Attributes, DetailedPosition, GameState, MatchRecord, Player, PlayerMatchStats, Position, SeasonState } from './types.ts'
 import { ALL_ATTRIBUTES } from './types.ts'
 import { caOf, costAttrs } from './ca.ts'
-import { attrHardLimit, attrLimit, attrRating, attrStorage } from './scale.ts'
-import { DAY_MS, seasonEndAt } from './calendar.ts'
+import { attrHardLimit, attrLimit, attrRating, attrStorage, isMainAttr, mainAttrsFor, HIDDEN_ATTR_CEILING_MIN, HIDDEN_ATTR_HARD_MAX, MAIN_ATTR_HARD_MAX, MAIN_ATTR_MAX, playerEmbeddedCeilingBonus } from './scale.ts'
+import { personalHiddenCeilingsOf } from './hidden-ceilings.ts'
+import { DAY_MS, HOUR_MS, seasonEndAt } from './calendar.ts'
 import { derivedRng } from './rng.ts'
 import { createRandomPlayer } from './data/random-players.ts'
 import { DETAILED_POSITIONS, DETAILED_TO_POSITION } from './detailed-positions.ts'
 import { settleCondition } from './condition.ts'
 import { refreshAILineup } from './squad.ts'
 import { youthStars } from './youth-rating.ts'
+import { activeYouthScoutRegion, applyYouthRegionProfile, isYouthRegionUnlocked, pickYouthIntakePositions, YOUTH_SCOUT_REGIONS, type YouthScoutRegionId } from './youth-regions.ts'
 
 export const YOUTH_CAPACITY = 8
 export const YOUTH_INITIAL_SIZE = 6
 export const YOUTH_INTAKE_SIZE = 5
 export const YOUTH_INTAKE_KEEP = 2
+export const YOUTH_SCOUT_INTERVAL_MS = 23 * HOUR_MS
+export const YOUTH_INVESTIGATION_MS = 36 * HOUR_MS
 export const YOUTH_WEEK_MS = 7 * DAY_MS
 export const YOUTH_WAGE = 100
 /** Calibrated over the 1–5 remaining weekly seasons so academy prospects reliably approach potential before graduation. */
@@ -72,6 +76,9 @@ export type YouthDevelopment = {
   seed: number
 }
 export type YouthOrigin = {
+  talentCohort?: true
+  talentSeason?: number
+  talentWindow?: number
   club: string
   enrolledAt: number
   transferAfter: number
@@ -82,6 +89,8 @@ export type YouthOrigin = {
   aiIntake?: { clubId: string; seasonIndex: number; stars: number }
   /** 新版青训主属性平衡标记（1 = 已按均衡范围缩放）。 */
   attrBalanceVersion?: 1
+  /** Region at recruitment, independent of subsequent scouting assignments. */
+  scoutRegion?: YouthScoutRegionId
   /** 产出该青训的俱乐部稳定 ID（单机为 'player'，联机为注册球队 clubId；AI 青训沿用 aiIntake.clubId）。 */
   originClubId?: string
   /** 联机产出账号 ID（避免无主托管换手后错认）。 */
@@ -124,6 +133,33 @@ export type YouthMember = {
   growth: YouthGrowth[]
 }
 export type YouthMatch = { id: string; at: number; playerId: string; minutes: number; bonus: number }
+export type YouthScoutBrief = Pick<Player, 'id' | 'name' | 'country' | 'age'> & {
+  position: DetailedPosition
+  abilityStars: number
+  strength: AttrKey
+  weakness: AttrKey
+  ranges: { key: AttrKey; lo: number; hi: number; hidden: boolean }[]
+} & (
+  | { detailed: false; potentialRange: { lo: number; hi: number } }
+  | { detailed: true; potentialStars: number }
+)
+export type YouthScoutReport = {
+  period: number
+  region: YouthScoutRegionId
+  candidates: YouthMember[]
+  /** Client projection only; the server keeps the actual candidates. */
+  briefs?: YouthScoutBrief[]
+  signedName?: string
+}
+export type YouthScoutInvestigation = {
+  playerId: string
+  period: number
+  readyAt: number
+  completed?: boolean
+  /** Move the selected candidate here when the original report expires. */
+  retained?: YouthMember
+  brief?: YouthScoutBrief
+}
 export type YouthState = {
   version: 1
   startedAt: number
@@ -134,6 +170,13 @@ export type YouthState = {
   matches: YouthMatch[]
   /** 已发放的一次性招募补偿活动 ID 账本（幂等防重发）。 */
   compensations?: Record<string, true>
+  /** S7 全球地区青训球探网选定的派驻大区（缺省 balanced）。 */
+  scoutRegion?: import('./youth-regions.ts').YouthScoutRegionId
+  /** 本赛季已使用过免费切换青训大区的赛季号。 */
+  scoutRegionFreeSeason?: number
+  scoutStartedAt?: number
+  scoutReport?: YouthScoutReport
+  scoutInvestigation?: YouthScoutInvestigation
 }
 
 const POSITION_ATTRS: Record<DetailedPosition, AttrKey[]> = {
@@ -301,6 +344,8 @@ function generateYouth(
   target: IntakeStarTarget,
   profile: AcademyIntakeProfile,
   compensationId?: YouthCompensationId,
+  region: YouthScoutRegionId = 'balanced',
+  nameCountries?: readonly string[],
 ): YouthMember {
   const identity = `${game.createdAt}:${game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? game.clubName}`
   const rng = derivedRng(game.seed, 'youth-v1', identity, slot)
@@ -348,7 +393,7 @@ function generateYouth(
     age = rollYouthAge(rng)
   }
   const initialCa = initial ?? (age <= 15 ? 60 + rng.float() * 30 : age <= 17 ? 85 + rng.float() * 30 : 105 + rng.float() * 20)
-  const player = createRandomPlayer({ seed: rng.int(0x7fffffff), position: DETAILED_TO_POSITION[position], detailedPosition: position, tier: 2, usedNames: used, idPrefix: `academy-${game.seed}-${slot}` })
+  const player = createRandomPlayer({ seed: rng.int(0x7fffffff), position: DETAILED_TO_POSITION[position], detailedPosition: position, tier: 2, usedNames: used, nameCountries, idPrefix: `academy-${game.seed}-${slot}` })
   scaleYouthAttributes(player, initialCa)
   player.age = age
   player.number = 30 + rng.int(60)
@@ -362,6 +407,7 @@ function generateYouth(
   player.energyAt = at
   const originClubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
   player.youthOrigin = {
+    ...(game.season.index >= 7 && !compensationId ? { talentCohort: true } : {}),
     club: game.clubName,
     enrolledAt: at,
     transferAfter: at + YOUTH_WEEK_MS,
@@ -370,6 +416,9 @@ function generateYouth(
     continuousClubLoyalty: true,
   }
   capYouthTrainingCeilings(player, target)
+  if (region !== 'balanced' && !compensationId) {
+    applyYouthRegionProfile(player, region, { maxMainCeiling: youthMainCeilingCap(target) })
+  }
   const plan: YouthPlan = { position, focus: 'balanced' }
   const currentSeasonEnd = seasonEndAt(game.season.startedAt, game.season.clockShift ?? 0)
   return { balanceVersion: 2, ...(compensationId ? { compensationId } : {}), player, initialCa: youthCA(player), ceiling, tier, speed: speed ?? (0.8 + rng.float() * 0.4), initialAge: age, joinedSeason: game.season.index, enrolledAt: at, endsAt: Math.max(at, currentSeasonEnd) + (18 - age) * YOUTH_WEEK_MS, settledAt: at, calledUp: false, plan, plans: [{ at, plan: { ...plan } }], growth: [] }
@@ -379,15 +428,14 @@ function generateYouth(
  * 3.0★–4.0★ 满训集中在 1350–1520，4.5★ 在 1520–1620，5.0★ 可逼近 1650–1700，
  * 使 1750+ 巅峰档位仍主要由真实足坛球星与传奇主导。
  */
+export function youthMainCeilingCap(target: IntakeStarTarget | number): number {
+  if (typeof target === 'number') return target >= 230 ? 1480 : target >= 220 ? 1390 : 1270
+  return target === 'star50' ? 1480 : target === 'star45' ? 1390 : 1270
+}
 export function capYouthTrainingCeilings(player: Player, target: IntakeStarTarget | number): void {
   if (!player.ceilings) return
   const isGk = (player.basePositions?.GK ?? player.positions.GK) > 0
-  let maxMainCeiling: number
-  if (typeof target === 'number') {
-    maxMainCeiling = target >= 230 ? 1480 : target >= 220 ? 1390 : 1270
-  } else {
-    maxMainCeiling = target === 'star50' ? 1480 : target === 'star45' ? 1390 : 1270
-  }
+  const maxMainCeiling = youthMainCeilingCap(target)
   const mains: AttrKey[] = isGk
     ? ['reflexes', 'handling', 'rushing', 'oneOnOne', 'passing', 'composure']
     : ['passing', 'shooting', 'dribbling', 'tackling', 'strength', 'speed', 'acceleration']
@@ -405,6 +453,7 @@ function generateYouthBatch(
   positions: readonly DetailedPosition[],
   academyStage: number,
   preferSlotZero: boolean,
+  region: YouthScoutRegionId = 'balanced',
   compensationSlot0?: YouthCompensationId,
   retained: readonly YouthMember[] = [],
 ): YouthMember[] {
@@ -417,11 +466,12 @@ function generateYouthBatch(
   const profile = ACADEMY_INTAKE_PROFILES[academyLevelForStage(academyStage)]
   const planRng = derivedRng(game.seed, 'youth-intake-plan-v2', identity, batchKey)
   const targets = planIntakeTargets(planRng, positions.length, profile, preferSlotZero)
-  return positions.map((pos, i) => generateYouth(game, at, `${batchKey}-${i}`, pos, used, targets[i], profile, i === 0 ? compensationSlot0 : undefined))
+  return positions.map((pos, i) => generateYouth(game, at, `${batchKey}-${i}`, pos, used, targets[i], profile, i === 0 ? compensationSlot0 : undefined, region))
 }
 function usedNames(game: GameState): Set<string> {
   const pending = game.youth?.intake.candidates.find(candidate => candidate.compensationId === S4_YOUTH_COMPENSATION_ID)
-  return new Set([...game.roster, ...(game.youth?.members.map(m => m.player) ?? []), ...(pending ? [pending.player] : [])].flatMap(p => [p.name, p.enName]))
+  const retained = game.youth?.scoutInvestigation?.retained
+  return new Set([...game.roster, ...(game.youth?.members.map(m => m.player) ?? []), ...(pending ? [pending.player] : []), ...(retained ? [retained.player] : [])].flatMap(p => [p.name, p.enName]))
 }
 export function ensureYouth(game: GameState, now = Date.now()): boolean {
   if (game.youth) return false
@@ -447,9 +497,8 @@ export function grantS4YouthCompensation(game: GameState, now: number): boolean 
   youth.compensations = { ...youth.compensations, [S4_YOUTH_COMPENSATION_ID]: true }
   return true
 }
-function intakePositions(youth: YouthState, period: number): DetailedPosition[] {
-  return Array.from({ length: YOUTH_INTAKE_SIZE }, (_, i) =>
-    i === 0 ? youth.recruitPosition : INITIAL_POSITIONS[(period + i) % INITIAL_POSITIONS.length])
+function intakePositions(youth: YouthState, period: number, seasonIndex: number): DetailedPosition[] {
+  return pickYouthIntakePositions(youth, period, YOUTH_INTAKE_SIZE, seasonIndex)
 }
 
 export function refreshYouthIntake(game: GameState): void {
@@ -457,9 +506,11 @@ export function refreshYouthIntake(game: GameState): void {
   const intake = youth.intake
   const count = (intake.refreshCount ?? 0) + 1
   const at = youth.startedAt + intake.period * YOUTH_WEEK_MS
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const region = activeYouthScoutRegion(youth, seasonIndex)
   const compensation = intake.candidates.filter(candidate => candidate.compensationId && !intake.signed.includes(candidate.player.id))
   const candidates = generateYouthBatch(game, at, `intake-${intake.period}-refresh-${count}`,
-    intakePositions(youth, intake.period), game.economy?.academy ?? 1, true, undefined, compensation)
+    intakePositions(youth, intake.period + count, seasonIndex), game.economy?.academy ?? 1, true, region, undefined, compensation)
   intake.candidates = [...compensation, ...candidates]
   intake.refreshCount = count
 }
@@ -467,6 +518,124 @@ export function refreshYouthIntake(game: GameState): void {
 export function youthNextIntakeAt(game: GameState): number {
   const youth = game.youth!
   return youth.startedAt + (youth.intake.period + 1) * YOUTH_WEEK_MS
+}
+export function youthNextScoutAt(youth: YouthState): number {
+  return (youth.scoutStartedAt ?? youth.startedAt) + ((youth.scoutReport?.period ?? 0) + 1) * YOUTH_SCOUT_INTERVAL_MS
+}
+
+/** One live shortlist, independent of weekly intake and refresh tickets. */
+function settleScoutReport(game: GameState, now: number): boolean {
+  const season = game.world?.seasonIndex ?? game.season.index
+  if (!isYouthRegionUnlocked(season)) return false
+  const youth = game.youth!
+  // A new league can have its season start set to a future kickoff. Scouting is already available.
+  const starting = youth.scoutStartedAt === undefined || (!youth.scoutReport && youth.scoutStartedAt > now)
+  if (starting) youth.scoutStartedAt = Math.min(now, Math.max(youth.startedAt, game.season.startedAt))
+  const investigation = youth.scoutInvestigation
+  const completed = !!investigation && !investigation.completed && now >= investigation.readyAt
+  if (completed) investigation.completed = true
+  if (now < youthNextScoutAt(youth)) return starting || completed
+
+  // Investigation takes longer than one report, including when several reports were missed.
+  if (investigation && investigation.period === youth.scoutReport?.period) {
+    investigation.retained = youth.scoutReport.candidates.find(m => m.player.id === investigation.playerId)
+  }
+
+  const start = youth.scoutStartedAt ?? youth.startedAt
+  const period = Math.floor((now - start) / YOUTH_SCOUT_INTERVAL_MS)
+  const at = start + period * YOUTH_SCOUT_INTERVAL_MS
+  const stage = [...youth.facilities].reverse().find(f => f.at <= at)?.stage ?? game.economy?.academy ?? 1
+  const profile = ACADEMY_INTAKE_PROFILES[academyLevelForStage(stage)]
+  const region = activeYouthScoutRegion(youth, season)
+  const { countries, positionPool } = YOUTH_SCOUT_REGIONS[region]
+  const positions = [youth.recruitPosition, ...Array.from({ length: 3 }, (_, i) => positionPool[(period - 1 + i) % positionPool.length])]
+  // Spread one academy quality roll across seven reports instead of guaranteeing a star each time.
+  const plan = derivedRng(game.seed, 'youth-scout-week', game.createdAt, Math.floor((period - 1) / 7))
+  const targets = planIntakeTargets(plan, 7 * positions.length, profile, false)
+  const offset = ((period - 1) % 7) * positions.length
+  const names = usedNames(game)
+  for (const { player } of youth.intake.candidates) {
+    names.add(player.name)
+    names.add(player.enName)
+  }
+  const candidates = positions.map((pos, i) => generateYouth(
+    game, at, `scout-${period}-${i}`, pos, names, targets[offset + i], profile, undefined, region, countries,
+  ))
+  youth.scoutReport = { period, region, candidates }
+  return true
+}
+
+export function youthScoutAssessment(member: YouthMember): { strength: AttrKey; weakness: AttrKey } {
+  const gk = member.plan.position === 'GK'
+  const score = (key: AttrKey) => attrRating(key, member.player.baseAttrs[key], gk)
+  const keys = [...POSITION_ATTRS[member.plan.position]].sort((a, b) => score(b) - score(a))
+  return { strength: keys[0], weakness: keys[keys.length - 1] }
+}
+
+/** Pick a stable, overlapping half-star band instead of centring it on the exact rating. */
+function scoutPotentialRange(member: YouthMember, potential: number) {
+  const rng = derivedRng(0, 'youth-scout-potential', member.player.id, member.ceiling)
+  const width = rng.int(3) === 0 ? 2 : 1.5
+  const min = Math.max(2, potential - width)
+  const max = Math.min(potential, 5 - width)
+  const lo = min + rng.int((max - min) * 2 + 1) / 2
+  return { lo, hi: lo + width }
+}
+
+function scoutBrief(member: YouthMember, detailed = false): YouthScoutBrief {
+  const { player, plan: { position } } = member
+  const gk = position === 'GK'
+  const ca = youthCA(player)
+  const priority = POSITION_ATTRS[position]
+  const main = [...new Set([...priority, ...mainAttrsFor(gk)])].filter(key => isMainAttr(key, gk))
+  const width = detailed ? 100 : 200
+  const ranges = (detailed ? main : main.slice(0, 3)).map(key => {
+    const cap = Math.max(player.baseAttrs[key], player.ceilings?.[key] ?? attrLimit(key, gk))
+    const lo = Math.min(Math.floor(cap / width) * width, MAIN_ATTR_HARD_MAX - width)
+    return { key, lo, hi: lo + width, hidden: false }
+  })
+  if (detailed) {
+    const hidden = personalHiddenCeilingsOf(player)
+    const keys = [...new Set([...priority, ...ALL_ATTRIBUTES])].filter(key => (hidden[key] ?? 0) > 0)
+    for (const key of keys.slice(0, Math.ceil(keys.length * 0.75))) {
+      const lo = clamp(Math.floor(hidden[key]! / 3) * 3, HIDDEN_ATTR_CEILING_MIN, HIDDEN_ATTR_HARD_MAX - 3)
+      ranges.push({ key, lo, hi: lo + 3, hidden: true })
+    }
+  }
+  const potentialStars = youthStars(Math.max(ca, member.ceiling))
+  const brief = {
+    id: player.id, name: player.name, age: player.age, country: player.country, position,
+    abilityStars: youthStars(ca), ...youthScoutAssessment(member), ranges,
+  }
+  return detailed
+    ? { ...brief, detailed: true, potentialStars }
+    : { ...brief, detailed: false, potentialRange: scoutPotentialRange(member, potentialStars) }
+}
+
+/** Share the same cap estimates offline, online and with the agent, never the unsigned players. */
+export function publicYouthScouting(youth: YouthState) {
+  const report = youth.scoutReport
+  const investigation = youth.scoutInvestigation
+  const retained = investigation?.retained
+  return {
+    scoutReport: report && {
+      ...report, candidates: [], briefs: report.briefs ?? report.candidates.map(m => scoutBrief(m)),
+    },
+    scoutInvestigation: investigation && {
+      playerId: investigation.playerId, period: investigation.period,
+      readyAt: investigation.readyAt, completed: investigation.completed,
+      brief: retained ? scoutBrief(retained, investigation.completed) : investigation.brief,
+    },
+  }
+}
+
+export function youthScoutBriefFor(youth: YouthState | undefined, id: string): YouthScoutBrief | undefined {
+  if (!youth) return
+  const { scoutReport, scoutInvestigation } = youth
+  if (scoutInvestigation?.brief?.id === id) return scoutInvestigation.brief
+  if (scoutInvestigation?.retained?.player.id === id) return scoutBrief(scoutInvestigation.retained, scoutInvestigation.completed)
+  const member = scoutReport?.candidates.find(m => m.player.id === id)
+  return member ? scoutBrief(member) : scoutReport?.briefs?.find(b => b.id === id)
 }
 export function observeYouthFacility(game: GameState, now: number): boolean {
   const youth = game.youth
@@ -607,10 +776,13 @@ function shiftAttrsByBaseDelta(attrs: Attributes, oldBase: Attributes, newBase: 
 
 export function syncYouthCeilings(player: Player, gk: boolean): void {
   if (!player.ceilings) return
-  player.ceilings = Object.fromEntries(ALL_ATTRIBUTES.map(key => [
-    key,
-    Math.min(attrLimit(key, gk), Math.max(player.ceilings[key] ?? 0, player.baseAttrs[key] ?? 0)),
-  ])) as Attributes
+  player.ceilings = Object.fromEntries(ALL_ATTRIBUTES.map(key => {
+    const raw = player.ceilings[key] ?? 0
+    const cap = isMainAttr(key, gk)
+      ? Math.min(MAIN_ATTR_HARD_MAX, MAIN_ATTR_MAX + playerEmbeddedCeilingBonus(player, key, Math.min(MAIN_ATTR_MAX, raw)))
+      : attrLimit(key, gk)
+    return [key, Math.min(cap, Math.max(raw, player.baseAttrs[key] ?? 0))]
+  })) as Attributes
 }
 
 type ParsedAcademyId =
@@ -1346,10 +1518,12 @@ export function settleYouth(game: GameState, now = Date.now(), options?: SettleY
   if (period > youth.intake.period) {
     const at = youth.startedAt + period * YOUTH_WEEK_MS
     const stageAtIntake = [...youth.facilities].reverse().find(f => f.at <= at)?.stage ?? game.economy?.academy ?? 1
-    const positions = intakePositions(youth, period)
+    const seasonIndex = game.world?.seasonIndex ?? game.season.index
+    const region = activeYouthScoutRegion(youth, seasonIndex)
+    const positions = intakePositions(youth, period, seasonIndex)
     const grantDowntimeComp = Boolean(game.shared && !youth.compensations?.[YOUTH_DOWNTIME_COMPENSATION_ID])
     const s4Compensation = youth.intake.candidates.find(candidate => candidate.compensationId === S4_YOUTH_COMPENSATION_ID)
-    const candidates = generateYouthBatch(game, now, `intake-${period}`, positions, stageAtIntake, true, grantDowntimeComp ? YOUTH_DOWNTIME_COMPENSATION_ID : undefined)
+    const candidates = generateYouthBatch(game, now, `intake-${period}`, positions, stageAtIntake, true, region, grantDowntimeComp ? YOUTH_DOWNTIME_COMPENSATION_ID : undefined)
     youth.intake = { period, signed: [], candidates }
     if (grantDowntimeComp) {
       youth.compensations = { ...youth.compensations, [YOUTH_DOWNTIME_COMPENSATION_ID]: true }
@@ -1363,6 +1537,7 @@ export function settleYouth(game: GameState, now = Date.now(), options?: SettleY
     changed = true
   }
   if (grantS4YouthCompensation(game, now)) changed = true
+  if (settleScoutReport(game, now)) changed = true
   // Keep only appearances still needed by a pending daily settlement.
   youth.matches = youth.matches.filter(m =>
     youth.members.some(member => member.player.id === m.playerId && m.at >= member.settledAt)
@@ -1379,9 +1554,15 @@ export function shiftYouthClock(game: GameState, delta: number): void {
   const youth = game.youth
   if (!youth || !(delta > 0)) return
   youth.startedAt -= delta
+  if (youth.scoutStartedAt !== undefined) youth.scoutStartedAt -= delta
+  const prospects = [...(youth.scoutReport?.candidates ?? [])]
+  if (youth.scoutInvestigation) {
+    youth.scoutInvestigation.readyAt -= delta
+    if (youth.scoutInvestigation.retained) prospects.push(youth.scoutInvestigation.retained)
+  }
   for (const event of youth.facilities) event.at -= delta
   for (const match of youth.matches) match.at -= delta
-  for (const member of [...youth.members, ...youth.intake.candidates]) {
+  for (const member of [...youth.members, ...youth.intake.candidates, ...prospects]) {
     member.enrolledAt -= delta
     member.settledAt -= delta
     member.endsAt -= delta
@@ -1394,6 +1575,7 @@ export function shiftYouthClock(game: GameState, delta: number): void {
     ...game.roster,
     ...youth.members.map(m => m.player),
     ...youth.intake.candidates.map(m => m.player),
+    ...prospects.map(m => m.player),
     ...(game.freeStars ?? []),
     ...(game.market?.listings.map(l => l.player) ?? []),
     ...(game.aiTeams?.flatMap(t => t.players) ?? []),
@@ -1424,5 +1606,18 @@ export function youthView(game: GameState, now = Date.now()) {
     const player = youthPlayer(game, member)
     return { id: player.id, name: player.name, age: player.age, youthOrigin: publicYouthOrigin(player.youthOrigin), ...(member.compensationId ? { compensation: true } : {}), abilityStars: youthStars(youthCA(player)), potentialStars: youthStars(Math.max(youthCA(player), member.ceiling)), plan: member.plan, calledUp: member.calledUp, ...(member.guidance ? { guidance: { advanced: member.guidance.advancedAt !== undefined, elite: member.guidance.elite === true } } : {}), endsAt: member.endsAt, nextGrowthAt: member.settledAt < member.endsAt ? Math.min(member.settledAt + DAY_MS, member.endsAt) : null, completed: now >= member.endsAt, growth: member.growth.slice(-7).map(g => ({ at: g.at, abilityStars: youthStars(g.caAfter), improved: g.caAfter > g.caBefore + 1e-8, minutes: g.minutes, matchFactor: g.matchFactor, plan: g.plan })) }
   }
-  return { capacity: YOUTH_CAPACITY, wage: YOUTH_WAGE, pendingCompensation: pendingYouthDowntimeCompensation(game), members: youth.members.map(view), intake: { period: youth.intake.period, remaining: Math.max(0, YOUTH_INTAKE_KEEP - youth.intake.signed.length), nextAt: youthNextIntakeAt(game), candidates: youth.intake.candidates.filter(m => !youth.intake.signed.includes(m.player.id)).map(view) }, recruitPosition: youth.recruitPosition }
+  const { scoutReport: report, scoutInvestigation } = publicYouthScouting(youth)
+  return {
+    capacity: YOUTH_CAPACITY, wage: YOUTH_WAGE, pendingCompensation: pendingYouthDowntimeCompensation(game),
+    members: youth.members.map(view), recruitPosition: youth.recruitPosition,
+    intake: { period: youth.intake.period, remaining: Math.max(0, YOUTH_INTAKE_KEEP - youth.intake.signed.length), nextAt: youthNextIntakeAt(game), candidates: youth.intake.candidates.filter(m => !youth.intake.signed.includes(m.player.id)).map(view) },
+    ...(isYouthRegionUnlocked(game.world?.seasonIndex ?? game.season.index) ? {
+      scouting: {
+        region: activeYouthScoutRegion(youth, game.world?.seasonIndex ?? game.season.index),
+        nextAt: youthNextScoutAt(youth),
+        report: report && { period: report.period, region: report.region, signedName: report.signedName, candidates: report.briefs },
+        investigation: scoutInvestigation,
+      },
+    } : {}),
+  }
 }

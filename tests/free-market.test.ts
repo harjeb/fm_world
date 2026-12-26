@@ -24,7 +24,12 @@ describe('自由市场每日补充', () => {
     const stars = [...game.freeStars]
     const { pool, changed } = refreshFreeMarket({ pool: stars, anchor: game, now, seed: game.seed })
     expect(changed).toBe(true)
-    expect(visibleCount(pool, game, now)).toBe(FREE_MARKET_TARGET)
+    // The daily rotation is date-dependent. Only a position shortfall can exceed the target.
+    const visible = pool.filter(p => isOnMarketToday(game, p, now))
+    const initial = visible.slice(0, FREE_MARKET_TARGET)
+    const topUps = Object.entries(FREE_MARKET_POSITION_FLOORS).reduce((sum, [pos, minimum]) =>
+      sum + Math.max(0, minimum - initial.filter(p => mainDetailedPosition(p) === pos).length), 0)
+    expect(visible.length).toBe(FREE_MARKET_TARGET + topUps)
     for (const star of stars) expect(pool).toContain(star)
     const fillers = pool.filter((player) => player.marketDay !== undefined)
     expect(fillers.every((player) => player.marketDay === marketDayOf(game, now) && !player.starKey)).toBe(true)

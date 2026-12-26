@@ -5,9 +5,20 @@ import { archiveDepartingLegend } from './hall-of-fame.ts'
 import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { primaryPosition } from './ai-club.ts'
 import { caOf } from './ca.ts'
-import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
+import { basePlayerMarketValue, playerMarketValue, valuationSeasonOf } from './pricing.ts'
 import { marketValuation, stampValuationSince, type MarketValueGame } from './market-valuation.ts'
-export { VALUE_AT_CA_205, VALUE_GROWTH_PER_CA, VALUE_CAP, RANDOM_PLAYER_VALUE_SCALE, playerMarketValue } from './pricing.ts'
+export {
+  AGE_VALUATION_MIN_SEASON,
+  VALUE_AT_CA_205,
+  VALUE_GROWTH_PER_CA,
+  VALUE_CAP,
+  RANDOM_PLAYER_VALUE_SCALE,
+  ageValueMultiplier,
+  ageValueStage,
+  isAgeValuationActive,
+  playerMarketValue,
+  valuationSeasonOf,
+} from './pricing.ts'
 import { FULL_SQUAD, MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import {
   aiBuyDayOf,
@@ -30,7 +41,7 @@ import {
   seasonTransferSpendOf,
 } from './transfer-rules.ts'
 export { isSwapOnlySquadBlock, sellerSquadError, transferWindowOpen } from './transfer-rules.ts'
-import { aiTermsForTarget } from './transfer-negotiation.ts'
+import { aiTermsForTarget, applyStaffBuyDiscount } from './transfer-negotiation.ts'
 import { wageForPlayer, worldTransferTeams } from './world.ts'
 import { CONTRACT_RENEWAL_MAX_YEARS, CONTRACT_RENEWAL_MIN_YEARS, previewContractRenewal } from './wages.ts'
 import { derivedRng } from './rng.ts'
@@ -172,9 +183,9 @@ function uniquePlayers(game: GameState, market: Market | undefined): boolean {
   return true
 }
 
-/** 自由球员的底价就是估值。 */
-export function freeAgentAsking(_game: Pick<GameState, 'cards'>, player: Player): number {
-  return basePlayerMarketValue(player)
+/** 自由球员的底价就是估值（S7+ 自动含年龄动态加权）。 */
+export function freeAgentAsking(game: Pick<GameState, 'cards'> & Partial<Pick<GameState, 'season' | 'world'>>, player: Player): number {
+  return basePlayerMarketValue(player, valuationSeasonOf(game))
 }
 
 function isDepthShortage(
@@ -191,7 +202,7 @@ function isDepthShortage(
  * 出场时间用存档里记下的最近 20 场；没有记录就按他在阵容里的角色估算。
  */
 export function clubSaleTerms(
-  game: Pick<GameState, 'appearances' | 'cards'> & Partial<Pick<GameState, 'season' | 'world' | 'aiClubs'>>,
+  game: Pick<GameState, 'appearances' | 'cards'> & Partial<Pick<GameState, 'season' | 'world' | 'aiClubs' | 'staff'>>,
   team: Pick<AITeam, 'lineup'> & { players?: Player[]; id?: string },
   player: Player,
   depth?: AIDepth,
@@ -206,6 +217,7 @@ export function clubSaleTerms(
         season: game.season as GameState['season'],
         world: game.world,
         aiClubs: game.aiClubs,
+        staff: game.staff,
       },
       team as AITeam,
       player,
@@ -224,7 +236,7 @@ export function clubSaleTerms(
     player,
     lineup: team.lineup,
     minutes: game.appearances?.[player.id],
-    value: basePlayerMarketValue(player),
+    value: basePlayerMarketValue(player, seasonIndex),
     depthShortage: untouchable ? false : isDepthShortage(team, player, depth),
     untouchable,
     seasonIndex,
@@ -238,8 +250,12 @@ export function clubSaleTerms(
  * 俱乐部要价。传了球队就按放人规则（非卖品返回 0）；不传是旧的一口价（估值 1.5 倍，只看原始属性），
  * 只给内部的直接买断 buyFromClub 用。
  */
-export function clubAsking(game: Pick<GameState, 'appearances' | 'cards'>, player: Player, team?: Pick<AITeam, 'lineup'> & { players?: Player[] }): number {
-  if (!team) return Math.round(basePlayerMarketValue(player) * CLUB_BUYOUT_RATIO)
+export function clubAsking(
+  game: Pick<GameState, 'appearances' | 'cards'> & Partial<Pick<GameState, 'season' | 'world' | 'aiClubs' | 'staff'>>,
+  player: Player,
+  team?: Pick<AITeam, 'lineup'> & { players?: Player[] },
+): number {
+  if (!team) return Math.round(basePlayerMarketValue(player, valuationSeasonOf(game)) * CLUB_BUYOUT_RATIO)
   return clubSaleTerms(game, team, player).asking ?? 0
 }
 
@@ -258,7 +274,7 @@ export type ClubTransferOffer = {
  * 每人带着俱乐部的态度和要价；非卖品 asking 为 null。手动界面和 Agent 共用这份列表。
  */
 export function aiTransferOffers(
-  game: Pick<GameState, 'aiTeams' | 'cards' | 'appearances'> & Partial<Pick<GameState, 'season' | 'world' | 'aiClubs'>>,
+  game: Pick<GameState, 'aiTeams' | 'cards' | 'appearances'> & Partial<Pick<GameState, 'season' | 'world' | 'aiClubs' | 'staff'>>,
   isManaged: (clubId: string) => boolean = () => false,
 ): ClubTransferOffer[] {
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index
@@ -295,7 +311,7 @@ export function previewClubSigning(game: GameState, team: AITeam, player: Player
   const terms = clubSaleTerms(game, team, player, depth)
   const blocked = sellerSquadError(team, player, depth)
   const clubChance = blocked ? 0 : releaseChance(terms, offer)
-  const value = basePlayerMarketValue(player)
+  const value = basePlayerMarketValue(player, valuationSeasonOf(game))
   const demands = negotiationDemands({ seed: game.seed, world: game.world, season: game.season }, player)
   const playerTerms = negotiationTerms({ demands, value, asking: terms.asking ?? Math.max(1, value), offer, answers, clubTier: game.season?.tier ?? 'division2', clubId: 'player' })
   const playerChance = terms.asking === null ? 0 : playerTerms.chance
@@ -349,7 +365,7 @@ function negotiate(
   asking: number,
   demandSeed: number,
 ): NegotiationOutcome {
-  const value = basePlayerMarketValue(player)
+  const value = basePlayerMarketValue(player, valuationSeasonOf(game))
   if (!positive(asking) || !positive(value)) return fail('球员数据无效')
   if (!Number.isSafeInteger(offer) || offer <= 0) return fail('报价必须是正整数')
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player })
@@ -514,7 +530,7 @@ export function buyFreeAgent(game: GameState, playerId: string): MarketOutcome {
   const player = game.freeStars.find(p => p.id === playerId)
   if (!player) return fail('球员不存在')
   if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
-  const price = basePlayerMarketValue(player)
+  const price = basePlayerMarketValue(player, valuationSeasonOf(game))
   if (!positive(price)) return fail('无效的价格')
   if (!transferWindowOpen(game)) return fail('转会窗口已关闭')
   if (!isLocalFreeAgentAvailable(game, player, Date.now())) return fail(`${player.name} 现在不在市场，过些天再来看看`)
@@ -652,7 +668,7 @@ export function buyFromClub(game: GameState, clubId: string, playerId: string): 
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player })
   if (ffpErr) return fail(ffpErr)
   if (aiUntouchableIds(team).has(player.id)) return fail(`${player.name} 是${team.name}的非卖品`)
-  const price = clubAsking(game, player)
+  const price = applyStaffBuyDiscount(game, clubAsking(game, player)) ?? 0
   if (!positive(price)) return fail('该球员目前是非卖品')
   const economy = economyOf(game)
   if (!validBalance(economy.balance)) return fail('余额数据无效')

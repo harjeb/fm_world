@@ -1,4 +1,7 @@
 import { scoutPreview } from '../season-features.ts'
+import { renderHomePredictionStrip } from './match-prediction.ts'
+import { resolveDerbyInfo } from '../../game/rivalry.ts'
+import { renderSponsorBountyStrip } from '../s7-features.ts'
 import { pendingAchievementRewards } from '../achievement-rewards.ts'
 import { UNPAID_PERFORMANCE, economyOf, wageArrearsOf } from '../../game/economy.ts'
 import { FFP_START_SEASON, ffpOverviewAlert, previewGameFfp } from '../../game/ffp.ts'
@@ -172,17 +175,20 @@ function nextMatchPanel(): string {
   const environment = cupFirst
     ? seasonCupRoundEnvironment(cup!.cup, cup!.fixture.round)
     : leagueRoundEnvironment(game.season, fixture.round)
+  const opponentId = homeIsMe ? fixture.awayId : fixture.homeId
+  const derby = resolveDerbyInfo(game, opponentId)
   return panel('下一轮预告', `<div class="nm-stack" data-next-round="${fixture.round}"><div class="nm-body">
       ${nextMatchSide(fixture.homeId, 'left', homeIsMe)}
       <div class="nm-center">
         ${nextMatchKits(fixture.homeId, fixture.awayId, '<div class="nm-vs">VS</div>')}
+        ${derby ? `<div class="nm-meta"><span class="derby-badge">🔥 ${esc(derby.label)}</span></div>` : ''}
         <div class="nm-meta">${homeIsMe ? '主场' : '客场'} · ${cupFirst ? tag(esc(cup!.cup.name), 'gold') : tag('联赛', 'info')} ${esc(cupRoundText)}</div>
         <div class="nm-meta">${icon('clock', 13)} ${esc(kickoffTimeLabel(kickoffAt))} · ${kickoffAt > now ? `距开赛 ${esc(countdown)}` : esc(countdown)}</div>
         ${environment ? environmentVisualBadge(environment) : ''}
         ${startButton}
       </div>
       ${nextMatchSide(fixture.awayId, 'right', !homeIsMe)}
-    </div>${scoutPreview(game, fixture, environment, cupFirst)}${recentLeagueResult()}</div>`, { aside: cupFirst ? tag(`${esc(cup!.cup.name)} · ${esc(cupRoundText)}`, 'gold') : tag(`联赛 · ${esc(cupRoundText)}`, 'info'), className: 'next-match span-8' })
+    </div>${scoutPreview(game, fixture, environment, cupFirst)}${recentLeagueResult()}</div>`, { aside: derby ? `<span class="derby-badge is-sm">🔥 ${esc(derby.heatLabel)}</span>` : cupFirst ? tag(`${esc(cup!.cup.name)} · ${esc(cupRoundText)}`, 'gold') : tag(`联赛 · ${esc(cupRoundText)}`, 'info'), className: 'next-match span-8' })
 }
 
 function clubStatusPanel(): string {
@@ -646,6 +652,10 @@ export function schedulePollCard(): string {
   </section>`
 }
 
+function sponsorBountyStrip(): string {
+  return renderSponsorBountyStrip(game)
+}
+
 export function renderHome(): string {
   const look = clubLook(PLAYER_TEAM_ID)
   return `
@@ -665,6 +675,8 @@ export function renderHome(): string {
     ${renderPendingSatisfactionBanner()}
     ${boardAlert()}
     ${achievementAlert()}
+    ${renderHomePredictionStrip()}
+    ${sponsorBountyStrip()}
     ${schedulePollCard()}
     <div class="dash">
       ${nextMatchPanel()}

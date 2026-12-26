@@ -1761,6 +1761,12 @@ button.nm-recent:hover { background: var(--raised); }
 .profile-meters > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; align-items: center; font-size: 12px; color: var(--text-2); }
 .profile-history { padding: 12px 16px 14px; border-top: 1px solid var(--line); }
 .profile-history .log-row { padding-left: 0; padding-right: 0; }
+.talent-history .log-head, .talent-grant-deltas { display: flex; flex-wrap: wrap; gap: 4px 14px; overflow-wrap: anywhere; }
+.talent-grant-deltas { margin-top: 6px; font-size: 13px; }
+.talent-grant-delta b, .lab-talent-delta, .talent-watch { color: var(--good); }
+.lab-hidden-chip.has-talent-delta { flex-wrap: wrap; border-color: var(--good); }
+.lab-talent-delta { font-size: 11px; }
+.scout-report .talent-report-stale { color: var(--warn); }
 .pos-map { display: grid; gap: 8px; justify-items: center; }
 .pos-map svg { width: 100%; max-width: 280px; display: block; }
 .pos-map.is-compact svg { max-width: 210px; }

@@ -1,4 +1,5 @@
-import type { MatchLogEntry, MatchRecord, PlayerMatchStats, ReviewRecommendation } from './types.ts'
+import type { GameState, MatchLogEntry, MatchRecord, PlayerMatchStats, ReviewRecommendation } from './types.ts'
+import { staffAssistantStars } from './club-staff.ts'
 import { SKILLS } from './data/skills.ts'
 import { formatPlayerBriefStats, isGoalkeeperMatchStats, resolvePlayerMatchRating } from './match/performance.ts'
 import { displayClock, LEAGUE_REALTIME_SECONDS, LOGIC_MATCH_SECONDS } from './match/time.ts'
@@ -275,7 +276,7 @@ export function buildHighlightWindows(highlights: readonly MatchHighlight[], dur
  * 首席助教「三句话战术诊断」：从本场真实统计、射门质量、体能余量、失败原因与技能触发中，
  * 按严重度与信息量提炼最多 3 条最直白、可直接落地调整的诊断与跳转入口。
  */
-export function buildAssistantDiagnosis(record: MatchRecord): AssistantDiagnosis[] {
+export function buildAssistantDiagnosis(record: MatchRecord, assistantLevel = 0): AssistantDiagnosis[] {
   const mySide = playerSideOf(record)
   const oppSide = mySide === 'home' ? 'away' : 'home'
   const mine = record.stats[mySide]
@@ -428,10 +429,36 @@ export function buildAssistantDiagnosis(record: MatchRecord): AssistantDiagnosis
     })
   }
 
-  return items
+  const top = items
     .sort((a, b) => b.priority - a.priority)
     .slice(0, 3)
     .map(({ priority: _p, ...rest }) => rest)
+  if (assistantLevel <= 0) return top
+  const starsLabel = `首席助教 ${assistantLevel}★`
+  const awayNote = mySide === 'away' ? '客场复盘' : '主场复盘'
+  const detailParts = [
+    `${starsLabel} · ${awayNote}`,
+    `射门 ${mine.shots}:${opp.shots}（射正 ${mine.shotsOnTarget}:${opp.shotsOnTarget}） · xG ${mine.xg.toFixed(2)}:${opp.xg.toFixed(2)}`,
+    `传球成功率 ${Math.round(passRate * 100)}% · 抢断 ${mine.tackles} / 拦截 ${mine.interceptions} · 犯规 ${mine.fouls}:${opp.fouls}`,
+  ]
+  if (assistantLevel >= 3) {
+    detailParts.push(`角球 ${mine.corners}:${opp.corners} · 红黄牌 ${mine.redCards ?? 0}/${mine.yellowCards ?? 0}:${opp.redCards ?? 0}/${opp.yellowCards ?? 0} · 体能警戒 ${exhausted.length} 人`)
+  }
+  top.push({
+    tone: 'good',
+    tag: assistantLevel >= 4 ? '助教深度复盘' : '助教补充诊断',
+    title: `临场执行细化：预期进球差 ${(mine.xg - opp.xg >= 0 ? '+' : '')}${(mine.xg - opp.xg).toFixed(2)}`,
+    detail: detailParts.join('；') + '。',
+  })
+  return top
+}
+
+/** Include the current assistant in the post-match review. */
+export function buildAssistantDiagnosisForGame(
+  record: MatchRecord,
+  game: Pick<GameState, 'staff' | 'season' | 'world'>,
+): AssistantDiagnosis[] {
+  return buildAssistantDiagnosis(record, staffAssistantStars(game))
 }
 
 export function buildReview(record: MatchRecord): ReviewRecommendation[] {

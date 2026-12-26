@@ -33,6 +33,7 @@ export type RandomPlayerOptions = {
   /** 可选：显式指定生成后的基础 CA（如自由市场每日补充球员 200-240）。 */
   targetBaseCa?: number
   usedNames?: Set<string>
+  nameCountries?: readonly string[]
   idPrefix?: string
   /** 名字已经定好时用它，比如从名册里发的。 */
   fixedName?: SquadName
@@ -79,12 +80,12 @@ export function createRandomPlayer(options: RandomPlayerOptions): Player {
   const rng = derivedRng(seed, 'random-player', position)
   const tier = Math.max(1, Math.min(4, Math.round(options.tier)))
   const used = options.usedNames ?? new Set<string>()
-  let picked = options.fixedName ?? pickRandomName(rng)
+  let picked = options.fixedName ?? pickRandomName(rng, options.nameCountries)
   for (let attempt = 0; attempt < 500 && !options.fixedName; attempt++) {
     // 球场上只显示姓，所以前面先尽量让同队的姓也不重复；名单太大时再放宽。
     const familyFree = attempt >= 50 || !used.has(`姓:${picked.family}`)
     if (familyFree && !used.has(picked.name) && !used.has(picked.enName) && !STAR_EN_NAMES.has(picked.enName)) break
-    picked = pickRandomName(rng)
+    picked = pickRandomName(rng, options.nameCountries)
   }
   const { name, enName, country } = picked
   used.add(name)

@@ -157,7 +157,7 @@ describe('人物伤病', () => {
     // 伤病从那一轮的开球时间算起（一天两轮：第 1、2、3 轮分别在开始后 0、8、24 小时）。
     expect(record.round).toBeDefined()
     expect(event.injury!.recoverAt).toBe(kickoffAtForRound(start, record.round!) + matchRealSeconds(event.clock, record.durationSeconds ?? 900) * 1000 + event.injury!.recoveryDays * one.season.gameDayMs)
-  }, 20_000)
+  })
 
   it('当场跨队跨卡生效，旧比赛兼容且快照隐藏倾向', () => {
     const { engine } = setup()

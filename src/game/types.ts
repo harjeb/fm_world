@@ -429,6 +429,9 @@ export type Personality = {
 }
 
 export type Player = {
+  /** Public scouting impression, independent of any confirmed awakening. */
+  talentWatch?: boolean
+  talentGrants?: import('./talent-types.ts').TalentGrant[]
   /** Stable natural-position floors; independent of equipped card/training. */
   positionProfile?: PositionProfile
   /** 永久的青训出身标记；提拔和转会后仍保留。 */
@@ -961,6 +964,8 @@ export type WorldState = {
   dailyBestXIPerf?: Record<number, DailyMatchPlayerPerf[]>
   /** Missing means legacy deterministic generation; only new worlds/seasons enable the new generator. */
   positionGenerationVersion?: 1
+  /** S7+ 当前处于财团蜜月期的无主 AI 俱乐部公开档案（便于联机与单机展示徽记）。 */
+  tycoons?: Record<string, import('./ai-tycoon.ts').AITycoonTakeover>
   version: 1
   seasonIndex: number
   seasonStartedAt: number
@@ -1670,6 +1675,7 @@ export type MatchInstruction = {
 }
 
 export type Fixture = {
+  derbyLabel?: string
   formations?: [string, string]
   round: number
   homeId: string
@@ -2200,6 +2206,9 @@ export type AchievementState = {
 }
 
 export type GameState = {
+  /** Offline only. Online assignments live exclusively on SharedWorld. */
+  localTalents?: import('./talents.ts').TalentLedger
+  talentNews?: { id: string; name: string; player: string; at: number }[]
   youthEliteGuidanceTickets?: number
   youthRefreshTickets?: number
   minorInjuryHealTickets?: number
@@ -2210,6 +2219,7 @@ export type GameState = {
   cosmetics?: ClubCosmeticsState
   /** S3 起的赛季活动状态（S3 十二码之夜 / S4+ TCG 星秀轮抽杯）。 */
   seasonEvents?: import('./events/season-events.ts').SeasonEventsState
+  predictions?: import('./events/match-prediction.ts').PlayerPredictionState
   /** 单机活动赛区；联机版本保存在共享世界，不接受客户端上传。 */
   classicCup?: import('./events/classic-cup.ts').ClassicCup
   /** 单机国家队杯的开球快照用于跨会话回放。 */
@@ -2335,6 +2345,13 @@ export type GameState = {
   }
   /** 俱乐部名人堂与退役球衣号码（纯荣誉陈列与号码封存，不提供属性或训练加成）。 */
   hallOfFame?: ClubHallOfFame
+  /** S7 宿敌与德比战关系列表（最多 3 个活跃宿敌）。 */
+  rivalries?: import('./rivalry.ts').ClubRivalry[]
+  rivalryLedger?: import('./rivalry.ts').RivalryLedger
+  /** S7 赞助商短期悬赏状态（当前邀约、进行中合约与历史记录）。 */
+  sponsorBounty?: import('./sponsor-bounty.ts').SponsorBountyState
+  /** S7 俱乐部教练组 / 助教团（4 大幕后席位与赛季候选市场）。 */
+  staff?: import('./club-staff.ts').ClubStaffState
 }
 
 /** 俱乐部名人堂统计快照（仅统计本俱乐部正式赛：联赛 + 正式赛季杯赛）。 */
@@ -2572,6 +2589,8 @@ export type AIClubState = {
   }
   /** 超级AI（大模型执教）下达的长期指令：培养重点、设施升级顺序、挂牌出售名单。普通电脑球队没有这一项。 */
   superAi?: import('./super-ai.ts').SuperAiDirectives
+  /** S7 顶级财团入驻状态（持续 2 个完整赛季，到期自动清理）。 */
+  tycoon?: import('./ai-tycoon.ts').AITycoonTakeover
 }
 
 export type MatchContext = {

@@ -93,6 +93,7 @@ export function grantAISeasonYouth(
   })
   graduate.age = 16
   graduate.youthOrigin = {
+    ...(seasonIndex >= 7 && targetBaseCa <= 220 ? { talentSeason: seasonIndex, talentWindow: 1 } : {}),
     club: club.name,
     enrolledAt: at,
     promotedAt: at,
@@ -120,7 +121,7 @@ export function grantAISeasonYouth(
       delete listed.marketDay
       delete listed.unhappy
       listed.releasedToMarket = true
-      const value = basePlayerMarketValue(listed)
+      const value = basePlayerMarketValue(listed, seasonIndex)
       const amount = Math.round(value * ACADEMY_SALE_RATIO)
       state.economy.balance += amount
       pool.push(listed)

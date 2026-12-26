@@ -23,6 +23,7 @@ import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { AI_MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { GAME_DAY_MS, HOUR_MS, KICKOFF_UTC_HOURS, freeMarketDayIndex } from './calendar.ts'
+import { tycoonExtraSigningQuota } from './ai-tycoon.ts'
 
 /** S1–S3 赛季里 AI 俱乐部一赛季最多买进几个人（竞拍、直接签自由球员、挖人都算）。 */
 export const AI_SEASON_BUY_LIMIT = 5
@@ -669,6 +670,7 @@ export function freeSigningFeeRateForBaseCa(baseEffectiveCa: number): number {
 export function requiredFreeSigningFee(
   player: Player,
   baseValueOverride?: number,
+  seasonIndex?: number,
 ): number {
   const positions = player.basePositions ?? player.positions
   const attrs = player.baseAttrs ?? player.attrs
@@ -678,7 +680,7 @@ export function requiredFreeSigningFee(
   if (rate <= 0) return 0
   const baseValue = baseValueOverride !== undefined
     ? Math.max(0, baseValueOverride)
-    : basePlayerMarketValue({ ...player, attrs, positions })
+    : basePlayerMarketValue({ ...player, attrs, positions }, seasonIndex)
   if (baseValue <= 0) return 0
   return Math.max(1_000, Math.round((baseValue * rate) / 1_000) * 1_000)
 }
@@ -834,20 +836,21 @@ export function aiSeasonBuyLimitForRound(season: number, round?: number): number
 
 /** 仅检查当前周期（整季 / S5+ 半程）剩余买人名额，不含每日 3 人限制（供设施留底等资金规划使用）。 */
 export function aiPeriodBuysLeft(
-  state: Pick<AIClubState, 'transfers'> | undefined,
+  state: Pick<AIClubState, 'transfers' | 'tycoon'> | undefined,
   season: number,
   pending = 0,
   round?: number,
   options?: Pick<AIBuyCheckOptions, 'reserve' | 'emergency'>,
 ): number {
-  const seasonLeft = aiSeasonBuyLimit(season) - aiBuysUsed(state, season) - pending
+  const tycoonExtra = tycoonExtraSigningQuota(state, season)
+  const seasonLeft = aiSeasonBuyLimit(season) + tycoonExtra - aiBuysUsed(state, season) - pending
   if (!Number.isFinite(season) || season < AI_HALF_SEASON_BUY_LIMIT_SEASON) return Math.max(0, seasonLeft)
   const half = aiBuyHalfOf(round ?? 1)
   const reserveSlots = options?.reserve && !options.emergency && half === 1
     && typeof round === 'number' && Number.isFinite(round) && round < AI_BUY_RESERVE_RELEASE_ROUND
     ? AI_BUY_RESERVE_SLOTS
     : 0
-  const halfLeft = AI_HALF_SEASON_BUY_LIMIT - reserveSlots - aiHalfBuysUsed(state, season, half) - pending
+  const halfLeft = AI_HALF_SEASON_BUY_LIMIT + tycoonExtra - reserveSlots - aiHalfBuysUsed(state, season, half) - pending
   return Math.max(0, Math.min(seasonLeft, halfLeft))
 }
 
@@ -862,7 +865,7 @@ export function aiDailyBuysLeft(
 
 /** 还能买几个人（同时受整季 / S5+ 半程与每日 3 人限制约束；pending = 正领先竞拍等在途占用）。 */
 export function aiBuysLeft(
-  state: Pick<AIClubState, 'transfers'> | undefined,
+  state: Pick<AIClubState, 'transfers' | 'tycoon'> | undefined,
   season: number,
   pending = 0,
   options?: AIBuyCheckOptions,

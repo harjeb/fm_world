@@ -53,7 +53,7 @@ import type { BatchPlayerConfig, BatchRecycleRule, BatchRunState, BatchUnfinishe
 export type Screen = 'youth' | 'club' | 'achievements' | 'shop' | 'transfer' | 'home' | 'guide' | 'academy' | 'inventory' | 'training' | 'lineup' | 'season' | 'cups' | 'events' | 'world' | 'challenge' | 'review' | 'match' | 'spectate'
 export type KitStudioTab = 'template' | 'pattern' | 'decal' | 'color'
 export type KitPreview = Partial<Record<'equippedKitPattern' | 'equippedKitTemplate' | 'equippedKitDecal', string>>
-export type ClubTab = 'board' | 'ffp' | 'facilities' | 'contracts' | 'shirt-numbers' | 'hall-of-fame' | 'appearance' | 'history'
+export type ClubTab = 'board' | 'ffp' | 'facilities' | 'staff' | 'contracts' | 'shirt-numbers' | 'hall-of-fame' | 'appearance' | 'history'
 export type AchievementFilter = 'all' | 'standard' | 'hidden' | 'unlocked'
 export type TransferTab = 'sell' | 'radar' | 'free' | 'offers' | 'ledger' | 'market' | 'ai'
 export type RadarQuickFilter = 'all' | 'ffp' | 'expiring' | 'free-eligible' | 'clause' | 'loanable'
@@ -71,7 +71,7 @@ export type UIState = {
   /** 每次打开页面都先问：登录进共享世界，还是离线玩本地存档。 */
   bootGate: boolean
   clubTab: ClubTab
-  facilityCollapsed: Record<'basic' | 'complex', boolean>
+  facilityCollapsed: { basic?: boolean; complex: boolean }
   achievementFilter: AchievementFilter
   /** 董事会转会预算↔工资帽滑块的未提交草稿值（正=工资帽转转会，负=转会转工资帽）。 */
   boardSliderDraft: number
@@ -333,7 +333,7 @@ export const ui: UIState = {
   screen: 'home',
   bootGate: true,
   clubTab: 'facilities',
-  facilityCollapsed: { basic: false, complex: false },
+  facilityCollapsed: { complex: false },
   achievementFilter: 'all',
   boardSliderDraft: 0,
   renewYearsByPlayer: {},

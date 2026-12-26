@@ -4,11 +4,13 @@ import type { AIClubState, AITeam, Chemistry, Player, WorldState } from '../src/
 import type { MatchBook } from './match-job.ts'
 
 export type SharedWorld = {
+  talentLedger?: import('../src/game/talents.ts').TalentLedger
   seed: number
   startedAt: number
   owners: Record<string, string>
   world: WorldState
   classicCup?: import('../src/game/events/classic-cup.ts').ClassicCup
+  predictions?: import('../src/game/events/match-prediction.ts').DailyPredictionSlate[]
   /** 全服唯一的球队名册；已接管球队的名单由教练存档同步回来。 */
   teams?: Record<string, AITeam>
   /** Opening rosters shared by all cup draws, including coaches joining midseason. */

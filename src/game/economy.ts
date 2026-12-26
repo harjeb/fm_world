@@ -1,9 +1,12 @@
-import type { EconomyState, FacilityId, GameState, TierId } from './types.ts'
+import type { EconomyState, FacilityId, GameState, MatchRecord, TierId } from './types.ts'
 import { opponentRankShare } from './club-rating.ts'
 import { checkFacilityBudget, spendFacilityBudget } from './board-budget.ts'
 import { computeRoundIncomeWithholding, ensureFfpState, evaluateClubFfp, isFfpActive, type FfpEvaluation } from './ffp.ts'
 import { FINANCIAL_WAGE_ARREARS_ROOT, resolveFinancialDistressSatisfaction } from './satisfaction-game.ts'
 import { observeYouthFacility } from './youth.ts'
+import { evaluateSeasonEndRivalries, recordRivalryMatchResult } from './rivalry.ts'
+import { settleStaffSeasonSalaries } from './club-staff.ts'
+import { advanceSponsorBountyOnRound } from './sponsor-bounty.ts'
 export type { EconomyState, FacilityId } from './types.ts'
 
 /** 每个等级拆成 5 个阶段，所以五个等级一共 25 个阶段。 */
@@ -427,11 +430,12 @@ export function awardSeasonPrize(game: GameState): number {
   economy.balance += amount
   economy.prizeSeason = season.index
   economy.lastPrize = amount
+  evaluateSeasonEndRivalries(game)
   return amount
 }
 
 /** Call once for each completed round, in increasing order. Skipped rounds are not paid retroactively. */
-export function awardRoundIncome(game: GameState, round: number, ffpEvaluationOverride?: FfpEvaluation): number {
+export function awardRoundIncome(game: GameState, round: number, ffpEvaluationOverride?: FfpEvaluation, stats?: MatchRecord['playerStats']): number {
   const economy = economyOf(game)
   const seasonIndex = game.world?.seasonIndex ?? game.season.index
   if (!validEconomy(economy, seasonIndex) || !whole(round, 1, Number.MAX_SAFE_INTEGER) || round <= economy.lastIncomeRound) return 0
@@ -443,11 +447,21 @@ export function awardRoundIncome(game: GameState, round: number, ffpEvaluationOv
   const oldFans = economy.fans
   // 对手越弱，输球掉得越多；对手评分排位未知（旧存档、数据缺失）时按中性力度算。
   const opponentId = fixture ? (fixture.homeId === 'player' ? fixture.awayId : fixture.homeId) : undefined
+  const opponentName = opponentId
+    ? (game.world?.clubs.find((c) => c.id === opponentId)?.name ?? game.aiTeams.find((t) => t.id === opponentId)?.name ?? opponentId)
+    : undefined
   const rankShare = opponentId ? opponentRankShare(game, opponentId) : null
-  const nextFans = fixture ? fansAfterResult(oldFans, scored, conceded, rankShare === null ? 1 : lossWeightByRank(rankShare), seasonIndex) : oldFans
   const isHome = fixture ? fixture.homeId === 'player' : true
   const won = !!fixture && scored > conceded
-  const grossIncome = projectedRoundIncome({ ...economy, fans: nextFans }, game.season.tier, isHome) + Math.min(8, scored) * GOAL_INCOME_BONUS +
+  const derby = fixture && opponentId ? recordRivalryMatchResult(game, opponentId, opponentName ?? opponentId, scored, conceded) : null
+  let nextFans = fixture ? fansAfterResult(oldFans, scored, conceded, rankShare === null ? 1 : lossWeightByRank(rankShare), seasonIndex) : oldFans
+  if (derby && won && nextFans > oldFans) {
+    const extraFans = Math.round((nextFans - oldFans) * derby.winFanBonusRate)
+    nextFans = Math.min(fanCapForSeason(seasonIndex), nextFans + extraFans)
+  }
+  const baseProjected = projectedRoundIncome({ ...economy, fans: nextFans }, game.season.tier, isHome)
+  const derbyHomeBonus = derby && isHome ? Math.round(baseProjected * derby.homeTicketBonusRate) : 0
+  const grossIncome = baseProjected + derbyHomeBonus + Math.min(8, scored) * GOAL_INCOME_BONUS +
     (won ? LEAGUE_WIN_BONUS + Math.floor(nextFans * 0.35) : 0)
   let netIncome = grossIncome
   let withheld = 0
@@ -475,6 +489,22 @@ export function awardRoundIncome(game: GameState, round: number, ffpEvaluationOv
   economy.lastFanChange = nextFans - oldFans
   economy.lastRoundIncome = netIncome
   economy.lastIncomeRound = round
+  if (fixture) {
+    const oppIdx = opponentId ? game.season.table.findIndex((r) => r.teamId === opponentId) : -1
+    advanceSponsorBountyOnRound(game, {
+      round,
+      stats: stats ?? (fixture.matchId ? game.matchHistory.find(m => m.id === fixture.matchId)?.playerStats : undefined),
+      scored,
+      conceded,
+      isHome,
+      opponentRank: oppIdx >= 0 ? oppIdx + 1 : null,
+      onReward: (gold, fans) => {
+        if (Number.isSafeInteger(economy.balance + gold)) economy.balance += gold
+        awardFans(economy, fans, seasonIndex)
+      },
+    })
+  }
+  settleStaffSeasonSalaries(game, seasonIndex)
   return netIncome
 }
 

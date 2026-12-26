@@ -30,11 +30,14 @@ export function publishRoundNews(world: WorldState, deals: MarketReport[], now: 
     const deal = deals.filter(t => t.at > from && t.at <= cutoff && t.club && t.amount > 0 &&
       (clubs.has(t.club) || (t.seller && clubs.has(t.seller)))).sort((a, b) => b.at - a.at)[0]
     const transfers = deal ? transferEdition([deal]) : []
+    const takeovers = current?.season === d.index
+      ? current.transfers.filter(item => item.angle === '财团突发' && item.at > from)
+      : []
     const fixtures = d.fixtures.map(f => f.round <= round ? f : { round: f.round, homeId: f.homeId, awayId: f.awayId, played: false, isPlayer: false })
     const table = computeWorldTable(d.clubIds ?? d.table.map(r => r.teamId), fixtures, names, ffpDeductionsForTable(world.ffpDeductionsByClub))
     const sources = desk && new Map<Story, Fixture>()
     const matches = matchEdition({ ...d, fixtures, table }, names, true, sources).slice(0, 4 - transfers.length)
-    const edition = { season: d.index, round, matches, transfers }
+    const edition = { season: d.index, round, matches, transfers: [...transfers, ...takeovers] }
     world.newsEditions = { ...world.newsEditions, [id]: edition }
     if (desk && sources) {
       const standing = (name: string) => {

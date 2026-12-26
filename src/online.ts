@@ -61,7 +61,7 @@ export const onlineState: {
 }
 
 /** 全服自由市场。只有联机时有内容；单机还是用存档里的 freeStars。 */
-export type WorldPublicPlayer = Pick<Player, 'styleImprint' | 'youthOrigin' | 'retiringSeason' | 'loan' | 'id' | 'name' | 'enName' | 'country' | 'era' | 'age' | 'foot' | 'height' | 'positions' | 'detailedPositions' | 'traitId' | 'skills' | 'skillTiers'> & { primaryDetailedPosition?: import('./game/types.ts').DetailedPosition; attrs: Partial<Attributes>; ca: number; baseCa?: number; contract?: { expiresSeason?: number; releaseClause?: number; relegationReleaseClause?: number } }
+export type WorldPublicPlayer = Pick<Player, 'talentWatch' | 'styleImprint' | 'youthOrigin' | 'retiringSeason' | 'loan' | 'id' | 'name' | 'enName' | 'country' | 'era' | 'age' | 'foot' | 'height' | 'positions' | 'detailedPositions' | 'traitId' | 'skills' | 'skillTiers'> & { primaryDetailedPosition?: import('./game/types.ts').DetailedPosition; attrs: Partial<Attributes>; ca: number; baseCa?: number; contract?: { expiresSeason?: number; releaseClause?: number; relegationReleaseClause?: number } }
 export type AITransferOffer = {
   teamId: string
   teamName: string
@@ -79,7 +79,7 @@ export type AITransferOffer = {
 /** 市场列表是临时公开快照，不加入账号的本赛区赛程或保存数据。 */
 export const aiTransferMarket: { offers: AITransferOffer[]; loading: boolean; loaded: boolean; error: string } = { offers: [], loading: false, loaded: false, error: '' }
 let aiTransferRequest = 0
-export type WorldPublicClub = PublicClubCosmetics & Pick<AITeam, 'id' | 'name' | 'color' | 'formationId'> & { rosterDeferred?: true; tier: TierId; conference?: ConferenceId; managed?: boolean; /** 教练已超过 3 天未上线，当前由 AI 临时接管。 */ aiTakeover?: boolean; /** 由大模型执教的超级AI 球队（电脑球队，不算真人）。 */ superAi?: boolean; /** RANK：首发 CA 之和。 */ rating?: number; players: WorldPublicPlayer[]; /** 设施阶段（1–25）；电脑球队公开，玩家管理的球队不公开。 */ facilities?: Partial<Record<FacilityId, number>>; aiAchievements?: string[]; /** 俱乐部名人堂与退役球衣号码（详情页公开展示）。 */ hallOfFame?: PublicClubHallOfFame }
+export type WorldPublicClub = PublicClubCosmetics & Pick<AITeam, 'id' | 'name' | 'color' | 'formationId'> & { rosterDeferred?: true; tier: TierId; conference?: ConferenceId; managed?: boolean; /** 教练已超过 3 天未上线，当前由 AI 临时接管。 */ aiTakeover?: boolean; /** 由大模型执教的超级AI 球队（电脑球队，不算真人）。 */ superAi?: boolean; /** S7+ 处于顶级财团注资蜜月期的无主 AI 俱乐部档案。 */ tycoon?: import('./game/ai-tycoon.ts').AITycoonTakeover; /** RANK：首发 CA 之和。 */ rating?: number; players: WorldPublicPlayer[]; /** 设施阶段（1–25）；电脑球队公开，玩家管理的球队不公开。 */ facilities?: Partial<Record<FacilityId, number>>; aiAchievements?: string[]; /** 俱乐部名人堂与退役球衣号码（详情页公开展示）。 */ hallOfFame?: PublicClubHallOfFame }
 export type WorldPublicSnapshot = {
   seasonIndex: number
   ownClubId: string | null
@@ -2278,6 +2278,129 @@ export async function pitchCardLeaderboardOnline(): Promise<import('./game/event
   )
   syncServerClock(data.serverTime)
   return data.leaderboard
+}
+
+export async function fetchPredictionsOnline(): Promise<{
+  slates: import('./game/events/match-prediction.ts').DailyPredictionSlate[]
+  leaderboard: import('./game/events/match-prediction.ts').PredictionLeaderboardSnapshot
+  game?: GameState
+}> {
+  const data = await requestJson<{
+    slates: import('./game/events/match-prediction.ts').DailyPredictionSlate[]
+    leaderboard: import('./game/events/match-prediction.ts').PredictionLeaderboardSnapshot
+    revision?: number
+    game?: GameState
+    serverTime: number
+  }>('/api/season-events/predictions', { cache: 'no-store' })
+  syncServerClock(data.serverTime)
+  if (typeof data.revision === 'number' && data.revision > onlineState.revision) {
+    onlineState.revision = data.revision
+  }
+  return { slates: data.slates ?? [], leaderboard: data.leaderboard, game: data.game }
+}
+
+export async function submitPredictionOnline(
+  slateId: string,
+  picks: readonly import('./game/events/match-prediction.ts').PlayerPredictionPick[],
+): Promise<{
+  slates: import('./game/events/match-prediction.ts').DailyPredictionSlate[]
+  leaderboard: import('./game/events/match-prediction.ts').PredictionLeaderboardSnapshot
+  ticket: import('./game/events/match-prediction.ts').PlayerPredictionTicket
+  deltaGold: number
+  game: GameState
+}> {
+  const data = await requestJson<{
+    ok: true
+    ticket: import('./game/events/match-prediction.ts').PlayerPredictionTicket
+    deltaGold: number
+    slates: import('./game/events/match-prediction.ts').DailyPredictionSlate[]
+    leaderboard: import('./game/events/match-prediction.ts').PredictionLeaderboardSnapshot
+    revision: number
+    game: GameState
+    serverTime: number
+  }>('/api/season-events/predictions/submit', {
+    method: 'POST',
+    body: JSON.stringify({ slateId, picks }),
+  })
+  syncServerClock(data.serverTime)
+  onlineState.revision = data.revision
+  return {
+    slates: data.slates ?? [],
+    leaderboard: data.leaderboard,
+    ticket: data.ticket,
+    deltaGold: data.deltaGold,
+    game: data.game,
+  }
+}
+
+export async function acceptSponsorBountyOnline(offerId: string): Promise<GameState> {
+  const data = await requestJson<{
+    ok: true
+    revision: number
+    game: GameState
+    serverTime: number
+  }>('/api/club/sponsor-bounty/accept', {
+    method: 'POST',
+    body: JSON.stringify({ offerId }),
+  })
+  syncServerClock(data.serverTime)
+  onlineState.revision = data.revision
+  return data.game
+}
+
+export async function declineSponsorBountyOnline(): Promise<GameState> {
+  const data = await requestJson<{
+    ok: true
+    revision: number
+    game: GameState
+    serverTime: number
+  }>('/api/club/sponsor-bounty/decline', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+  syncServerClock(data.serverTime)
+  onlineState.revision = data.revision
+  return data.game
+}
+
+export async function setYouthScoutRegionOnline(region: import('./game/youth-regions.ts').YouthScoutRegionId): Promise<{ game: GameState; cost: number }> {
+  const data = await requestJson<{ ok: true; cost: number; revision: number; game: GameState; serverTime: number }>('/api/youth/scout-region', {
+    method: 'POST',
+    body: JSON.stringify({ region }),
+  })
+  syncServerClock(data.serverTime)
+  onlineState.revision = data.revision
+  return { game: data.game, cost: data.cost }
+}
+
+export async function hireClubStaffOnline(candidateId: string): Promise<{ game: GameState; cost: number }> {
+  const data = await requestJson<{ ok: true; cost: number; revision: number; game: GameState; serverTime: number }>('/api/club/staff/hire', {
+    method: 'POST',
+    body: JSON.stringify({ candidateId }),
+  })
+  syncServerClock(data.serverTime)
+  onlineState.revision = data.revision
+  return { game: data.game, cost: data.cost }
+}
+
+export async function renewClubStaffOnline(role: import('./game/club-staff.ts').StaffRoleId): Promise<{ game: GameState; cost: number }> {
+  const data = await requestJson<{ ok: true; cost: number; revision: number; game: GameState; serverTime: number }>('/api/club/staff/renew', {
+    method: 'POST',
+    body: JSON.stringify({ role }),
+  })
+  syncServerClock(data.serverTime)
+  onlineState.revision = data.revision
+  return { game: data.game, cost: data.cost }
+}
+
+export async function dismissClubStaffOnline(role: import('./game/club-staff.ts').StaffRoleId): Promise<{ game: GameState; buyout: number }> {
+  const data = await requestJson<{ ok: true; buyout: number; revision: number; game: GameState; serverTime: number }>('/api/club/staff/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ role }),
+  })
+  syncServerClock(data.serverTime)
+  onlineState.revision = data.revision
+  return { game: data.game, buyout: data.buyout }
 }
 
 export async function seasonEventActionOnline(

@@ -34,7 +34,7 @@ import { loanInRejectionReason, loanWindowError } from '../../game/transfer-cont
 import { offerOutCooldownRemaining, playerTransferStatusOf } from '../../game/transfer-selling.ts'
 import { BOSMAN_MIN_AGE, BOSMAN_OPEN_ROUND, currentInstallmentDebt, ensureTransferLedger, maxInstallmentDebt } from '../../game/transfer-negotiation.ts'
 import { aiAcquisitionCapValue, marketValuation } from '../../game/market-valuation.ts'
-import { basePlayerMarketValue } from '../../game/pricing.ts'
+import { basePlayerMarketValue, valuationSeasonOf } from '../../game/pricing.ts'
 import { AI_MIN_SQUAD, MIN_SQUAD } from '../../game/squad.ts'
 import { economyOf } from '../../game/economy.ts'
 import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, PLAYER_LISTING_BID_COUNTDOWN_MS, PLAYER_LISTING_DURATION_MS, auctionReservation, committedFunds, leadingBid, marketListingLockRemaining, minimumBid, playerListingPriceRange } from '../../game/auction.ts'
@@ -192,9 +192,9 @@ function sortSellRoster(roster: readonly Player[], key: SellTransferSortKey, dir
   })
 }
 
-function nameCell(player: Pick<Player, 'id' | 'name' | 'enName' | 'youthOrigin' | 'loan'> & Partial<Pick<Player, 'styleImprint' | 'routeId' | 'retiringSeason'>>): string {
+function nameCell(player: Pick<Player, 'talentWatch' | 'age' | 'id' | 'name' | 'enName' | 'youthOrigin' | 'loan'> & Partial<Pick<Player, 'styleImprint' | 'routeId' | 'retiringSeason'>>): string {
   const retiringTag = isRetiringThisSeason(game, player) ? tag('本季末退役', 'bad') : ''
-  return `<td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${loanBadge(player)}${youthBadge(player)}${retiringTag}<small>${esc(player.enName)}</small>${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>`
+  return `<td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${loanBadge(player)}${youthBadge(player)}${retiringTag}${player.talentWatch && (player.age ?? 99) <= 19 ? '<small class="good">值得跟踪</small>' : ''}<small>${esc(player.enName)}</small>${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>`
 }
 
 function marketTab(): string {
@@ -293,7 +293,7 @@ function marketTab(): string {
     return `<tr data-key="${esc(player.id)}">
       <td>${playerPositionBadge(player)}</td>
       ${nameCell(player)}
-      <td class="num dim">${basePlayerMarketValue(player).toLocaleString()}</td>
+      <td class="num dim">${basePlayerMarketValue(player, valuationSeasonOf(game)).toLocaleString()}</td>
       <td class="num">${suggestedPrice(game, player).toLocaleString()}</td>
       <td class="price-cell"><input type="number" class="compact" min="1" max="9007199254740991" step="1" value="${suggestedPrice(game, player)}" data-club-price="${esc(player.id)}" ${disabledReason ? 'disabled' : ''}><button class="btn small" data-action="club-list" data-player="${esc(player.id)}" ${disabledReason ? `disabled title="${esc(disabledReason)}"` : ''}>系统兜底</button></td>
     </tr>`
@@ -341,6 +341,7 @@ function marketTab(): string {
 
 function auctionTab(): string {
   const economy = economyOf(game)
+  const seasonIdx = valuationSeasonOf(game)
   const me = onlineState.user?.id ?? ''
   const { totalCost: committed, spentAfter } = auctionReservation(game, marketState.auctions, me)
   const boardTransfer = isBoardBudgetActive(game) ? Math.max(0, game.board!.current!.transferBudget) : 0
@@ -357,7 +358,7 @@ function auctionTab(): string {
     const hasBids = auction.bids.length > 0
     const lead = hasBids ? leadingBid(auction) : null
     const mine = lead?.accountId === me
-    const next = minimumBid(player, auction)
+    const next = minimumBid(player, auction, seasonIdx)
     const left = auction.endsAt - serverNow()
     const myCeiling = mine && lead?.maxBid ? `（代理封顶 ${lead.maxBid.toLocaleString()}）` : ''
     const retiring = isRetiringThisSeason(game, player)
@@ -388,7 +389,7 @@ function auctionTab(): string {
     const player = marketState.pool.find((item) => item.id === auction.playerId)!
     const lead = leadingBid(auction)
     const mine = lead.accountId === me
-    const next = minimumBid(player, auction)
+    const next = minimumBid(player, auction, seasonIdx)
     const left = auction.endsAt - serverNow()
     const myCeiling = mine && lead.maxBid ? `（代理封顶 ${lead.maxBid.toLocaleString()}）` : ''
     const retiring = isRetiringThisSeason(game, player)
@@ -409,7 +410,7 @@ function auctionTab(): string {
   const agents = sortFreeAgents(
     marketState.pool
       .filter((player) => !onAuction.has(player.id) && matchesPos(player, ui.clubPos) && `${player.name} ${player.enName} ${player.country} ${traitNameOf(player.traitId)} ${traitEffectText(player.traitId)}`.toLowerCase().includes(query))
-      .map((player) => ({ player, ca: initialDisplayCA(player), price: minimumBid(player) })),
+      .map((player) => ({ player, ca: initialDisplayCA(player), price: minimumBid(player, undefined, seasonIdx) })),
     ui.clubSort,
     ui.clubSortDir,
   )
@@ -436,7 +437,7 @@ function auctionTab(): string {
       <td class="num">${player.age ?? 24}</td>
       <td class="num strong">${caHeat(ca)}</td>
       <td>${traitLabel(player.traitId, true)}</td>
-      <td class="num">${opening.toLocaleString()}</td>
+      <td class="num">${marketValueLabel(player)}</td>
       <td class="num actions-cell">
         ${isRegular ? `<button class="btn small primary" data-action="direct-sign-free" data-player="${esc(player.id)}" ${disabledReason ? `disabled title="${esc(disabledReason)}"` : 'title="普通自由球员免竞拍等待，按底价即时入队"'}>底价直签</button>` : ''}
         <button class="btn small" data-action="auction-bid" data-player="${esc(player.id)}" data-amount="${opening}" ${disabledReason ? `disabled title="${esc(disabledReason)}"` : ''}>${isRegular ? '竞拍' : '出价竞拍'}</button>
@@ -504,7 +505,7 @@ function freeTab(): string {
       <td class="num">${player.age ?? 24}</td>
       <td class="num strong">${caHeat(ca)}</td>
       <td>${traitLabel(player.traitId, true)}</td>
-      <td class="num">${price.toLocaleString()}</td>
+      <td class="num">${marketValueLabel(player)}</td>
       <td class="num">${!available
         ? '<span class="muted small">未挂牌</span>'
         : retiring

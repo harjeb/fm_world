@@ -8,6 +8,8 @@ export function preserveYouthState(previous: GameState, incoming: GameState, now
     ...previous.freeStars, ...(previous.reserveStars ?? []), ...previous.aiTeams.flatMap(t => t.players),
     ...(previous.market?.listings.map(l => l.player) ?? []),
     ...(previous.youth?.members.map(m => m.player) ?? []),
+    ...(previous.youth?.scoutReport?.candidates.map(m => m.player) ?? []),
+    ...(previous.youth?.scoutInvestigation?.retained ? [previous.youth.scoutInvestigation.retained.player] : []),
     ...(previous.youth?.intake.candidates.map(m => m.player) ?? []), ...previous.roster,
   ].map(p => [p.id, p]))
   const rosterIds = new Set(previous.roster.map(p => p.id))

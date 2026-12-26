@@ -9,6 +9,27 @@
 .youth-ratings > div { display: flex; flex-direction: column; gap: 9px; }
 .youth-rating-label { color: var(--muted, var(--text-3)); font-size: 12px; }
 .youth-ratings .rating-stars { font-size: 20px; }
+.youth-potential-range {
+  --known-star: #e6b856;
+  --unknown-star: #3b4350;
+  --unknown-edge: #c8a565;
+  align-self: flex-start;
+  cursor: help;
+}
+.rating-star--unknown, .rating-star--gold-unknown, .rating-star--unknown-outline {
+  color: var(--unknown-star);
+  -webkit-text-stroke: 0.85px var(--unknown-edge);
+}
+.rating-star--outline { color: transparent; -webkit-text-stroke: 0.8px #697583; }
+.rating-star--gold-unknown { --left-star: var(--known-star); --right-star: var(--unknown-star); }
+.rating-star--unknown-outline { --left-star: var(--unknown-star); --right-star: transparent; }
+.rating-star--gold-unknown, .rating-star--unknown-outline {
+  color: transparent;
+  background: linear-gradient(90deg, var(--left-star) 50%, var(--right-star) 50%);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+:root[data-theme="light"] .youth-potential-range { --known-star: #d97706; --unknown-edge: #675433; }
 @media (max-width: 360px) {
   .youth-ratings { gap: 8px; }
   .youth-ratings .rating-stars { font-size: 17px; }

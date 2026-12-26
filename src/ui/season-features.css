@@ -285,3 +285,50 @@
   .scout-kpis.is-three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .scout-foot .btn { width: 100%; }
 }
+
+/* S7 宿敌与德比战 */
+.derby-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #ffb86c;
+  background: color-mix(in srgb, #f97316 14%, var(--panel-2));
+  border: 1px solid color-mix(in srgb, #f97316 42%, var(--line));
+  letter-spacing: .02em;
+}
+.derby-badge.is-sm { padding: 1px 6px; font-size: 11px; }
+.derby-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, #f97316 36%, var(--line));
+  border-left: 3px solid #f97316;
+  background: color-mix(in srgb, #f97316 8%, var(--panel-2));
+}
+.derby-banner-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.derby-banner-perks { font-size: 11.5px; color: var(--text-2); }
+.scout-dossier.is-derby { border-color: color-mix(in srgb, #f97316 32%, var(--line)); }
+
+/* S7 顶级财团入驻徽记 */
+.tycoon-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  vertical-align: middle;
+  color: #f6c945;
+  background: color-mix(in srgb, #f6c945 14%, var(--panel-2));
+  border: 1px solid color-mix(in srgb, #f6c945 45%, var(--line));
+}

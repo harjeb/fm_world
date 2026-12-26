@@ -111,6 +111,9 @@ export function publicClubFor(world: WorldState | undefined, id: string): WorldP
     ? game.roster
     : deferred ? [] : localTeam?.players ?? world?.transferTeams?.[id]?.players ?? (world ? ownerlessTeamsNow(world)[id]?.players : undefined) ?? []
   const ownHallOfFame = id === PLAYER_TEAM_ID ? publicHallOfFameOf(game) : undefined
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const rawTycoon = id === PLAYER_TEAM_ID ? undefined : (world?.tycoons?.[id] ?? game.aiClubs?.[id]?.tycoon)
+  const activeTycoon = rawTycoon && seasonIndex >= rawTycoon.startedSeason && seasonIndex <= rawTycoon.expiresSeason ? rawTycoon : undefined
   return {
     id,
     name: id === PLAYER_TEAM_ID ? game.clubName : club.name,
@@ -120,6 +123,7 @@ export function publicClubFor(world: WorldState | undefined, id: string): WorldP
     conference: club.conference,
     formationId: club.formationId,
     ...(deferred ? { rosterDeferred: true as const } : {}),
+    ...(activeTycoon ? { tycoon: activeTycoon } : {}),
     facilities: id === PLAYER_TEAM_ID ? undefined : publicFacilityStages(game.aiClubs?.[id]?.economy),
     aiAchievements: id === PLAYER_TEAM_ID ? undefined : unlockedAIAchievementTitles(game.aiClubs?.[id]),
     ...(ownHallOfFame ? { hallOfFame: ownHallOfFame } : {}),
@@ -246,7 +250,10 @@ export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | nul
   const hofSection = hof && (hof.entries.length > 0 || hof.retiredNumbers.length > 0)
     ? publicHallOfFamePanel(hof, look, previewId)
     : ''
-  return `${coach}${panel(`${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own, look)}${humanMark(club.id, !!club.managed, !!club.aiTakeover)}${manager ? ` ${superAiTag('超级AI 执教', club.id)}` : club.aiTakeover ? ` ${tag('AI 接管中', 'gold')}` : ''}${legendMeta ? ` ${tag(`传奇杯 CA ${legendMeta.targetCa}`, 'gold')}` : ''} · 球员名单`, `${badge || appearance ? identity : ''}<p class="hint">${subtitle}</p>
+  const tycoonNotice = !club.managed && club.tycoon
+    ? `<p class="hint">${tag('顶级财团注资中', 'gold')} <b>${esc(club.tycoon.sponsorName)}</b> 每季注资 ${Math.round(club.tycoon.grantAmount / 10_000).toLocaleString()} 万金币（资助至 S${club.tycoon.expiresSeason} 末，仍受 FFP 薪资帽约束）。</p>`
+    : ''
+  return `${coach}${panel(`${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own, look)}${humanMark(club.id, !!club.managed, !!club.aiTakeover)}${manager ? ` ${superAiTag('超级AI 执教', club.id)}` : club.aiTakeover ? ` ${tag('AI 接管中', 'gold')}` : ''}${legendMeta ? ` ${tag(`传奇杯 CA ${legendMeta.targetCa}`, 'gold')}` : ''} · 球员名单`, `${badge || appearance ? identity : ''}<p class="hint">${subtitle}</p>${tycoonNotice}
     ${manager ? `<section class="super-ai-dossier">
       <header>${superAiMark('lg', club.id)}<strong>${esc(manager.label)}</strong>${tag(esc(STYLES_REV3[manager.style].name), 'info')}${tag(esc(MATCH_PLANS[manager.plan].name))}</header>
       <p><b>战术偏好</b><span>${fmRich(manager.tactics)}</span></p>

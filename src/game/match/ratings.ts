@@ -163,6 +163,10 @@ export class MatchRatings {
     const bondedMain = player.coachBond === true && isMainAttr(key, gk)
     let value = effectiveAttr(player.attrs, ratio, player.detailedPosition ? detailedPositionValue(player, player.detailedPosition) : player.positions[player.position], key, gk)
     if (bondedMain) value *= COACH_BOND_ATTR_MULTIPLIER
+    const awayComposure = player.side === 'away' ? this.teamOf('away')?.awayComposureBonus ?? 0 : 0
+    if (awayComposure > 0 && (key === 'composure' || key === 'decisions' || key === 'teamwork')) {
+      value *= 1 + awayComposure
+    }
     if (player.satisfaction) value *= satisfactionAttrMultiplier(player.satisfaction)
     if (player.side === 'home') {
       const homeTeam = this.stateOf().teams[0]

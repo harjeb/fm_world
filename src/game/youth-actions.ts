@@ -1,7 +1,8 @@
 import type { GameState, Player } from './types.ts'
 import { DETAILED_POSITIONS, type DETAILED_POSITION_LABELS } from './detailed-positions.ts'
 import { seasonEndAt } from './calendar.ts'
-import { S4_YOUTH_COMPENSATION_ID, isYouthTrainee, refreshYouthIntake, settleYouth, validYouthPlan, youthPlayer, YOUTH_CAPACITY, YOUTH_INTAKE_KEEP, YOUTH_WAGE, YOUTH_WEEK_MS, type YouthPlan } from './youth.ts'
+import { isYouthRegionUnlocked } from './youth-regions.ts'
+import { S4_YOUTH_COMPENSATION_ID, isYouthTrainee, refreshYouthIntake, settleYouth, validYouthPlan, youthPlayer, YOUTH_CAPACITY, YOUTH_INTAKE_KEEP, YOUTH_INVESTIGATION_MS, YOUTH_WAGE, YOUTH_WEEK_MS, type YouthPlan } from './youth.ts'
 import { SQUAD_LIMIT } from './market.ts'
 import { MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { sanitizeAutoSubPlan } from './match/management.ts'
@@ -16,7 +17,7 @@ import { legendCupRosterNames } from './data/legend-cup-teams.ts'
 import { PEAK_STAGES } from './data/peak-stages.generated.ts'
 import { worldTransferTeams } from './world.ts'
 
-export type YouthAction = { action: 'plan' | 'recruit_position' | 'refresh_intake' | 'sign' | 'call_up' | 'return' | 'promote' | 'release' | 'rename' | 'buy_guidance'; playerId?: string; name?: string; plan?: YouthPlan; position?: keyof typeof DETAILED_POSITION_LABELS; guidanceId?: YouthGuidanceId; ticketOnly?: boolean }
+export type YouthAction = { action: 'plan' | 'recruit_position' | 'refresh_intake' | 'investigate' | 'end_investigation' | 'sign' | 'call_up' | 'return' | 'promote' | 'release' | 'rename' | 'buy_guidance'; playerId?: string; name?: string; plan?: YouthPlan; position?: keyof typeof DETAILED_POSITION_LABELS; guidanceId?: YouthGuidanceId; ticketOnly?: boolean }
 export type YouthOutcome = { ok: boolean; error?: string }
 const fail = (error: string): YouthOutcome => ({ ok: false, error })
 
@@ -54,6 +55,8 @@ export function* clubPlayersForYouthNaming(game: Pick<GameState, 'roster' | 'you
   yield* game.roster
   if (!game.youth) return
   for (const member of game.youth.members) yield member.player
+  for (const candidate of game.youth.scoutReport?.candidates ?? []) yield candidate.player
+  if (game.youth.scoutInvestigation?.retained) yield game.youth.scoutInvestigation.retained.player
   for (const candidate of game.youth.intake.candidates) {
     if (!game.youth.intake.signed.includes(candidate.player.id)) yield candidate.player
   }
@@ -79,7 +82,7 @@ export function applyYouthAction(game: GameState, raw: unknown, now = Date.now()
     if (body.ticketOnly === true && (body.guidanceId !== 'elite' || (game.youthEliteGuidanceTickets ?? 0) <= 0)) return fail('没有免费青训特级指导券')
     return buyYouthGuidance(game, body.guidanceId, body.playerId, now)
   }
-  if (!['plan', 'recruit_position', 'refresh_intake', 'sign', 'call_up', 'return', 'promote', 'release', 'rename'].includes(body.action)) return fail('不支持的青训操作')
+  if (!['plan', 'recruit_position', 'refresh_intake', 'investigate', 'end_investigation', 'sign', 'call_up', 'return', 'promote', 'release', 'rename'].includes(body.action)) return fail('不支持的青训操作')
   settleYouth(game, now)
   const youth = game.youth!
   if (body.action === 'refresh_intake') {
@@ -95,19 +98,42 @@ export function applyYouthAction(game: GameState, raw: unknown, now = Date.now()
     return { ok: true }
   }
   if (typeof body.playerId !== 'string' || !body.playerId) return fail('请选择青训球员')
+  const report = isYouthRegionUnlocked(game.world?.seasonIndex ?? game.season.index) ? youth.scoutReport : undefined
+  const investigation = report && youth.scoutInvestigation
+  if (body.action === 'investigate') {
+    if (investigation) return fail('请先签入或放弃正在调查的球员')
+    if (!report?.candidates.some(m => m.player.id === body.playerId)) return fail('请选择本期报告中的球员')
+    youth.scoutInvestigation = { playerId: body.playerId, period: report.period, readyAt: now + YOUTH_INVESTIGATION_MS }
+    return { ok: true }
+  }
+  if (body.action === 'end_investigation') {
+    if (investigation?.playerId !== body.playerId) return fail('未找到对应的调查')
+    delete youth.scoutInvestigation
+    return { ok: true }
+  }
   if (body.action === 'sign') {
     if (youth.intake.signed.includes(body.playerId)) return fail('已经签下这名青年')
-    const candidate = youth.intake.candidates.find(c => c.player.id === body.playerId)
+    const retained = investigation?.retained?.player.id === body.playerId ? investigation.retained : undefined
+    const prospect = retained ?? report?.candidates.find(c => c.player.id === body.playerId)
+    const candidate = prospect ?? youth.intake.candidates.find(c => c.player.id === body.playerId)
     if (!candidate) return fail('候选人不存在或本期招募已结束')
     const isS4Compensation = candidate.compensationId === S4_YOUTH_COMPENSATION_ID
-    if (!isS4Compensation && youth.intake.signed.length >= YOUTH_INTAKE_KEEP) return fail('本期签约名额已用完')
+    if (!prospect && !isS4Compensation && youth.intake.signed.length >= YOUTH_INTAKE_KEEP) return fail('本期签约名额已用完')
     if (youth.members.length >= YOUTH_CAPACITY) return fail('青训营已满，请先提拔或解约')
     const member = structuredClone(candidate)
     member.enrolledAt = member.settledAt = now
     member.plans = [{ at: now, plan: { ...member.plan } }]
     member.player.recoveryAt = now
     member.player.youthOrigin = { ...member.player.youthOrigin, club: game.clubName, enrolledAt: now, transferAfter: now + YOUTH_WEEK_MS, attrBalanceVersion: 1 }
-    if (isS4Compensation) {
+    if (prospect && report) {
+      member.joinedSeason = game.season.index
+      member.endsAt = Math.max(now, seasonEndAt(game.season.startedAt, game.season.clockShift ?? 0)) + (18 - member.initialAge) * YOUTH_WEEK_MS
+      if (retained || investigation?.period === report.period) delete youth.scoutInvestigation
+      if (!retained) {
+        report.signedName = member.player.name
+        report.candidates = []
+      }
+    } else if (isS4Compensation) {
       member.joinedSeason = game.season.index
       // 18 岁只培养至签入当季结束。若赛季延迟切换，仍留一个非零周期完成结业。
       member.endsAt = Math.max(now + 1, seasonEndAt(game.season.startedAt, game.season.clockShift ?? 0))
@@ -161,6 +187,10 @@ export function applyYouthAction(game: GameState, raw: unknown, now = Date.now()
     if (body.action === 'promote') {
       if (customName !== undefined) rename(customName)
       player.youthOrigin!.promotedAt = now
+      if (player.youthOrigin!.talentCohort && (player.age ?? 0) >= 16 && (player.age ?? 0) <= 19 && member.ceiling <= 220) {
+        player.youthOrigin!.talentSeason = game.season.index
+        player.youthOrigin!.talentWindow = game.season.round <= 19 ? 1 : 2
+      }
       player.youthOrigin!.transferAfter = Math.max(player.youthOrigin!.transferAfter, now + YOUTH_WEEK_MS)
       player.youthOrigin!.development = {
         targetCa: member.ceiling,

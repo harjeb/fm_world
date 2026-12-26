@@ -133,4 +133,31 @@ describe('新赛季图文功能介绍（Season Intro Showcase）', () => {
     expect(lastHtml).toContain('data-club-tab="ffp"')
     expect(lastHtml).toContain('开启第 5 赛季')
   })
+
+  it('S7 新赛季图文介绍仅在第 7 赛季触发，包含 7 张幻灯片且不剧透 S8/S9 后续内容或隐藏公式', () => {
+    const game = createWorldGame(504)
+    game.season.index = 7
+    if (game.world) game.world.seasonIndex = 7
+    setGame(game)
+
+    const intro = seasonIntroForGame(game)
+    expect(intro).not.toBeNull()
+    expect(intro!.seasonIndex).toBe(7)
+    expect(intro!.slides).toHaveLength(7)
+    expect(intro!.slides.map((s) => s.id)).toContain('age-valuation')
+    expect(renderTopbar()).toContain('S7 新玩法')
+
+    const serialized = JSON.stringify(intro)
+    expect(serialized).not.toContain('体能与恢复科学馆')
+    expect(serialized).not.toContain('定位球战术专精馆')
+    expect(serialized).not.toContain('1310')
+    expect(serialized).not.toContain('1490')
+
+    ui.seasonIntroSeason = 7
+    ui.seasonIntroSlide = 1
+    const staffHtml = renderSeasonIntroOverlay()
+    expect(staffHtml).toContain('02 / 07')
+    expect(staffHtml).toContain('data-club-tab="staff"')
+    expect(staffHtml).toContain('staff-assistant_coach.webp')
+  })
 })
