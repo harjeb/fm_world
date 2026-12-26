@@ -5,9 +5,21 @@ import { clubLook, crest, emptyState, humanMark, panel, styledClubName } from '.
 import { esc } from './format.ts'
 import { game, ui } from './state.ts'
 
+/** 查找球员当前实际效力球队 ID（优先当前本队/AI 名册与全服球星归属，避免转会后榜单仍显示旧队）。 */
+export function currentPlayerClubId(playerId: string): string | undefined {
+  if (game.roster.some((p) => p.id === playerId)) return PLAYER_TEAM_ID
+  for (const team of game.aiTeams) {
+    if (team.players?.some((p) => p.id === playerId)) return team.id
+  }
+  for (const club of game.world?.clubs ?? []) {
+    if (club.starPlayerIds?.includes(playerId)) return club.id
+  }
+  return undefined
+}
+
 /** 射手榜 / 助攻榜的一行。 */
 function leaderRows(division: { fixtures: Fixture[] }, kind: 'goals' | 'assists', limit: number): string {
-  const rows = divisionLeaders(division, kind, limit)
+  const rows = divisionLeaders(division, kind, limit, currentPlayerClubId)
   if (!rows.length) return emptyState(kind === 'goals' ? '还没有人进球。' : '还没有助攻记录。')
   return `<div class="rows leader-rows">${rows.map((row, index) => {
     const look = clubLook(row.teamId)

@@ -53,6 +53,17 @@ describe('球员数据与射手榜', () => {
     const other = scorers.find((row) => row.teamId !== 'player')!
     const totals = fixtureTotals(game, other.playerId)
     expect(totals.goals).toBe(other.goals)
+
+    // 中途转会：第 1 轮为旧队进球、第 2 轮为新队进球时，榜单合并进球并展示最新/当前效力球队
+    const synthetic = {
+      fixtures: [
+        { round: 1, played: true, homeId: 'club_old', awayId: 'club_x', scorers: [{ playerId: 'p_move', name: '伊布', teamId: 'club_old', goals: 4 }], assisters: [{ playerId: 'p_move', name: '伊布', teamId: 'club_old', assists: 2 }] },
+        { round: 2, played: true, homeId: 'club_new', awayId: 'club_y', scorers: [{ playerId: 'p_move', name: '伊布', teamId: 'club_new', goals: 3 }], assisters: [{ playerId: 'p_move', name: '伊布', teamId: 'club_new', assists: 1 }] },
+      ] as unknown as import('../src/game/types.ts').Fixture[],
+    }
+    expect(divisionLeaders(synthetic, 'goals', 5)[0]).toMatchObject({ playerId: 'p_move', teamId: 'club_new', goals: 7 })
+    expect(divisionLeaders(synthetic, 'assists', 5)[0]).toMatchObject({ playerId: 'p_move', teamId: 'club_new', assists: 3 })
+    expect(divisionLeaders(synthetic, 'goals', 5, (id) => (id === 'p_move' ? 'club_live' : undefined))[0]).toMatchObject({ playerId: 'p_move', teamId: 'club_live', goals: 7 })
   })
 
   it('赛季推进后本赛季数据归零，生涯继续累计', () => {

@@ -6,6 +6,7 @@ import { d1PromotionRuleDescription, postseasonScheduleInfo, promotionCupFormatS
 import { LEGEND_CUP_META, legendCupMetaById } from '../game/data/legend-cup-teams.ts'
 import { SEASON_CUP_REWARDS } from '../game/data/season-cup-rewards.ts'
 import { seasonCupLeaders, type CupLeaderKind } from '../game/season-cup-stats.ts'
+import { currentPlayerClubId } from './leaderboard.ts'
 import { CUP_DEFS } from '../game/data/cup-config.ts'
 import { buildSeasonCupBracket, type CupBracketNode } from './season-cup-bracket.ts'
 import { assetUrl, bookTitle, clubName, cupFixturePair, emptyState, ownName, pageHead, panel, tag, trophyImage } from './components.ts'
@@ -146,7 +147,7 @@ function bracketPanel(game: GameState, cup: SeasonCup, ownId: string, drawSeed: 
   return panel(heading, body, { flush: true })
 }
 function leaderPanel(cup: SeasonCup, ownId: string, kind: CupLeaderKind, title: string, unit: string): string {
-  const leaders = seasonCupLeaders(cup, kind, 10)
+  const leaders = seasonCupLeaders(cup, kind, 10, currentPlayerClubId)
   const body = leaders.length ? `<div class="rows leader-rows">${leaders.map((row, index) => `<div class="row-line"><span class="rank-no">${index + 1}</span><span class="leader-name"><button class="name-btn" data-club-player="${esc(row.playerId)}" data-club="${esc(displayId(row.teamId, ownId))}">${esc(row.name)}</button></span><span class="sc-leader-club">${clubName(displayId(row.teamId, ownId), 14)}</span><b class="num strong">${row.value}</b></div>`).join('')}</div>` : emptyState('暂无已公布数据。')
   return panel(title, body, { flush: true, aside: `<span class="muted small">${esc(unit)}</span>` })
 }

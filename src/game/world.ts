@@ -1461,25 +1461,54 @@ export function abstractTally(
 }
 
 /** 一个联赛的射手榜或助攻榜；只统计已经踢完的比赛。 */
-export function divisionLeaders(division: { fixtures: Fixture[] }, kind: 'goals' | 'assists', limit = 5): LeaderRow[] {
-  const rows = new Map<string, LeaderRow>()
+export function divisionLeaders(
+  division: { fixtures: Fixture[] },
+  kind: 'goals' | 'assists',
+  limit = 5,
+  currentClubOf?: (playerId: string) => string | undefined,
+): LeaderRow[] {
+  const rows = new Map<string, LeaderRow & { latestRound: number }>()
   for (const fixture of division.fixtures) {
     if (!fixture.played) continue
+    const roundNo = fixture.round ?? 0
     if (kind === 'goals') {
       for (const scorer of fixture.scorers ?? []) {
-        const row = rows.get(scorer.playerId) ?? { playerId: scorer.playerId, name: scorer.name, teamId: scorer.teamId ?? fixture.homeId, goals: 0, assists: 0 }
-        row.goals += scorer.goals
-        rows.set(scorer.playerId, row)
+        const teamId = scorer.teamId ?? fixture.homeId
+        const existing = rows.get(scorer.playerId)
+        if (!existing) {
+          rows.set(scorer.playerId, { playerId: scorer.playerId, name: scorer.name, teamId, goals: scorer.goals, assists: 0, latestRound: roundNo })
+        } else {
+          existing.goals += scorer.goals
+          if (roundNo >= existing.latestRound) {
+            existing.teamId = teamId
+            existing.name = scorer.name
+            existing.latestRound = roundNo
+          }
+        }
       }
     } else {
       for (const assister of fixture.assisters ?? []) {
-        const row = rows.get(assister.playerId) ?? { playerId: assister.playerId, name: assister.name, teamId: assister.teamId ?? fixture.homeId, goals: 0, assists: 0 }
-        row.assists += assister.assists
-        rows.set(assister.playerId, row)
+        const teamId = assister.teamId ?? fixture.homeId
+        const existing = rows.get(assister.playerId)
+        if (!existing) {
+          rows.set(assister.playerId, { playerId: assister.playerId, name: assister.name, teamId, goals: 0, assists: assister.assists, latestRound: roundNo })
+        } else {
+          existing.assists += assister.assists
+          if (roundNo >= existing.latestRound) {
+            existing.teamId = teamId
+            existing.name = assister.name
+            existing.latestRound = roundNo
+          }
+        }
       }
     }
   }
-  const list = [...rows.values()].filter((row) => (kind === 'goals' ? row.goals : row.assists) > 0)
+  const list: LeaderRow[] = [...rows.values()]
+    .filter((row) => (kind === 'goals' ? row.goals : row.assists) > 0)
+    .map(({ latestRound: _latestRound, ...row }) => {
+      const liveClub = currentClubOf?.(row.playerId)
+      return liveClub ? { ...row, teamId: liveClub } : row
+    })
   list.sort((a, b) => (kind === 'goals' ? b.goals - a.goals || b.assists - a.assists : b.assists - a.assists || b.goals - a.goals) || a.name.localeCompare(b.name, 'zh-CN'))
   return list.slice(0, limit)
 }
