@@ -16,7 +16,11 @@ import {
   type PitchCardLeaderboardSeed,
 } from '../src/game/events/pitch-cards/index.ts'
 import {
+  MATCH_PREDICTION_MIN_SEASON,
+  PREDICTION_SLOT_META,
+  PREDICTION_STAKES,
   buildPredictionLeaderboard,
+  ensurePlayerPredictions,
   isMatchPredictionUnlocked,
   refreshWorldPredictionSlates,
   settlePlayerPredictionTickets,
@@ -82,7 +86,7 @@ import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageArrears, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
 import { acceptSponsorBounty, declineSponsorBounty, ensureSponsorBountyOffers } from '../src/game/sponsor-bounty.ts'
 import { evaluateSeasonTycoonTakeovers, isTycoonActive, pruneExpiredTycoons, settleTycoonGrants, syncWorldTycoons } from '../src/game/ai-tycoon.ts'
-import { recordCupElimination } from '../src/game/rivalry.ts'
+import { recordCupElimination, resolveDerbyInfo } from '../src/game/rivalry.ts'
 import { isYouthScoutRegionId, setYouthScoutRegion } from '../src/game/youth-regions.ts'
 import { dismissClubStaff, ensureStaffMarket, hireClubStaff, isStaffRoleId, renewClubStaff, staffAwayComposureBonus, staffInjuryDurationMultiplier, staffInjuryRiskMultiplier } from '../src/game/club-staff.ts'
 import { isPositionFacilityId, positionComplexSnapshot, settlePositionComplex, startPositionWingUpgrade, unlockPositionBuilder } from '../src/game/position-complex.ts'
@@ -7424,6 +7428,89 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           await sendJson(outcome.ok ? 200 : 400, { ...outcome, revision: agentAccount.revision, game: agentState() }, true)
           return
         }
+        if (body.action === 'set_youth_scout_region') {
+          if (!isYouthScoutRegionId(body.region)) {
+            await sendJson(400, { ok: false, error: '无效的青训球探大区 region', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const staged = structuredClone(agentAccount.game)
+          const outcome = setYouthScoutRegion(staged, body.region)
+          if (!outcome.ok) {
+            await sendJson(400, { ...outcome, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          if (outcome.cost > 0) {
+            const reserved = reservedAuctionFunds(agentAccount)
+            if (economyOf(staged).balance < reserved) {
+              await sendJson(400, { ok: false, error: `可用余额不足（当前有 ${reserved.toLocaleString()} 金币正被市场竞拍占用）`, revision: agentAccount.revision, game: agentState() }, true)
+              return
+            }
+          }
+          agentAccount.game = staged
+          accountSync.delete(agentAccount)
+          agentAccount.revision++
+          agentAccount.lastUserRevision = agentAccount.revision
+          markYouthChanged(agentAccount)
+          agentAccount.updatedAt = now()
+          pendingAccountCommits.set(agentAccount.id, Symbol('youth-scout-region-agent'))
+          persistAccount(agentAccount)
+          if (!await confirmAccountCommit(agentAccount)) return json(res, 503, { error: '青训大区切换保存尚未确认，请刷新检查' })
+          broadcast(agentAccount)
+          await sendJson(200, { ok: true, result: outcome, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'club_staff_action') {
+          const staffAction = typeof body.staffAction === 'string' ? body.staffAction : typeof body.op === 'string' ? body.op : ''
+          const staged = structuredClone(agentAccount.game)
+          let outcome: { ok: true; cost?: number; buyout?: number; staff?: unknown } | { ok: false; error: string }
+          if (staffAction === 'hire') {
+            const candidateId = typeof body.candidateId === 'string' ? body.candidateId : ''
+            if (!candidateId) {
+              await sendJson(400, { ok: false, error: '请提供 candidateId', revision: agentAccount.revision, game: agentState() }, true)
+              return
+            }
+            ensureStaffMarket(staged)
+            outcome = hireClubStaff(staged, candidateId)
+          } else if (staffAction === 'renew') {
+            if (!isStaffRoleId(body.role)) {
+              await sendJson(400, { ok: false, error: '无效的教练组席位 role', revision: agentAccount.revision, game: agentState() }, true)
+              return
+            }
+            outcome = renewClubStaff(staged, body.role)
+          } else if (staffAction === 'dismiss') {
+            if (!isStaffRoleId(body.role)) {
+              await sendJson(400, { ok: false, error: '无效的教练组席位 role', revision: agentAccount.revision, game: agentState() }, true)
+              return
+            }
+            outcome = dismissClubStaff(staged, body.role)
+          } else {
+            await sendJson(400, { ok: false, error: 'staffAction 仅支持 hire / renew / dismiss', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          if (!outcome.ok) {
+            await sendJson(400, { ...outcome, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const spend = (outcome.cost ?? 0) + (outcome.buyout ?? 0)
+          if (spend > 0) {
+            const reserved = reservedAuctionFunds(agentAccount)
+            if (economyOf(staged).balance < reserved) {
+              await sendJson(400, { ok: false, error: `可用余额不足（当前有 ${reserved.toLocaleString()} 金币正被市场竞拍占用）`, revision: agentAccount.revision, game: agentState() }, true)
+              return
+            }
+          }
+          agentAccount.game = staged
+          accountSync.delete(agentAccount)
+          agentAccount.revision++
+          agentAccount.lastUserRevision = agentAccount.revision
+          agentAccount.updatedAt = now()
+          pendingAccountCommits.set(agentAccount.id, Symbol('club-staff-agent'))
+          persistAccount(agentAccount)
+          if (!await confirmAccountCommit(agentAccount)) return json(res, 503, { error: '教练组操作保存尚未确认，请刷新检查' })
+          broadcast(agentAccount)
+          await sendJson(200, { ok: true, result: outcome, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
         if (body.action === 'buy_free_agent') return json(res, 400, { error: '联机时自由球星请走竞拍（bid_free_agent / proxy_bid_free_agent），普通自由球员可走 direct_sign_free_agent 直签' })
         if (body.action === 'bid_free_agent') {
           const bid = bidFor(agentAccount, body.playerId, body.amount)
@@ -7478,7 +7565,93 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             return
           }
           advanceAllMatches()
-          await sendJson(200, { ok: true, result: publicWorldClub(club, true), revision: agentAccount.revision, game: agentState() }, true)
+          const derby = resolveDerbyInfo(agentAccount.game, club.id)
+          await sendJson(200, { ok: true, result: { ...publicWorldClub(club, true), ...(derby ? { derby } : {}) }, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'get_match_predictions') {
+          const t = now()
+          refreshPredictions()
+          const seasonIdx = sharedWorld.world.seasonIndex
+          const slates: DailyPredictionSlate[] = (sharedWorld.predictions ?? [])
+            .filter((s) => s.seasonIndex === seasonIdx)
+            .slice(-8)
+          const leaderboard = predictionLeaderboardFor(agentAccount.id, t)
+          const eco = economyOf(agentAccount.game)
+          const freeOnlyReasons: string[] = []
+          if ((eco.wageArrears ?? 0) > 0) freeOnlyReasons.push('存在欠薪')
+          if ((eco.ffpTaxArrears ?? 0) > 0) freeOnlyReasons.push('存在 FFP 欠税')
+          if ((eco.transferDebtArrears ?? 0) > 0) freeOnlyReasons.push('存在转会分期欠款')
+          const pred = ensurePlayerPredictions(agentAccount.game)
+          await sendJson(200, {
+            ok: true,
+            result: {
+              unlocked: isMatchPredictionUnlocked(seasonIdx),
+              minSeason: MATCH_PREDICTION_MIN_SEASON,
+              stakes: [...PREDICTION_STAKES],
+              slots: PREDICTION_SLOT_META,
+              freeOnly: freeOnlyReasons.length > 0,
+              freeOnlyReason: freeOnlyReasons.length > 0 ? `${freeOnlyReasons.join('、')}，仅可使用免费档` : null,
+              slates,
+              tickets: pred.tickets.slice(-16),
+              stats: {
+                totalPicks: pred.stats.totalPicks,
+                outcomeHits: pred.stats.outcomeHits,
+                goalsHits: pred.stats.goalsHits,
+                threeOfThreeCount: pred.stats.threeOfThreeCount,
+                perfectSweepCount: pred.stats.perfectSweepCount,
+                currentFullStreak: pred.stats.currentFullStreak,
+                bestFullStreak: pred.stats.bestFullStreak,
+              },
+              leaderboard,
+            },
+            revision: agentAccount.revision,
+            game: agentState(),
+          }, true)
+          return
+        }
+        if (body.action === 'submit_match_prediction') {
+          const t = now()
+          refreshPredictions()
+          const slateId = typeof body.slateId === 'string' ? body.slateId : ''
+          const slate = (sharedWorld.predictions ?? []).find((s) => s.slateId === slateId && s.seasonIndex === sharedWorld.world.seasonIndex)
+          if (!slate) {
+            await sendJson(400, { ok: false, error: '未找到对应期次的赛事预测题目，请先调用 get_match_predictions 刷新', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const picks = Array.isArray(body.picks) ? (body.picks as PlayerPredictionPick[]) : []
+          const staged = structuredClone(agentAccount.game)
+          const outcome = validateAndSubmitPredictionTicket(staged, slate, picks, t)
+          if (!outcome.ok) {
+            await sendJson(400, { ok: false, error: outcome.error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          if (outcome.deltaGold > 0) {
+            const reserved = reservedAuctionFunds(agentAccount)
+            if (economyOf(staged).balance < reserved) {
+              await sendJson(400, { ok: false, error: `可用余额不足（当前有 ${reserved.toLocaleString()} 金币正被市场竞拍占用，可改选免费档或低档）`, revision: agentAccount.revision, game: agentState() }, true)
+              return
+            }
+          }
+          agentAccount.game = staged
+          accountSync.delete(agentAccount)
+          agentAccount.revision++
+          agentAccount.lastUserRevision = agentAccount.revision
+          agentAccount.updatedAt = t
+          pendingAccountCommits.set(agentAccount.id, Symbol('predictions-agent-commit'))
+          persistAccount(agentAccount)
+          if (!await confirmAccountCommit(agentAccount)) return json(res, 503, { error: '预测提交保存尚未确认，请刷新检查' })
+          broadcast(agentAccount)
+          const slates = (sharedWorld.predictions ?? [])
+            .filter((s) => s.seasonIndex === sharedWorld.world.seasonIndex)
+            .slice(-8)
+          const leaderboard = predictionLeaderboardFor(agentAccount.id, t)
+          await sendJson(200, {
+            ok: true,
+            result: { ok: true, ticket: outcome.ticket, deltaGold: outcome.deltaGold, slates, leaderboard },
+            revision: agentAccount.revision,
+            game: agentState(),
+          }, true)
           return
         }
         if (body.action === 'get_classic_cup') {
@@ -8043,7 +8216,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           outcome = applyAgentAction(body.action === 'preview_signing' ? transferSnapshot(agentAccount) : agentAccount.game, body, now(), agentOptions)
         }
         if (outcome.ok) commitAiSignings(previousRoster, previousTeams, agentAccount.game)
-        if (outcome.ok && !['get_player', 'get_match', 'get_pve', 'preview_training', 'preview_signing', 'get_scout_reports', 'get_player_satisfaction', 'get_world_club', 'get_classic_cup', 'get_pitch_cards_leaderboard', 'get_pitch_cards_catalog'].includes(String(body.action))) {
+        if (outcome.ok && !['get_player', 'get_match', 'get_pve', 'preview_training', 'preview_signing', 'get_scout_reports', 'get_player_satisfaction', 'get_world_club', 'get_classic_cup', 'get_pitch_cards_leaderboard', 'get_pitch_cards_catalog', 'get_match_predictions'].includes(String(body.action))) {
           publishClub(agentAccount)
           agentAccount.revision++
           const leagueOnly = agentAccount.game.activeMatch?.context.isLeague && ['start_league', 'set_match_tactics', 'set_match_auto_subs', 'substitute'].includes(String(body.action))

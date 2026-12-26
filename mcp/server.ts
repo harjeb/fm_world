@@ -414,7 +414,7 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     offerId: z.string().min(1),
   }, (args) => action('offer_bidwar', args))
 
-  register('counter_offer', '对 AI 进价发起反报价还盘', '对收到的 AI pending 报价还盘（最多 2 轮，可附带分期与二次利润分成）。AI 在其心理上限（真球星 ≤1.20x / 非球星 ≤1.00x）内即时决定成交、折中还盘或撤回报价。', {
+  register('counter_offer', '对 AI 进价发起反报价还盘', '对收到的 AI 纯现金 pending 报价还盘（最多 2 轮，可附带分期与二次利润分成；含 swapPlayer 的「球员互换 + 现金」报价不可还盘，请直接接受或拒绝）。AI 在其心理上限（真球星 ≤1.20x / 非球星 ≤1.00x，财团入驻期可略高）内即时决定成交、折中还盘或撤回报价。', {
     offerId: z.string().min(1),
     structured: structuredOfferSchema,
   }, (args) => action('counter_offer', args))
@@ -458,7 +458,7 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
 
   register('board_extra_budget', '向董事会申请临时转会追加预算', '第 2 赛季起若董事会信任度达标（≥70）、无 FFP/转会分期欠款且余额满足健康门槛，每赛季可申请 1 次额外转会预算。', {}, () => action('board_extra_budget', {}))
 
-  register('respond_offer', '回复报价', 'AI 俱乐部给你球员的报价（state.transferOffers 里 status 为 pending 的）：accept=true 接受（球员转走、钱到账），false 拒绝（可传 markNotForSale=true 顺手设为非卖品）。拒绝或过期后该球员 48 小时内不再收到任何 AI 报价、同家 AI 本赛季不再重复询价；仅超高价报价（high=true，轮换/替补 ≥ 1.6 倍、主力 ≥ 1.8 倍身价）被拒球员会短暂不满 4 小时，期间精力恢复降至 50%。', {
+  register('respond_offer', '回复报价', '回复 AI 俱乐部给你球员的报价（state.transferOffers 里 status 为 pending 的，含纯现金报价与含 swapPlayer 的「冗余球员 + 现金补差」互换报价）：accept=true 接受（纯现金为球员转走、钱到账；互换报价为双方原子互换并结算现金差额），false 拒绝（可传 markNotForSale=true 顺手设为非卖品）。拒绝或过期后该球员 48 小时内不再收到任何 AI 报价、同家 AI 本赛季不再重复询价；仅超高价报价（high=true，合计估值轮换/替补 ≥ 1.6 倍、主力 ≥ 1.8 倍身价）被拒球员会短暂不满 4 小时，期间精力恢复降至 50%。', {
     offerId: z.string().min(1),
     accept: z.boolean(),
     markNotForSale: z.boolean().optional().describe('拒绝时顺手将该球员设为非卖品（AI 不再对其报价）'),
@@ -655,6 +655,33 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
   register('get_pitch_cards_leaderboard', '查看 S6 绿茵牌局全服天梯排行榜', '只读。返回当前赛季全服所有真实玩家的绿茵牌局天梯排名（含总人数、已参战人数、己方排名 myRank 与全员 entries）。', {}, () => action('get_pitch_cards_leaderboard'))
 
   register('get_pitch_cards_catalog', '查看 S6 绿茵牌局全卡牌图鉴与规则', '只读。返回全部卡牌的费用、基础战力、效果标签、稀有度、携带上限、合成/分解牌尘与抽卡概率，便于构筑卡组与决策出牌。', {}, () => action('get_pitch_cards_catalog'))
+
+  register('get_match_predictions', '查看 S7 每日赛事预测盘口与全服神预测榜', '只读。S7 起开放每日两期（白昼 14:00 / 夜场 22:00）纯 AI 焦点战竞猜。返回近期盘口 slates（含场次、排名、近期战绩、赔率、封盘时间 lockAt、赛前简报与已结算赛果）、己方历史预测单 tickets、统计 stats、是否因欠款仅限免费档 freeOnlyReason 及联机全服榜单 leaderboard。', {}, () => action('get_match_predictions'))
+
+  register('submit_match_prediction', '提交或修改 S7 每日赛事预测单', '在封盘前（now < slate.lockAt）为指定期次 slateId 提交或修改 1–3 场预测。每场必选胜平负 outcome（home/draw/away）、可选总进球区间 goalsBand（0-1/2-3/4+）及单场注码 stake（0 免费档 / 50000 轻注 / 150000 重注；存在欠薪/FFP 欠税/转会分期欠款时仅可使用 0 免费档）。不占 FFP 收入预扣，联机会校验市场竞拍占用资金。', {
+    slateId: z.string().min(1).describe('来自 get_match_predictions.slates[].slateId'),
+    picks: z.array(z.object({
+      matchId: z.string().min(1).describe('来自 slate.fixtures[].matchId'),
+      outcome: z.enum(['home', 'draw', 'away']).describe('胜平负预测：home 主胜 / draw 平局 / away 客胜'),
+      goalsBand: z.enum(['0-1', '2-3', '4+']).optional().describe('可选总进球区间：0-1 / 2-3 / 4+'),
+      stake: z.number().int().min(0).describe('单场金币注码：0（免费档）/ 50000（轻注）/ 150000（重注）'),
+    })).min(1).max(3),
+  }, (args) => action('submit_match_prediction', args))
+
+  register('club_staff_action', '管理 S7 俱乐部教练组（签约/续约/解约）', 'S7 起开放四大幕后教练席位（assistant_coach 首席助教 / chief_scout 球探总监 / physio_director 体能与医疗主管 / negotiation_director 谈判总监），费用直接走俱乐部现金且不占用 FFP 球员薪资帽。市场候选与在任详情见 get_state.staff。', {
+    staffAction: z.enum(['hire', 'renew', 'dismiss']).describe('hire 签约候选 / renew 续约 1 赛季 / dismiss 支付 30% 剩余年薪违约金解约'),
+    candidateId: z.string().min(1).optional().describe('staffAction=hire 时必填，来自 get_state.staff.market[].id'),
+    role: z.enum(['assistant_coach', 'chief_scout', 'physio_director', 'negotiation_director']).optional().describe('staffAction=renew 或 dismiss 时必填的席位 ID'),
+  }, (args) => action('club_staff_action', args))
+
+  register('sponsor_bounty_action', '接取或婉拒 S7 赞助商短期悬赏合约', 'S7 起在指定联赛触发轮次（第 3/9/15/21/27/33 轮）生成 2 选 1 短期赞助悬赏，达成目标赢取金币与球迷，未达标不扣现金。当前邀约与进度见 get_state.sponsorBounty。', {
+    bountyAction: z.enum(['accept', 'decline']).describe('accept 接取一份悬赏 / decline 婉拒本期邀约'),
+    offerId: z.string().min(1).optional().describe('bountyAction=accept 时必填，来自 get_state.sponsorBounty.offers[].id'),
+  }, (args) => action('sponsor_bounty_action', args))
+
+  register('set_youth_scout_region', '切换 S7 全球青训球探大区', 'S7 起可切换青训球探派驻大区（每季首次免费，同季再次切换消耗 200,000 金币），按地区球风定向影响新苗报告位置与属性/特质分布。大区目录与当前费用见 get_state.youth.scouting。', {
+    region: z.enum(['balanced', 'south_america', 'west_europe', 'north_east_europe', 'africa', 'gk_cradle']).describe('目标大区 ID：balanced / south_america / west_europe / north_east_europe / africa / gk_cradle'),
+  }, (args) => action('set_youth_scout_region', args))
 
   register('upgrade_position_complex', '扩建 S6 绿茵专项训练综合体', 'S6 起开启一座位置专项馆（st 锋线 / cb 防线 / cm 中场 / w 两翼 / gk 门将，最高 20 级）施工扩建。并发上限取决于已解锁施工队数（默认 1 支，最多 3 支），直接消耗俱乐部现金（不占普通设施预算与 FFP 工资帽），进度与费用见 get_state.economy.positionComplex。', {
     wing: z.enum(['st', 'cb', 'cm', 'w', 'gk']).describe('专项馆 ID：st 锋线 / cb 防线 / cm 中场 / w 两翼 / gk 门将'),

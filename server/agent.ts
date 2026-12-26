@@ -237,6 +237,69 @@ import { ensurePve, legendRecordOf } from '../src/game/pve.ts'
 import { isYouthTrainee, publicYouthOrigin, youthView } from '../src/game/youth.ts'
 import { YOUTH_GUIDANCE_OFFERS } from '../src/game/youth-guidance.ts'
 import { applyYouthAction } from '../src/game/youth-actions.ts'
+import {
+  YOUTH_REGION_MIN_SEASON,
+  YOUTH_REGION_SWITCH_COST,
+  YOUTH_SCOUT_REGIONS,
+  YOUTH_SCOUT_REGION_ORDER,
+  isYouthRegionUnlocked,
+  isYouthScoutRegionId,
+  setYouthScoutRegion,
+  youthRegionSwitchCost,
+} from '../src/game/youth-regions.ts'
+import {
+  CLUB_STAFF_MIN_SEASON,
+  STAFF_ROLE_META,
+  STAFF_ROLE_ORDER,
+  dismissClubStaff,
+  ensureStaffMarket,
+  hireClubStaff,
+  isClubStaffUnlocked,
+  isStaffRoleId,
+  renewClubStaff,
+  staffAwayComposureBonus,
+  staffBuyPriceMultiplier,
+  staffInjuryDurationMultiplier,
+  staffInjuryRiskMultiplier,
+  staffScoutPrecisionMultiplier,
+  staffScoutingTimeMultiplier,
+  staffSellPriceMultiplier,
+} from '../src/game/club-staff.ts'
+import {
+  SPONSOR_BOUNTY_MIN_SEASON,
+  SPONSOR_BOUNTY_TRIGGER_ROUNDS,
+  acceptSponsorBounty,
+  declineSponsorBounty,
+  ensureSponsorBountyOffers,
+  isSponsorBountyUnlocked,
+} from '../src/game/sponsor-bounty.ts'
+import {
+  RIVALRY_MIN_SEASON,
+  derbyHomeTicketBonusRate,
+  derbyWinFanBonusRate,
+  isRivalryUnlocked,
+  resolveDerbyInfo,
+  rivalryHeatLabel,
+  rivalryReasonLabel,
+} from '../src/game/rivalry.ts'
+import { isTycoonActive } from '../src/game/ai-tycoon.ts'
+import {
+  MATCH_PREDICTION_MIN_SEASON,
+  PREDICTION_SLOT_META,
+  PREDICTION_STAKES,
+  ensureOfflinePredictionSlates,
+  ensurePlayerPredictions,
+  isMatchPredictionUnlocked,
+  validateAndSubmitPredictionTicket,
+  type PlayerPredictionPick,
+} from '../src/game/events/match-prediction.ts'
+import {
+  ageValueMultiplier,
+  ageValueStage,
+  ageValueStageLabel,
+  isAgeValuationActive,
+  valuationSeasonOf,
+} from '../src/game/pricing.ts'
 import type { TrainingRequest } from '../src/game/training.ts'
 import { isOverseasCampAction, trainingDate, trainingOptions, type TrainingActivityId } from '../src/game/training-calendar.ts'
 import type { SkillBookId, SkillId } from '../src/game/types.ts'
@@ -687,8 +750,31 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     injuryUntil: injuryUntil(game, player, now),
     equippedCardId: player.equippedCardId ?? null,
     cardIds: playerCards(game, player.id).map((card) => card.id),
-    /** 动态估值（以原始 CA 为底价并结合本段效力正式赛表现）；AI 报价与挂牌建议价/上限均用这个数。 */
+    /** 动态估值（以原始 CA 为底价并结合本段效力正式赛表现；S7+ 含年龄动态加权）；AI 报价与挂牌建议价/上限均用这个数。 */
     marketValue: bestMarketValue(game, player),
+    ageValuation: (() => {
+      const seasonIdx = valuationSeasonOf(game)
+      const stage = ageValueStage(player.age, isGk)
+      return {
+        active: isAgeValuationActive(seasonIdx),
+        stage,
+        stageLabel: ageValueStageLabel(stage),
+        multiplier: ageValueMultiplier(player.age, isGk, seasonIdx),
+      }
+    })(),
+    /** S7 新秀球探公开短评标记（仅 19 岁及以下可显示「值得跟踪」，绝不泄露未觉醒隐藏上限）。 */
+    talentWatch: player.talentWatch === true && (player.age ?? 19) <= 19,
+    /** S7 已觉醒记录（仅公开已生效的主属性上限增量与隐藏上限是否提升，不泄露未觉醒目标或精确隐藏数值）。 */
+    ...(Array.isArray(player.talentGrants) && player.talentGrants.length > 0 ? {
+      talentGrants: player.talentGrants.map((g) => ({
+        id: g.id,
+        name: g.name,
+        seasonIndex: g.seasonIndex,
+        at: g.at,
+        ...(g.main ? { main: { ...g.main } } : {}),
+        hiddenImproved: Boolean(g.hiddenImproved || (g.hidden && Object.keys(g.hidden).length > 0)),
+      })),
+    } : {}),
     contract: player.contract ? { wage: player.contract.wage, expiresSeason: player.contract.expiresSeason, renewals: player.contract.renewals ?? 0, autoRenew: isPlayerAutoRenew(player) } : null,
     retiringSeason: player.retiringSeason ?? null,
     retiringThisSeason: isRetiringThisSeason(game, player),
@@ -799,6 +885,8 @@ function playerDetailView(player: GameState['roster'][number], game: GameState, 
 function fixtureView(game: GameState, fixture: ReturnType<typeof playerFixture>) {
   if (!fixture) return null
   const env = leagueRoundEnvironment(game.season, fixture.round)
+  const opponentId = fixture.homeId === 'player' ? fixture.awayId : fixture.awayId === 'player' ? fixture.homeId : null
+  const derby = opponentId ? resolveDerbyInfo(game, opponentId) : null
   return {
     round: fixture.round,
     homeId: fixture.homeId,
@@ -808,6 +896,7 @@ function fixtureView(game: GameState, fixture: ReturnType<typeof playerFixture>)
     played: fixture.played,
     score: fixture.score ?? null,
     ...(env ? { environment: environmentView(env) } : {}),
+    ...(derby ? { derby } : {}),
   }
 }
 
@@ -1051,6 +1140,130 @@ function draftCardView(player: GameState['roster'][number]) {
   }
 }
 
+function clubStaffView(game: GameState) {
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const unlocked = isClubStaffUnlocked(seasonIndex)
+  const previewGame = unlocked ? { ...game, staff: game.staff ? structuredClone(game.staff) : undefined } : game
+  const state = unlocked ? ensureStaffMarket(previewGame as GameState) : null
+  return {
+    unlocked,
+    minSeason: CLUB_STAFF_MIN_SEASON,
+    roles: STAFF_ROLE_ORDER.map((id) => ({
+      id,
+      title: STAFF_ROLE_META[id].title,
+      shortDesc: STAFF_ROLE_META[id].shortDesc,
+    })),
+    slots: Object.fromEntries(
+      STAFF_ROLE_ORDER.map((role) => {
+        const hired = state?.slots[role]
+        if (!hired) return [role, null]
+        const seasonsLeft = Math.max(1, hired.expiresSeason - seasonIndex + 1)
+        const buyout = Math.round(seasonsLeft * hired.seasonSalary * 0.3)
+        return [role, {
+          ...hired,
+          roleTitle: STAFF_ROLE_META[role].title,
+          effectLabel: STAFF_ROLE_META[role].effectLabel(hired.stars),
+          buyout,
+          canRenew: hired.expiresSeason < seasonIndex + 3,
+          renewCost: hired.seasonSalary,
+        }]
+      }),
+    ),
+    market: (state?.market ?? []).map((cand) => ({
+      ...cand,
+      roleTitle: STAFF_ROLE_META[cand.role].title,
+      effectLabel: STAFF_ROLE_META[cand.role].effectLabel(cand.stars),
+      totalUpfrontCost: cand.signingFee + cand.seasonSalary,
+    })),
+    activeBonuses: {
+      awayComposureBonus: staffAwayComposureBonus(game),
+      scoutingTimeMultiplier: staffScoutingTimeMultiplier(game),
+      scoutPrecisionMultiplier: staffScoutPrecisionMultiplier(game),
+      injuryDurationMultiplier: staffInjuryDurationMultiplier(game),
+      injuryRiskMultiplier: staffInjuryRiskMultiplier(game),
+      buyPriceMultiplier: staffBuyPriceMultiplier(game),
+      sellPriceMultiplier: staffSellPriceMultiplier(game),
+    },
+  }
+}
+
+function sponsorBountyView(game: GameState) {
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const unlocked = isSponsorBountyUnlocked(seasonIndex)
+  if (!unlocked) {
+    return {
+      unlocked: false,
+      minSeason: SPONSOR_BOUNTY_MIN_SEASON,
+      triggerRounds: [...SPONSOR_BOUNTY_TRIGGER_ROUNDS],
+      active: null,
+      offers: [],
+      history: [],
+    }
+  }
+  const previewGame = { ...game, sponsorBounty: game.sponsorBounty ? structuredClone(game.sponsorBounty) : undefined } as GameState
+  ensureSponsorBountyOffers(previewGame)
+  const state = previewGame.sponsorBounty
+  return {
+    unlocked: true,
+    minSeason: SPONSOR_BOUNTY_MIN_SEASON,
+    triggerRounds: [...SPONSOR_BOUNTY_TRIGGER_ROUNDS],
+    active: state?.active ?? null,
+    offers: state?.offers ?? [],
+    history: (state?.history ?? []).slice(-12),
+  }
+}
+
+function rivalryView(game: GameState) {
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const unlocked = isRivalryUnlocked(seasonIndex)
+  const nextFx = playerFixture(game)
+  const nextOppId = nextFx ? (nextFx.homeId === 'player' ? nextFx.awayId : nextFx.homeId) : null
+  const nextMatchDerby = unlocked && nextOppId ? resolveDerbyInfo(game, nextOppId) : null
+  return {
+    unlocked,
+    minSeason: RIVALRY_MIN_SEASON,
+    nextMatchDerby,
+    list: unlocked
+      ? (game.rivalries ?? []).map((r) => ({
+          ...r,
+          heatLabel: rivalryHeatLabel(r.heat),
+          reasonLabel: rivalryReasonLabel(r.reason),
+          homeTicketBonusRate: derbyHomeTicketBonusRate(r.heat),
+          winFanBonusRate: derbyWinFanBonusRate(r.heat),
+        }))
+      : [],
+  }
+}
+
+function matchPredictionSummaryView(game: GameState) {
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const unlocked = isMatchPredictionUnlocked(seasonIndex)
+  const eco = economyOf(game)
+  const freeOnlyReasons: string[] = []
+  if ((eco.wageArrears ?? 0) > 0) freeOnlyReasons.push('存在欠薪')
+  if ((eco.ffpTaxArrears ?? 0) > 0) freeOnlyReasons.push('存在 FFP 欠税')
+  if ((eco.transferDebtArrears ?? 0) > 0) freeOnlyReasons.push('存在转会分期欠款')
+  const pred = game.predictions
+  return {
+    unlocked,
+    minSeason: MATCH_PREDICTION_MIN_SEASON,
+    stakes: [...PREDICTION_STAKES],
+    slots: PREDICTION_SLOT_META,
+    freeOnly: freeOnlyReasons.length > 0,
+    freeOnlyReason: freeOnlyReasons.length > 0 ? `${freeOnlyReasons.join('、')}，仅可使用免费档` : null,
+    stats: pred ? {
+      totalPicks: pred.stats.totalPicks,
+      outcomeHits: pred.stats.outcomeHits,
+      goalsHits: pred.stats.goalsHits,
+      threeOfThreeCount: pred.stats.threeOfThreeCount,
+      perfectSweepCount: pred.stats.perfectSweepCount,
+      currentFullStreak: pred.stats.currentFullStreak,
+      bestFullStreak: pred.stats.bestFullStreak,
+    } : null,
+    recentTickets: pred ? pred.tickets.slice(-10) : [],
+  }
+}
+
 function seasonEventsView(game: GameState, now: number) {
   if (!isSeasonEventsOpen(game)) return null
   const seasonIndex = game.season.index
@@ -1226,6 +1439,7 @@ function seasonEventsView(game: GameState, now: number) {
         } : null,
       }
     })(),
+    matchPrediction: matchPredictionSummaryView(game),
   }
 }
 
@@ -1643,8 +1857,41 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     },
     // AI 俱乐部发来的报价：pending 的要在 expiresAt 前用 respond_offer 回复，过期算拒绝；仅超高价（轮换/替补 ≥ 1.6 倍，主力 ≥ 1.8 倍）被拒球员会短暂不满 4 小时（精力恢复降至 50%）。
     transferOffers: (game.transferOffers ?? []).map((offer) => ({ ...offer, high: isHighOffer(offer, game) })),
-    teams: game.aiTeams.map((team) => ({ id: team.id, name: team.name, strength: team.strength, style: team.style, formationId: team.formationId })),
-    youth: youthView(game, now),
+    teams: game.aiTeams.map((team) => {
+      const seasonIdx = game.world?.seasonIndex ?? game.season.index
+      const aiState = game.aiClubs?.[team.id]
+      const tycoon = isTycoonActive(aiState, seasonIdx) ? aiState?.tycoon : undefined
+      return {
+        id: team.id, name: team.name, strength: team.strength, style: team.style, formationId: team.formationId,
+        ...(tycoon ? { tycoon: { ...tycoon } } : {}),
+      }
+    }),
+    staff: clubStaffView(game),
+    sponsorBounty: sponsorBountyView(game),
+    rivalries: rivalryView(game),
+    youth: (() => {
+      const base = youthView(game, now)
+      if (!base) return null
+      const seasonIdx = game.world?.seasonIndex ?? game.season.index
+      if (!isYouthRegionUnlocked(seasonIdx) || !base.scouting) return base
+      return {
+        ...base,
+        scouting: {
+          ...base.scouting,
+          minSeason: YOUTH_REGION_MIN_SEASON,
+          switchCost: youthRegionSwitchCost(game.youth, seasonIdx),
+          defaultSwitchCost: YOUTH_REGION_SWITCH_COST,
+          regions: YOUTH_SCOUT_REGION_ORDER.map((id) => ({
+            id,
+            name: YOUTH_SCOUT_REGIONS[id].name,
+            styleLabel: YOUTH_SCOUT_REGIONS[id].styleLabel,
+            summary: YOUTH_SCOUT_REGIONS[id].summary,
+            positionBias: YOUTH_SCOUT_REGIONS[id].positionBias,
+            attributeBias: YOUTH_SCOUT_REGIONS[id].attributeBias,
+          })),
+        },
+      }
+    })(),
     satisfactionSummary: (() => {
       const entries = Object.values(game.satisfaction ?? {})
       const playersWithConcerns = entries
@@ -2313,7 +2560,19 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
         ?? game.aiTeams.find((item) => item.id === club.id)
         ?? buildOwnerlessTeams(world, game.seed, game.aiClubs)[club.id]
       if (!team) return { ok: false, error: '找不到该球队名单' }
-      return { ok: true, result: { id: club.id, name: club.name, tier: club.tier, conference: club.conference, formationId: team.formationId, players: team.players.map((p) => playerView(p, game, now)) } }
+      const seasonIdx = world.seasonIndex ?? game.season.index
+      const aiState = game.aiClubs?.[club.id]
+      const tycoon = isTycoonActive(aiState, seasonIdx) ? aiState?.tycoon : undefined
+      const derby = resolveDerbyInfo(game, club.id)
+      return {
+        ok: true,
+        result: {
+          id: club.id, name: club.name, tier: club.tier, conference: club.conference, formationId: team.formationId,
+          ...(tycoon ? { tycoon: { ...tycoon } } : {}),
+          ...(derby ? { derby } : {}),
+          players: team.players.map((p) => playerView(p, game, now)),
+        },
+      }
     }
     case 'select_style_imprint': {
       const playerId = text(body.playerId)
@@ -2618,6 +2877,72 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
           }],
         }),
       }
+    }
+    case 'get_match_predictions': {
+      const seasonIndex = game.world?.seasonIndex ?? game.season.index
+      const slates = isMatchPredictionUnlocked(seasonIndex) ? ensureOfflinePredictionSlates(game, now) : []
+      return {
+        ok: true,
+        result: {
+          ...matchPredictionSummaryView(game),
+          slates,
+          tickets: ensurePlayerPredictions(game).tickets.slice(-16),
+          leaderboard: null,
+        },
+      }
+    }
+    case 'submit_match_prediction': {
+      const slateId = text(body.slateId)
+      if (!slateId) return { ok: false, error: '请提供 slateId' }
+      const picks = Array.isArray(body.picks) ? (body.picks as PlayerPredictionPick[]) : []
+      const slates = ensureOfflinePredictionSlates(game, now)
+      const slate = slates.find((s) => s.slateId === slateId)
+      if (!slate) return { ok: false, error: '未找到对应期次的赛事预测题目，请先调用 get_match_predictions 刷新' }
+      const outcome = validateAndSubmitPredictionTicket(game, slate, picks, now)
+      return outcome.ok
+        ? { ok: true, result: { ok: true, ticket: outcome.ticket, deltaGold: outcome.deltaGold } }
+        : { ok: false, error: outcome.error }
+    }
+    case 'club_staff_action': {
+      const staffAction = text(body.staffAction || body.op)
+      if (staffAction === 'hire') {
+        const candidateId = text(body.candidateId)
+        if (!candidateId) return { ok: false, error: '请提供 candidateId' }
+        ensureStaffMarket(game)
+        const outcome = hireClubStaff(game, candidateId)
+        return outcome.ok ? { ok: true, result: outcome } : outcome
+      }
+      if (staffAction === 'renew') {
+        if (!isStaffRoleId(body.role)) return { ok: false, error: '无效的教练组席位 role' }
+        const outcome = renewClubStaff(game, body.role)
+        return outcome.ok ? { ok: true, result: outcome } : outcome
+      }
+      if (staffAction === 'dismiss') {
+        if (!isStaffRoleId(body.role)) return { ok: false, error: '无效的教练组席位 role' }
+        const outcome = dismissClubStaff(game, body.role)
+        return outcome.ok ? { ok: true, result: outcome } : outcome
+      }
+      return { ok: false, error: 'staffAction 仅支持 hire / renew / dismiss' }
+    }
+    case 'sponsor_bounty_action': {
+      const bountyAction = text(body.bountyAction || body.op)
+      if (bountyAction === 'accept') {
+        const offerId = text(body.offerId)
+        if (!offerId) return { ok: false, error: '请提供 offerId' }
+        ensureSponsorBountyOffers(game)
+        const outcome = acceptSponsorBounty(game, offerId)
+        return outcome.ok ? { ok: true, result: outcome } : outcome
+      }
+      if (bountyAction === 'decline') {
+        const outcome = declineSponsorBounty(game)
+        return { ok: true, result: outcome }
+      }
+      return { ok: false, error: 'bountyAction 仅支持 accept / decline' }
+    }
+    case 'set_youth_scout_region': {
+      if (!isYouthScoutRegionId(body.region)) return { ok: false, error: '无效的青训球探大区 region' }
+      const outcome = setYouthScoutRegion(game, body.region)
+      return outcome.ok ? { ok: true, result: outcome } : outcome
     }
     case 'claim_achievement': {
       const id = text(body.id)

@@ -401,4 +401,40 @@ describe('MCP 与 Agent API 完整同步校验', () => {
       await close()
     }
   })
+
+  it('S7 新增 MCP 工具与参数（赛事预测、教练组、赞助商悬赏、青训大区与详细调查）完整透传', async () => {
+    const { client, fetchMock, close } = await connectMcp()
+    try {
+      const requests = [
+        { name: 'get_match_predictions', arguments: {} },
+        {
+          name: 'submit_match_prediction',
+          arguments: {
+            slateId: '2026-12-26:day',
+            picks: [
+              { matchId: 'm1', outcome: 'home', goalsBand: '2-3', stake: 50_000 },
+              { matchId: 'm2', outcome: 'draw', stake: 0 },
+            ],
+          },
+        },
+        { name: 'club_staff_action', arguments: { staffAction: 'hire', candidateId: 'staff-s7-assistant_coach-0' } },
+        { name: 'club_staff_action', arguments: { staffAction: 'renew', role: 'assistant_coach' } },
+        { name: 'club_staff_action', arguments: { staffAction: 'dismiss', role: 'assistant_coach' } },
+        { name: 'sponsor_bounty_action', arguments: { bountyAction: 'accept', offerId: 'bounty-s7-r3-0' } },
+        { name: 'sponsor_bounty_action', arguments: { bountyAction: 'decline' } },
+        { name: 'set_youth_scout_region', arguments: { region: 'south_america' } },
+        { name: 'youth_action', arguments: { youth: { action: 'investigate', playerId: 'yp-1' } } },
+        { name: 'youth_action', arguments: { youth: { action: 'end_investigation', playerId: 'yp-1' } } },
+      ]
+      for (const [index, request] of requests.entries()) {
+        const res = await client.callTool(request)
+        expect(res.isError, `${request.name} failed: ${JSON.stringify(res)}`).toBeFalsy()
+        const [, init] = fetchMock.mock.calls[index] as unknown as [string, RequestInit]
+        expect(JSON.parse(String(init.body))).toEqual({ action: request.name, ...request.arguments })
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(requests.length)
+    } finally {
+      await close()
+    }
+  })
 })
