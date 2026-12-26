@@ -11,7 +11,7 @@ import {
   PREDICTION_PERFECT_SWEEP_SHOP_POINTS,
   PREDICTION_SLOT_META,
   PREDICTION_SLOTS,
-  PREDICTION_STAKE_TIERS,
+  PREDICTION_STAKES,
   PREDICTION_SWEEP_BONUS_RATE,
   beijingDateKey,
   ensureOfflinePredictionSlates,
@@ -125,7 +125,7 @@ function draftMapFor(slate: DailyPredictionSlate): Record<string, PredictionDraf
 function stakeLabel(stake: number, idx: number): string {
   if (stake <= 0) return '免费档'
   const prefix = idx === 1 ? '轻注' : '重注'
-  return `${prefix} ${(stake / 1000).toFixed(0)}k`
+  return `${prefix} ${(stake / 1000).toFixed(0)}K`
 }
 
 function outcomeLabel(o: MatchPredictionOutcome): string {
@@ -141,7 +141,6 @@ function renderFixtureCard(
   fix: DailyPredictionFixture,
   draft: PredictionDraftPick,
   locked: boolean,
-  allowedStakes: readonly [number, number, number],
   freeOnlyReason: string,
 ): string {
   const settled = fix.settled
@@ -213,7 +212,7 @@ function renderFixtureCard(
     <div>
       <div class="mp-section-label"><span>注码档位</span><span class="muted">${draft.stake > 0 ? `${draft.stake.toLocaleString()} 金币` : '0 成本参与'}</span></div>
       <div class="mp-chips">
-        ${allowedStakes.map((s, idx) => {
+        ${PREDICTION_STAKES.map((s, idx) => {
           const isSel = draft.stake === s
           const blocked = s > 0 && Boolean(freeOnlyReason)
           return `<button type="button" class="mp-chip${isSel ? ' is-selected' : ''}" data-action="mp-pick-stake" data-slate="${esc(slate.slateId)}" data-match="${esc(fix.matchId)}" data-stake="${s}" ${locked || blocked ? 'disabled' : ''} ${blocked ? `title="${esc(freeOnlyReason)}"` : ''}>${stakeLabel(s, idx)}</button>`
@@ -230,7 +229,6 @@ function renderSlateView(slates: readonly DailyPredictionSlate[], now: number): 
     return panel('暂无可预测场次', `<p class="hint pad">当前档期（${PREDICTION_SLOT_META[cache.activeSlot].label}）暂无未开球的纯 AI vs AI 联赛对阵，可能正处于休赛期或等待赛程刷新。可切换另一档期查看。</p>`, { flush: true })
   }
   const tier = game.season?.tier ?? 'division2'
-  const allowedStakes = PREDICTION_STAKE_TIERS[tier] ?? PREDICTION_STAKE_TIERS.division2
   const eco = economyOf(game)
   const freeOnlyReason = (eco.ffpTaxArrears ?? 0) > 0 || (eco.transferDebtArrears ?? 0) > 0 || (eco.wageArrears ?? 0) > 0
     ? '俱乐部存在未结清欠薪/欠税/欠款，当前仅可使用免费档'
@@ -240,7 +238,7 @@ function renderSlateView(slates: readonly DailyPredictionSlate[], now: number): 
   const drafts = draftMapFor(slate)
 
   const cardsHtml = slate.fixtures
-    .map(fix => renderFixtureCard(slate, fix, drafts[fix.matchId] ?? { stake: 0 }, locked, allowedStakes, freeOnlyReason))
+    .map(fix => renderFixtureCard(slate, fix, drafts[fix.matchId] ?? { stake: 0 }, locked, freeOnlyReason))
     .join('')
 
   const selectedCount = slate.fixtures.filter(f => Boolean(drafts[f.matchId]?.outcome)).length
@@ -367,7 +365,7 @@ export function renderMatchPredictionScreen(): string {
 
   const rulesHtml = panel('玩法规则与大满贯奖励', `<ul class="rule-list">
     <li>${icon('clock', 13)}每日固定 <b>2 期</b>：<b>白昼档（14:00 联赛，13:30 封盘）</b>与<b>夜场档（22:00 联赛，21:30 封盘）</b>，与联赛开球前 30 分钟锁阵同步；每期从冠联、精英、先锋各精选 1 场势均力敌的纯 AI vs AI 对阵（共 3 场/期）。</li>
-    <li>${icon('coin', 13)}每场支持 <b>免费档</b>（0 成本参与，命中同样赢金币与商店点券）及按联赛级别限额的 <b>轻注 / 重注</b> 两档；封盘前可随时修改预测与注码。</li>
+    <li>${icon('coin', 13)}所有联赛每场均可选 <b>${PREDICTION_STAKES.map(stakeLabel).join(' / ')}</b>。免费档命中也能赢金币与商店点券，封盘前可随时修改预测与注码。</li>
     <li>${icon('star', 13)}单期 3 场胜平负全中触发 <b>三串一大满贯</b>（金币档额外 +${Math.round(PREDICTION_SWEEP_BONUS_RATE * 100)}% 回报，免费档额外 +${PREDICTION_FREE_SWEEP_SHOP_POINTS} 商店点券与保底金币）；3 场进球区间全中再奖 +${PREDICTION_GOALS_SWEEP_SHOP_POINTS} 点券；<b>胜平负 + 进球 6/6 全中</b>额外奖 +${PREDICTION_PERFECT_SWEEP_SHOP_POINTS} 点券、+1 青训招募刷新券并解锁称号「<b>绿茵预言家</b>」；累计 ${PREDICTION_MASTER_SWEEP_TARGET} 次三场全中解锁称号「<b>神机妙算</b>」。</li>
   </ul>`)
 

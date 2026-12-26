@@ -281,7 +281,7 @@ export function tycoonMark(id: string | undefined): string {
   const tycoon = game.world?.tycoons?.[id] ?? game.aiClubs?.[id]?.tycoon
   if (!tycoon || seasonIndex < tycoon.startedSeason || seasonIndex > tycoon.expiresSeason) return ''
   const grantWan = Math.round(tycoon.grantAmount / 10_000).toLocaleString()
-  return `<span class="tycoon-badge" title="${esc(`${tycoon.sponsorName}入驻注资 ${grantWan} 万，蜜月期至 S${tycoon.expiresSeason} 末`)}">财团</span>`
+  return `<span class="tycoon-badge" title="${esc(`${tycoon.sponsorName}每季注资 ${grantWan} 万，资助至 S${tycoon.expiresSeason} 末`)}">财团</span>`
 }
 
 function legendNameStyle(tier: 'SS' | 'SSS'): string {

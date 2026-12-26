@@ -49,7 +49,7 @@ import { ensureAIClubContracts, settleSeasonTransferLedger } from './transfer-co
 import { applySatisfactionRenewal, endSatisfactionMembership, pruneSatisfactionMemberships, settleSatisfactionSeasonEnd } from './satisfaction-game.ts'
 import { announcePlayerPoolRetirements, announceSeasonRetirements, lockRetiringOffersAndListings, retirementChanceForNextAge } from './retirement.ts'
 import { settleStaffSeasonSalaries } from './club-staff.ts'
-import { pruneExpiredTycoons, syncWorldTycoons } from './ai-tycoon.ts'
+import { pruneExpiredTycoons, settleTycoonGrants, syncWorldTycoons } from './ai-tycoon.ts'
 
 export const WORLD_ROUNDS = 38
 const START_YEAR = 2026
@@ -2850,7 +2850,8 @@ export function advanceWorldSeason(
   settleStaffSeasonSalaries(game, world.seasonIndex)
   if (game.aiClubs) {
     pruneExpiredTycoons(game.aiClubs, world.seasonIndex)
-    syncWorldTycoons(world, game.aiClubs)
+    if (!game.shared) settleTycoonGrants(game.aiClubs, world.seasonIndex, protectedClubs)
+    syncWorldTycoons(world, game.aiClubs, protectedClubs)
   }
   game.economy.lastIncomeRound = 0
   migrateYouthLoyalty(game)

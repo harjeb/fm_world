@@ -100,7 +100,7 @@ import { setPlayerDisplayPosition } from '../game/display-positions.ts'
 import { setPlayerDisplayPositionOnline } from '../online.ts'
 import { bookKey, hasLegendBook, legendBookLabel, upgradeTrainingBookKeys } from '../game/legend-books.ts'
 import { PEAK_STAGE_COUNT, canPreviewPeakStage } from '../game/peak.ts'
-import { isYouthTrainee, youthCA, youthPlayer } from '../game/youth.ts'
+import { isYouthTrainee, youthCA, youthPlayer, youthScoutBriefFor } from '../game/youth.ts'
 import { youthStars } from '../game/youth-rating.ts'
 import {
   cloneInstructions,
@@ -135,7 +135,7 @@ import {
 import { aiTransferOffers } from '../game/market.ts'
 import { isLocalFreeAgentAvailable } from '../game/free-market.ts'
 import { upgradeBurstAttr, upgradeNames, upgradeStarTraits } from '../game/names.ts'
-import { PLAYER_TEAM_ID, catchUpSeason, lineupLockState, settleGameConditions, skipToPostseasonEnd } from '../game/season.ts'
+import { PLAYER_TEAM_ID, catchUpSeason, lineupLockState, settleGameConditions, shortCountdown, skipToPostseasonEnd } from '../game/season.ts'
 import { cancelBatchUnfinishedOnline, clearPendingBatchTraining, fetchFriendlyTeam, flushOnlineNow, hasPendingOnlineSave, isBatchRetryableOnlineError, isOnlineMode, prepareBatchTrainingOnline, settleBatchTrainingRoundOnline, TrainingSettlementClosedError } from '../online.ts'
 import { advanceLeagueRealtime, leagueDisplayClock, leagueElapsed, leagueMatchClock, setLeagueClock } from '../game/realtime.ts'
 import { displayClock } from '../game/match/time.ts'
@@ -475,7 +475,7 @@ function openPlayerDetail(id: string): void {
   ui.playerCompareTab = 'overview'
   ui.playerPerformancePeriod = 'season'
   ui.playerPerformanceCompetition = 'all'
-  if (isOnlineMode()) void fetchPlayerCareerOnline(id)
+  if (isOnlineMode() && !youthScoutBriefFor(game.youth, id)) void fetchPlayerCareerOnline(id)
 }
 
 function go(screen: Screen): void {
@@ -3041,6 +3041,8 @@ document.addEventListener('click', async (event) => {
     case 'youth-plan':
     case 'youth-recruit_position':
     case 'youth-refresh_intake':
+    case 'youth-investigate':
+    case 'youth-end_investigation':
     case 'youth-sign':
     case 'youth-call_up':
     case 'youth-return':
@@ -3056,6 +3058,31 @@ document.addEventListener('click', async (event) => {
         focus: (card?.querySelector<HTMLSelectElement>('[data-youth-focus]')?.value ?? '') as YouthPlan['focus'],
       }
       if (kind === 'recruit_position') body.position = (document.querySelector<HTMLSelectElement>('#youth-recruit-position')?.value ?? '') as YouthAction['position']
+      const prospect = playerId && youthScoutBriefFor(game.youth, playerId)
+      const investigation = game.youth?.scoutInvestigation
+      const samePeriod = investigation && investigation.period === game.youth?.scoutReport?.period
+      const retained = investigation && !samePeriod && investigation.playerId === playerId
+      if (prospect && kind === 'investigate' && !await confirmModal({
+        kicker: '球探报告 · 详细调查',
+        title: `详细调查「${prospect.name}」？`,
+        message: '36 小时后可确认潜力星级，并查看更精确的主属性和隐藏属性上限范围。每次只能调查 1 人，换期仍会保留。提前签入本期任意球员将结束调查。',
+        confirmText: '开始调查',
+        confirmTone: 'primary',
+      })) break
+      if (prospect && kind === 'end_investigation' && !await confirmModal({
+        kicker: '球探报告 · 详细调查',
+        title: retained ? `放弃「${prospect.name}」？` : '取消详细调查？',
+        message: retained ? '原报告已过期，放弃后无法再签入此人。' : '本期名单不会改变，再次调查需要重新等待 36 小时。',
+        confirmText: retained ? '放弃球员' : '停止调查',
+      })) break
+      if (prospect && kind === 'sign' && !await confirmModal({
+        kicker: retained ? '球探报告 · 往期保留' : '球探报告 · 本期签约',
+        title: `签入「${prospect.name}」？`,
+        message: (retained ? '使用原报告名额，不影响新一期签约。' : '本期只能签 1 人，其他候选人将离开名单。')
+          + (samePeriod || (retained && !investigation.completed) ? '这将提前结束调查。' : '') + '签入免费，不占每周招募名额。',
+        confirmText: '签入青训营',
+        confirmTone: 'primary',
+      })) break
       const member = game.youth?.members.find(m => m.player.id === playerId)
       const guidanceWarning = member?.guidance && (isOnlineMode() ? serverNow() : Date.now()) < member.endsAt ? ' 当前青训指导将终止，不退碎片。' : ''
       if (kind === 'rename') {
@@ -3103,7 +3130,9 @@ document.addEventListener('click', async (event) => {
         confirmText: '确认刷新',
         confirmTone: 'primary',
       })) break
-      const messages: Record<YouthAction['action'], string> = { refresh_intake: '已使用青训招募刷新券，本期候选人已更新。', plan: '培养方向已保存，下个周期生效。', recruit_position: '下期招募方向已保存。', sign: '青年已免费加入青训营。', call_up: '已临时征召，可到战术页安排上场。', return: '已返回青训营，体能和伤停保留。', promote: '已正式提拔，可以开始培养角色卡。', rename: '青训球员姓名已保存。', release: '已解约。', buy_guidance: '已兑换青训指导。' }
+      const messages: Record<YouthAction['action'], string> = {
+        investigate: '已开始详细调查，36 小时后送达报告。', end_investigation: '已结束调查。',
+        refresh_intake: '已使用青训招募刷新券，本期候选人已更新。', plan: '培养方向已保存，下个周期生效。', recruit_position: '下期招募方向已保存。', sign: '青年已免费加入青训营。', call_up: '已临时征召，可到战术页安排上场。', return: '已返回青训营，体能和伤停保留。', promote: '已正式提拔，可以开始培养角色卡。', rename: '青训球员姓名已保存。', release: '已解约。', buy_guidance: '已兑换青训指导。' }
       cardActionPending = true
       try {
         if (isOnlineMode()) {
@@ -4183,6 +4212,8 @@ document.addEventListener('click', async (event) => {
         }
         break
       }
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
+      settleYouth(game, Date.now())
       const outcome = setYouthScoutRegion(game, region)
       if (outcome.ok) persist()
       showNotice(outcome.ok
@@ -7207,7 +7238,7 @@ document.addEventListener('click', async (event) => {
     case 'toggle-facility-panel': {
       const section = actionEl.dataset.section
       if (section === 'basic' || section === 'complex') {
-        ui.facilityCollapsed[section] = !ui.facilityCollapsed[section]
+        ui.facilityCollapsed[section] = actionEl.getAttribute('aria-expanded') === 'true'
         render()
       }
       return
@@ -8630,6 +8661,16 @@ window.setInterval(() => {
     // 只合并报告的后台读取不能冻结青训或其它页面。
     scoutRefreshPending = true
     void refreshGameOnline(() => game).catch(() => { /* 可通过报告面板手动重试 */ }).finally(() => { scoutRefreshPending = false })
+  }
+  for (const scoutClock of document.querySelectorAll<HTMLElement>('[data-youth-scout-due]')) {
+    const left = Number(scoutClock.dataset.youthScoutDue) - (isOnlineMode() ? at : Date.now())
+    scoutClock.textContent = left <= 0 ? '报告整理中' : left < 60_000 ? countdownText(left) : shortCountdown(left)
+    const progress = scoutClock.closest('.s7-scout-route')?.querySelector('progress')
+    if (progress) progress.value = progress.max - left
+    if (left <= 0 && offlineProgressAllowed() && settleYouth(game, Date.now())) {
+      persist()
+      render()
+    }
   }
   for (const element of document.querySelectorAll<HTMLElement>('[data-countdown-end]')) {
     const clock = element.closest('[data-peak-reset-at], [data-legend-reset-at], [data-radar-cooldown]') && !isOnlineMode() ? Date.now() : serverNow()

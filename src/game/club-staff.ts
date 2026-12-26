@@ -52,8 +52,8 @@ export const STAFF_SIGNING_FEE_BY_STARS: Readonly<Record<StaffStars, number>> = 
   1: 300_000,
   2: 800_000,
   3: 1_800_000,
-  4: 3_800_000,
-  5: 7_500_000,
+  4: 2_200_000,
+  5: 500_000,
 }
 
 export const STAFF_SEASON_SALARY_BY_STARS: Readonly<Record<StaffStars, number>> = {
@@ -234,6 +234,10 @@ export function ensureStaffMarket(game: GameState): ClubStaffState {
   if (isClubStaffUnlocked(seasonIndex) && staff.marketSeason !== seasonIndex) {
     staff.market = buildSeasonStaffMarket(game.seed, seasonIndex)
     staff.marketSeason = seasonIndex
+  }
+  // Reprice saved offers without replacing the shortlist or touching active contracts.
+  for (const candidate of staff.market) {
+    candidate.signingFee = STAFF_SIGNING_FEE_BY_STARS[candidate.stars]
   }
   return staff
 }

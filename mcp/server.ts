@@ -718,7 +718,8 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
 
   register('youth_action', '管理青训', '读取 get_state.youth 后操作青训。sign 可免费签入本期候选或 S4 补偿 5 星球员（补偿不占普通签约名额）；refresh_intake 消耗 1 张青训招募刷新券刷新未签候选（保留补偿候选）；rename 可在营（含临时征召）修改球员显示名（最多 8 字）；buy_guidance 消耗商店碎片（或 ticketOnly=true 仅用免费特级指导券）为指定在营球员兑换指导。正式提拔后仍按原定青训基础 CA 目标继续成长至满额（不再占用青训营名额）；release 仅用于仍在营（含临时征召）的学员，不返资源。已正式提拔的一线队球员请用 release_player。', {
     youth: z.object({
-      action: z.enum(['plan', 'recruit_position', 'refresh_intake', 'sign', 'call_up', 'return', 'promote', 'release', 'rename', 'buy_guidance']),
+      action: z.enum(['plan', 'recruit_position', 'refresh_intake', 'investigate', 'end_investigation', 'sign', 'call_up', 'return', 'promote', 'release', 'rename', 'buy_guidance'])
+        .describe('investigate 对当期报告中的一人进行 36 小时详细调查，换期保留；end_investigation 放弃调查；sign 免费签入。'),
       playerId: z.string().optional(),
       name: z.string().optional().describe('rename 时必填、promote 时可选：自定义青训球员显示名（最多 8 字，不可使用已有球员姓名）'),
       guidanceId: z.enum(['advanced', 'elite']).optional().describe('buy_guidance 时必填：高级或特级指导'),

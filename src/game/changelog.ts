@@ -48,7 +48,7 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
         badge: '青训球探',
         tone: 'good',
         title: '青训营新增「全球地区青训球探网」',
-        desc: '可将青训球探网派驻至本土及五大特色足球流派大区，定向调整下期招募新苗的位置分布与球风特点，每赛季享有免费切换机会。',
+        desc: '派驻本土或海外球探，按重点位置和当地球风定期收到新苗报告。查看球员优缺点后可免费签入青训营，不占每周招募名额。',
       },
       {
         badge: '经营与德比',

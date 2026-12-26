@@ -57,6 +57,25 @@ describe('S7 Global Youth Scouting Regions', () => {
 })
 
 describe('S7 Club Staff / Coaching Team', () => {
+  it('reprices existing offers without rerolling them and charges 5M up front for five stars', () => {
+    const game = createWorldGame(8803)
+    game.season.index = game.world!.seasonIndex = 7
+    const state = ensureStaffMarket(game)
+    const [elite, senior] = state.market
+    Object.assign(elite, { stars: 5, signingFee: 7_500_000, seasonSalary: 4_500_000 })
+    Object.assign(senior, { stars: 4, signingFee: 3_800_000, seasonSalary: 2_200_000 })
+    const ids = state.market.map(c => c.id)
+    expect(ensureStaffMarket(game).market.map(c => c.id)).toEqual(ids)
+    expect(elite.signingFee + elite.seasonSalary).toBe(5_000_000)
+    expect(senior.signingFee + senior.seasonSalary).toBeLessThan(5_000_000)
+    economyOf(game).balance = 4_999_999
+    expect(hireClubStaff(game, elite.id).ok).toBe(false)
+    economyOf(game).balance = 9_500_000
+    expect(hireClubStaff(game, elite.id)).toMatchObject({ ok: true, cost: 5_000_000 })
+    expect(renewClubStaff(game, elite.role)).toMatchObject({ ok: true, cost: 4_500_000 })
+    expect(economyOf(game).balance).toBe(0)
+  })
+
   it('supports market generation, hire, bounded effects, renew, dismiss, and season expiry', () => {
     const game = createWorldGame(8802, undefined, '教练联')
     economyOf(game).balance = 50_000_000

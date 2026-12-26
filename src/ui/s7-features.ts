@@ -362,15 +362,11 @@ export function renderStaffTab(game: GameState): string {
 
 /* ───────────── 全球地区青训球探网 ───────────── */
 
-export function renderYouthRegionsPanel(youth: YouthState, seasonIndex: number): string {
+export function renderYouthRegionsPanel(youth: YouthState, seasonIndex: number, briefing: string): string {
   if (!isYouthRegionUnlocked(seasonIndex)) return ''
   const activeRegion = currentYouthScoutRegion(youth)
   const switchCost = youthRegionSwitchCost(youth, seasonIndex)
   const current = YOUTH_SCOUT_REGIONS[activeRegion]
-  const summary = summaryStrip(
-    `${tag('当前派驻', 'good')}<span>${kw(current.name, 'club')} · 各大区的总潜力期望${kw('完全相同', 'good')}，只改变下期招募苗子的位置分布与球风。</span>`,
-    `<span class="s7-summary-kpi">${switchCost === 0 ? `本季可${kw('免费', 'good')}切换 1 次` : `再次切换 <b class="num-text">${money(switchCost)}</b>`}</span>`,
-  )
   const cards = YOUTH_SCOUT_REGION_ORDER.map((id) => {
     const r = YOUTH_SCOUT_REGIONS[id]
     const selected = id === activeRegion
@@ -388,13 +384,18 @@ export function renderYouthRegionsPanel(youth: YouthState, seasonIndex: number):
           <div><dt>球风</dt><dd>${esc(r.attributeBias)}</dd></div>
         </dl>
         <div class="facility-foot">${selected
-          ? '<span class="s7-foot-note">已生效于下期招募与刷新</span>'
+          ? '<span class="s7-foot-note">正在考察 · 下份报告与招募生效</span>'
           : `<button type="button" class="btn small${switchCost === 0 ? ' primary' : ''}" data-action="youth-scout-region" data-region="${esc(id)}">${switchCost === 0 ? '免费派驻' : `切换 · ${moneyShort(switchCost)}`}</button>`}
         </div>
       </div>
     </article>`
   }).join('')
-  return panel('全球地区青训球探网', `${summary}<div class="facility-cards s7-region-cards">${cards}</div>`, {
+  return panel('全球地区青训球探网', `${briefing}
+    <details class="s7-scout-regions" data-key="youth-scout-regions">
+      <summary>查看与切换派驻地区 · ${switchCost === 0 ? '本季首次免费' : `切换需 ${money(switchCost)}`}</summary>
+      <p class="hint">切换不重置倒计时，也不更换当前名单。各地区的潜力机会相同，位置和球风各有侧重。</p>
+      <div class="facility-cards s7-region-cards">${cards}</div>
+    </details>`, {
     aside: tag(`当前：${current.name}`, 'good'),
     className: 's7-panel',
   })

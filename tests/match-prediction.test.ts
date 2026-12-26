@@ -107,11 +107,20 @@ describe('S7 每日赛事预测（Match Prediction · 每日 2 期：14:00 & 22:
     expect(odds.away).toBeLessThanOrEqual(4.2)
   })
 
-  it('封盘拦截、FFP 欠税仅限免费档、以及封盘前修改差额退补', () => {
+  it.each(['division2', 'division1', 'champions'] as const)('%s: validates common stakes, arrears, refunds and lock time', tier => {
     const { game, world, targetDate, now } = setupS7World(7003)
+    game.season.tier = tier
     const eco = economyOf(game)
     eco.balance = 500_000
     const slate = selectPredictionSlateFromWorld({ world, teams: game.aiTeams, humanClubIds: new Set(['player']), dateKey: targetDate, slot: 'day', now })!
+
+    for (const stake of [5_000, 15_000, 20_000, 60_000]) {
+      const result = validateAndSubmitPredictionTicket(game, slate, [
+        { matchId: slate.fixtures[0].matchId, outcome: 'home', stake },
+      ], now)
+      expect(result.ok).toBe(false)
+    }
+    expect(eco.balance).toBe(500_000)
 
     // 1. 欠税俱乐部禁止使用金币档，但允许使用免费档
     eco.ffpTaxArrears = 10_000
@@ -310,10 +319,14 @@ describe('S7 每日赛事预测（Match Prediction · 每日 2 期：14:00 & 22:
     expect(settlePredictionSlateFromWorld(slate, world, slate.kickoffAt + HOUR_MS)).toBe(true)
     expect(slate.fixtures.map(f => f.replayRecordId)).toEqual(replayIds)
     ;(game as typeof game & { offlinePredictionSlates?: DailyPredictionSlate[] }).offlinePredictionSlates = [slate]
+    game.season.tier = 'division2'
     const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(now)
     try {
       setGame(game)
       const html = renderMatchPredictionScreen()
+      expect(html).toContain('data-stake="0"')
+      expect(html).toContain('data-stake="50000"')
+      expect(html).toContain('data-stake="150000"')
       expect(html).toContain('球探简报')
       expect(html).toContain('查看赛后复盘')
       expect(html).toContain('测试射手 × 1')

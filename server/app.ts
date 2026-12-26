@@ -69,7 +69,7 @@ import { aiAvailabilityFromMatchBook } from '../src/game/ai-competitiveness.ts'
 import { aiRecruitmentContext } from '../src/game/ai-recruitment.ts'
 import { displayCA, mainAttrsFor } from '../src/game/rating.ts'
 import { DAY_MS, GAME_DAY_MS, kickoffAtForRound, postseasonStartAt, roundsKickedOff, seasonEndAt } from '../src/game/calendar.ts'
-import { S4_YOUTH_COMPENSATION_SEASON, grantS4YouthCompensation, isYouthTrainee, publicYouthOrigin, recordYouthMatch, recoverLegacyPromotedYouthDevelopment, repairLegacyYouthAttributes, repairLegacyYouthPlayer, settleAIYouthGrowthForClub, settleYouth, observeYouthFacility, type YouthOriginSource } from '../src/game/youth.ts'
+import { S4_YOUTH_COMPENSATION_SEASON, grantS4YouthCompensation, isYouthTrainee, publicYouthOrigin, publicYouthScouting, recordYouthMatch, recoverLegacyPromotedYouthDevelopment, repairLegacyYouthAttributes, repairLegacyYouthPlayer, settleAIYouthGrowthForClub, settleYouth, observeYouthFacility, type YouthOriginSource } from '../src/game/youth.ts'
 import { applyYouthAction, clubPlayersForYouthNaming } from '../src/game/youth-actions.ts'
 import { applySeasonEventAction, isSeasonEventModeEnabled } from '../src/game/events/season-events.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
@@ -81,7 +81,7 @@ import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageArrears, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
 import { acceptSponsorBounty, declineSponsorBounty, ensureSponsorBountyOffers } from '../src/game/sponsor-bounty.ts'
-import { evaluateSeasonTycoonTakeovers, isTycoonActive, pruneExpiredTycoons, syncWorldTycoons } from '../src/game/ai-tycoon.ts'
+import { evaluateSeasonTycoonTakeovers, isTycoonActive, pruneExpiredTycoons, settleTycoonGrants, syncWorldTycoons } from '../src/game/ai-tycoon.ts'
 import { recordCupElimination } from '../src/game/rivalry.ts'
 import { isYouthScoutRegionId, setYouthScoutRegion } from '../src/game/youth-regions.ts'
 import { dismissClubStaff, ensureStaffMarket, hireClubStaff, isStaffRoleId, renewClubStaff, staffAwayComposureBonus, staffInjuryDurationMultiplier, staffInjuryRiskMultiplier } from '../src/game/club-staff.ts'
@@ -701,7 +701,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
   }
   if (!sharedWorld.aiClubs) sharedWorld.aiClubs = seedAIClubs(sharedWorld.world, sharedWorld.seed)
-  syncWorldTycoons(sharedWorld.world, sharedWorld.aiClubs, new Set(Object.keys(sharedWorld.owners)))
+  const startupOwners = new Set(Object.keys(sharedWorld.owners))
+  const startupTycoonPayments = settleTycoonGrants(sharedWorld.aiClubs, sharedWorld.world.seasonIndex, startupOwners)
+  syncWorldTycoons(sharedWorld.world, sharedWorld.aiClubs, startupOwners)
   if (!sharedWorld.teams || Object.keys(sharedWorld.teams).length !== sharedWorld.world.clubs.length) {
     const startupTeamSeed = sharedWorld.world.seasonIndex > 1
       ? splitSeed(sharedWorld.seed, `world-teams-${sharedWorld.world.seasonIndex}`)
@@ -1194,7 +1196,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     frozenAppearanceCache.set(playerId, { source: raw, frozen })
     return frozen
   }
-  let worldDirty = rescaledLegacyRandoms || repairedLegacyYouthWorld || recoveredLegacyPromotedYouthWorld || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars || grantedStartupAcademyYouth || sharedTeamsReconciled || aiCeilingBreakReconciled || repairedTeamNumbers
+  let worldDirty = startupTycoonPayments > 0 || rescaledLegacyRandoms || repairedLegacyYouthWorld || recoveredLegacyPromotedYouthWorld || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars || grantedStartupAcademyYouth || sharedTeamsReconciled || aiCeilingBreakReconciled || repairedTeamNumbers
   let worldWriteUrgent = false
   let worldPendingFullScan = true
   let worldPendingIncludeChemistry = true
@@ -2426,7 +2428,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           {
             title: `重磅收购！${ev.takeover.sponsorName}正式入驻${ev.clubName}`,
             angle: '财团突发',
-            detail: `${ev.takeover.sponsorName}完成对${ev.clubName}的战略注资，一次性注入 ${grantWan} 万金币用于引援与基建升级（蜜月期持续至 S${ev.takeover.expiresSeason} 末，仍须遵守 FFP 薪资帽规则）。`,
+            detail: `${ev.takeover.sponsorName}将为${ev.clubName}每季注入 ${grantWan} 万金币，用于引援与基建升级。首笔资金已到账，资助持续至 S${ev.takeover.expiresSeason} 末，仍须遵守 FFP 薪资帽规则。`,
             at,
           },
           ...(edition.transfers ?? []),
@@ -5587,6 +5589,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     // Pending reports are deliberately incomplete on the wire, although GameState's
     // offline type describes the complete, server-side report.
     game.scoutReports = visibleScoutReports(original, now(), resolveSharedPlayer) as GameState['scoutReports']
+    if (original.youth) game.youth = { ...original.youth, ...publicYouthScouting(original.youth) }
     game.scoutExpeditions = visibleScoutExpeditions(original, now(), resolveSharedPlayer) as GameState['scoutExpeditions']
     if (original.transferOffers?.length) {
       game.transferOffers = original.transferOffers.map(({ aiMaxWillingness: _omit, aiFeeLimit: _limit, ...rest }) => rest)
@@ -6566,6 +6569,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         state.signings = []
         state.ffp = rollFfpForNextSeason(state.ffp, next.seasonIndex, Boolean(next.promotedToChampionsIds?.includes(clubId))).next
       }
+      // Fund the authoritative club ledger, never the provisional rollover copy.
+      pruneExpiredTycoons(sharedWorld.aiClubs, next.seasonIndex)
+      settleTycoonGrants(sharedWorld.aiClubs, next.seasonIndex, managedClubIds)
+      syncWorldTycoons(next, sharedWorld.aiClubs, managedClubIds)
       grantAllAISeasonShopBooks(next, sharedWorld.aiClubs, sharedWorld.seed, sharedWorld.owners)
       syncWorldAIAchievements(next, sharedWorld.aiClubs, teams, now(), sharedWorld.owners)
       sharedWorld.reserveStars ??= []
@@ -9589,6 +9596,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       account.game = staged
       account.revision++
       account.lastUserRevision = account.revision
+      markYouthChanged(account)
       account.updatedAt = t
       pendingAccountCommits.set(account.id, Symbol('youth-scout-region'))
       persistAccount(account)
@@ -9854,7 +9862,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             board: account.game.board,
             economy: account.game.economy,
             ...(resourceBaseline && body.baseRevision !== undefined ? { players: playerResourcePatch(resourceBaseline, account.game) } : {}),
-            ...(url.pathname === '/api/club/upgrade' && account.game.youth ? { youth: account.game.youth } : {}),
+            ...(url.pathname === '/api/club/upgrade' && account.game.youth ? { youth: { ...account.game.youth, ...publicYouthScouting(account.game.youth) } } : {}),
           },
           serverTime: now(),
         })

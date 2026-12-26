@@ -52,6 +52,15 @@ describe('S7 AI Tycoon Takeover', () => {
     // Re-running round 12 does not trigger duplicates
     expect(evaluateSeasonTycoonTakeovers({ world, aiClubs, round: 12, seed: game.seed })).toEqual([])
 
+    world.seasonIndex = 8
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(evaluateSeasonTycoonTakeovers({ world, aiClubs, round: 1, seed: game.seed })).toEqual([])
+      for (const ev of allEvents) {
+        const initial = balancesBefore.get(ev.clubId)!
+        expect(aiClubs[ev.clubId].economy.balance).toBe(initial + 2 * TYCOON_GRANT_BY_TIER[ev.tier])
+      }
+    }
+
     // Expiry cleanup in S9
     const pruned = pruneExpiredTycoons(aiClubs, 9)
     expect(pruned).toBe(allEvents.length)
@@ -60,7 +69,31 @@ describe('S7 AI Tycoon Takeover', () => {
     expect(world.tycoons).toBeUndefined()
     for (const ev of allEvents) {
       expect(aiClubs[ev.clubId].tycoon).toBeUndefined()
+      expect(aiClubs[ev.clubId].economy.balance).toBe(balancesBefore.get(ev.clubId)! + 2 * TYCOON_GRANT_BY_TIER[ev.tier])
     }
+  })
+
+  it('treats legacy first-season grants as paid and skips owned teams and already paid seasons', () => {
+    const game = createWorldGame(7702)
+    const world = game.world!
+    const aiClubs = seedAIClubs(world, game.seed)
+    const [club, managed] = Object.keys(aiClubs)
+    const legacy = { startedSeason: 7, expiresSeason: 8, sponsorName: 'Test', grantAmount: 15_000_000, round: 5 }
+    aiClubs[club].tycoon = { ...legacy }
+    aiClubs[managed].tycoon = { ...legacy }
+    const initial = aiClubs[club].economy.balance
+    const managedInitial = aiClubs[managed].economy.balance
+    const input = { world, aiClubs, round: 1, seed: game.seed, ownedClubIds: new Set([managed]) }
+    world.seasonIndex = 7
+    evaluateSeasonTycoonTakeovers(input)
+    expect(aiClubs[club].economy.balance).toBe(initial)
+    world.seasonIndex = 8
+    evaluateSeasonTycoonTakeovers(input)
+    expect(aiClubs[club].economy.balance).toBe(initial + legacy.grantAmount)
+    expect(aiClubs[managed].economy.balance).toBe(managedInitial)
+    const restored = structuredClone(input)
+    evaluateSeasonTycoonTakeovers(restored)
+    expect(restored.aiClubs[club].economy.balance).toBe(initial + legacy.grantAmount)
   })
 
   it('grants +2 seasonal signing quota in aiBuysLeft while tycoon is active and stops at 0 once exhausted', () => {

@@ -47,12 +47,8 @@ export const PREDICTION_SLOT_META: Readonly<Record<PredictionSlotId, {
   },
 }
 
-/** 各联赛级别单场允许的 3 个注码档位：[免费档, 轻注档, 重注档]。 */
-export const PREDICTION_STAKE_TIERS: Readonly<Record<TierId, readonly [number, number, number]>> = {
-  division2: [0, 5_000, 15_000],
-  division1: [0, 20_000, 60_000],
-  champions: [0, 50_000, 150_000],
-}
+/** Per-match stakes shared by every league: free, light, heavy. */
+export const PREDICTION_STAKES: readonly number[] = [0, 50_000, 150_000]
 
 /** 免费档单场命中基础金币奖励（按玩家所在联赛级别）。 */
 export const PREDICTION_FREE_HIT_GOLD: Readonly<Record<TierId, number>> = {
@@ -661,8 +657,6 @@ export function validateAndSubmitPredictionTicket(
   }
 
   const tier: TierId = game.season?.tier ?? 'division2'
-  const allowedStakes = PREDICTION_STAKE_TIERS[tier] ?? PREDICTION_STAKE_TIERS.division2
-  const allowedStakeSet = new Set<number>(allowedStakes)
   const fixtureMap = new Map(slate.fixtures.map(f => [f.matchId, f]))
   const seen = new Set<string>()
   const cleanPicks: PlayerPredictionPick[] = []
@@ -679,9 +673,9 @@ export function validateAndSubmitPredictionTicket(
     if (p.goalsBand !== undefined && p.goalsBand !== '0-1' && p.goalsBand !== '2-3' && p.goalsBand !== '4+') {
       return { ok: false, error: '请选择有效的总进球区间' }
     }
-    const stake = Math.round(Number(p.stake ?? 0))
-    if (!allowedStakeSet.has(stake)) {
-      return { ok: false, error: '注码档位不符合当前联赛级别限制' }
+    const stake = Number(p.stake ?? 0)
+    if (!PREDICTION_STAKES.includes(stake)) {
+      return { ok: false, error: '注码档位无效，请重新选择免费档、轻注或重注' }
     }
     cleanPicks.push({
       matchId: p.matchId,

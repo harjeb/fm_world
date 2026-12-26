@@ -251,7 +251,7 @@ export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | nul
     ? publicHallOfFamePanel(hof, look, previewId)
     : ''
   const tycoonNotice = !club.managed && club.tycoon
-    ? `<p class="hint">${tag('顶级财团注资中', 'gold')} <b>${esc(club.tycoon.sponsorName)}</b> 已注资 ${Math.round(club.tycoon.grantAmount / 10_000).toLocaleString()} 万金币（蜜月期至 S${club.tycoon.expiresSeason} 末，仍受 FFP 薪资帽约束）。</p>`
+    ? `<p class="hint">${tag('顶级财团注资中', 'gold')} <b>${esc(club.tycoon.sponsorName)}</b> 每季注资 ${Math.round(club.tycoon.grantAmount / 10_000).toLocaleString()} 万金币（资助至 S${club.tycoon.expiresSeason} 末，仍受 FFP 薪资帽约束）。</p>`
     : ''
   return `${coach}${panel(`${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own, look)}${humanMark(club.id, !!club.managed, !!club.aiTakeover)}${manager ? ` ${superAiTag('超级AI 执教', club.id)}` : club.aiTakeover ? ` ${tag('AI 接管中', 'gold')}` : ''}${legendMeta ? ` ${tag(`传奇杯 CA ${legendMeta.targetCa}`, 'gold')}` : ''} · 球员名单`, `${badge || appearance ? identity : ''}<p class="hint">${subtitle}</p>${tycoonNotice}
     ${manager ? `<section class="super-ai-dossier">

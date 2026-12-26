@@ -36,6 +36,8 @@ export type AITycoonTakeover = {
   expiresSeason: number
   sponsorName: string
   grantAmount: number
+  /** Legacy takeovers already received their first payment at signing. */
+  lastGrantSeason?: number
   round: number
 }
 
@@ -118,6 +120,30 @@ export function tycoonWeakestPositions(
     .map((entry) => entry.pos)
 }
 
+function payTycoonGrant(state: AIClubState, takeover: AITycoonTakeover, season: number): boolean {
+  if ((takeover.lastGrantSeason ?? takeover.startedSeason) >= season) return false
+  const balance = state.economy.balance + takeover.grantAmount
+  if (!Number.isSafeInteger(balance) || !Number.isSafeInteger(takeover.grantAmount) || takeover.grantAmount <= 0) return false
+  state.economy.balance = balance
+  takeover.lastGrantSeason = season
+  return true
+}
+
+/** Settle the contracted amount once per active season, independent of promotion or relegation. */
+export function settleTycoonGrants(
+  aiClubs: Record<string, AIClubState>,
+  season: number,
+  ownedClubIds?: ReadonlySet<string>,
+): number {
+  if (!isTycoonUnlocked(season)) return 0
+  let paid = 0
+  for (const [clubId, state] of Object.entries(aiClubs)) {
+    if (clubId === 'player' || ownedClubIds?.has(clubId) || !state.tycoon || !isTycoonActive(state, season)) continue
+    if (payTycoonGrant(state, state.tycoon, season)) paid++
+  }
+  return paid
+}
+
 /** 清理已到期的财团蜜月期标记。 */
 export function pruneExpiredTycoons(
   aiClubs: Record<string, AIClubState> | undefined,
@@ -157,7 +183,7 @@ export function syncWorldTycoons(
     || nextKeys.some((k) => {
       const a = prev[k]
       const b = next[k]
-      return !a || a.startedSeason !== b.startedSeason || a.expiresSeason !== b.expiresSeason || a.sponsorName !== b.sponsorName || a.grantAmount !== b.grantAmount
+      return !a || a.startedSeason !== b.startedSeason || a.expiresSeason !== b.expiresSeason || a.sponsorName !== b.sponsorName || a.grantAmount !== b.grantAmount || a.lastGrantSeason !== b.lastGrantSeason
     })
   if (nextKeys.length > 0) world.tycoons = next
   else delete world.tycoons
@@ -170,7 +196,7 @@ export function syncWorldTycoons(
  * - 仅挑选无主普通 AI 俱乐部（排除人类俱乐部、超级 AI、已有财团的俱乐部）
  * - 优先挑选积分榜第 7–16 名（中游/保级区）
  * - 每个联赛级别每季最多 1 家，全服每季最多 2 家
- * - 一次性注资并持续 2 个完整赛季，仍严格受 FFP 约束
+ * - One payment per active season; normal FFP rules still apply.
  */
 export function evaluateSeasonTycoonTakeovers(input: {
   world: WorldState
@@ -186,6 +212,7 @@ export function evaluateSeasonTycoonTakeovers(input: {
   const excludedRelegatedIds = new Set<string>(world.relegatedClubIds ?? [])
   for (const id of relegatedClubIds ?? []) excludedRelegatedIds.add(id)
   pruneExpiredTycoons(aiClubs, seasonIndex)
+  settleTycoonGrants(aiClubs, seasonIndex, ownedClubIds)
 
   if (!isTycoonUnlocked(seasonIndex)) {
     syncWorldTycoons(world, aiClubs, ownedClubIds)
@@ -260,12 +287,11 @@ export function evaluateSeasonTycoonTakeovers(input: {
       expiresSeason: seasonIndex + TYCOON_DURATION_SEASONS - 1,
       sponsorName,
       grantAmount,
+      lastGrantSeason: seasonIndex - 1,
       round,
     }
+    if (!payTycoonGrant(state, takeover, seasonIndex)) continue
     state.tycoon = takeover
-    if (Number.isSafeInteger(state.economy.balance + grantAmount)) {
-      state.economy.balance += grantAmount
-    }
     tiersTaken.add(chosen.tier)
     events.push({
       clubId: chosen.clubId,

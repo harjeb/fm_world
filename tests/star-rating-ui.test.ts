@@ -1,9 +1,23 @@
 import { describe, expect, it } from 'vitest'
-import { starRating, youthStars, youthRatingSummary } from '../src/ui/stars.ts'
+import { starRating, youthStars, youthRatingSummary, youthStarSummary } from '../src/ui/stars.ts'
 import { renderRelativePositionRatings } from '../src/ui/screens/scouting.ts'
 import { createInitialGame } from '../src/game/state.ts'
 
 describe('独立星级样式与青训星级', () => {
+  it.each([
+    [3, 5, ['full', 'full', 'full', 'unknown', 'unknown']],
+    [2.5, 4, ['full', 'full', 'gold-unknown', 'unknown', 'outline']],
+    [2.5, 4.5, ['full', 'full', 'gold-unknown', 'unknown', 'unknown-outline']],
+  ] as const)('shows the potential band %s to %s with five stars, including split boundaries', (lo, hi, states) => {
+    const html = youthStarSummary(2, { lo, hi })
+    const stars = [...html.matchAll(/class="rating-star rating-star--([a-z-]+)"/g)].map(match => match[1])
+    expect(stars).toHaveLength(10)
+    expect(stars.slice(5)).toEqual(states)
+    expect(html).toContain(`aria-label="预估潜力：${lo}～${hi} 星"`)
+    expect(html).toContain(`title="${lo}～${hi} 星`)
+    expect(html.replace(/<[^>]+>/g, '')).not.toContain('～')
+    expect(youthStarSummary(2, 3.5, true)).not.toContain('unknown')
+  })
   it('满星、半星与灰星只用专用类，不能误套全局空面板样式', () => {
     const html = starRating(2.5, '位置能力', true)
     expect(html.match(/class="rating-star /g)).toHaveLength(5)

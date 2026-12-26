@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { createWorldGame } from '../src/game/world.ts'
-import { ensureYouth, settleYouth, YOUTH_WEEK_MS } from '../src/game/youth.ts'
+import { ensureYouth, settleYouth, shiftYouthClock, youthNextScoutAt, youthView, YOUTH_WEEK_MS } from '../src/game/youth.ts'
+import { applyYouthAction } from '../src/game/youth-actions.ts'
+import { youthStars } from '../src/game/youth-rating.ts'
+import { HOUR_MS } from '../src/game/calendar.ts'
 import {
   activeYouthScoutRegion,
   applyYouthRegionProfile,
   pickYouthIntakePositions,
+  setYouthScoutRegion,
   YOUTH_SCOUT_REGION_ORDER,
   YOUTH_SCOUT_REGIONS,
   type YouthScoutRegionId,
@@ -16,6 +20,7 @@ import { createRandomPlayer } from '../src/game/data/random-players.ts'
 import { ALL_ATTRIBUTES, type AttrKey } from '../src/game/types.ts'
 
 const NOW = Date.UTC(2027, 5, 1)
+const INTERVAL = 23 * HOUR_MS
 
 function gameFor(seed: number, season: number, region: YouthScoutRegionId = 'balanced') {
   const game = createWorldGame(seed, undefined, '区域青训测试', NOW)
@@ -35,6 +40,183 @@ function intakeCandidates(seed: number, season: number, region: YouthScoutRegion
 }
 
 describe('S7 global youth scouting regions', () => {
+  it('starts scouting before the first league kickoff and repairs a future start on an existing save', () => {
+    const game = gameFor(9614, 7)
+    const youth = game.youth!
+    game.season.startedAt = NOW + 2 * HOUR_MS
+    settleYouth(game, NOW)
+    expect(youthNextScoutAt(youth)).toBe(NOW + INTERVAL)
+    youth.scoutStartedAt = game.season.startedAt
+    settleYouth(game, NOW)
+    expect(youthNextScoutAt(youth)).toBe(NOW + INTERVAL)
+    settleYouth(game, NOW + INTERVAL)
+    expect(youth.scoutReport?.period).toBe(1)
+  })
+
+  it('returns four regional prospects every 23 hours including the first report and never rerolls one', () => {
+    const game = gameFor(9611, 7, 'south_america')
+    const youth = game.youth!
+    youth.recruitPosition = 'GK'
+    const first = NOW + INTERVAL
+    settleYouth(game, first - 1)
+    expect(youth.scoutReport).toBeUndefined()
+    expect(youthNextScoutAt(youth)).toBe(first)
+    expect(settleYouth(game, first)).toBe(true)
+    const report = structuredClone(youth.scoutReport!)
+    expect(report.candidates).toHaveLength(4)
+    expect(report.candidates[0].plan.position).toBe('GK')
+    expect(YOUTH_SCOUT_REGIONS.south_america.positionPool).toContain(report.candidates[1].plan.position)
+    for (const { player } of report.candidates) {
+      expect(player.youthOrigin?.scoutRegion).toBe('south_america')
+      expect(['巴西', '阿根廷']).toContain(player.country)
+    }
+    expect(youth.intake.candidates).toHaveLength(0)
+    expect(setYouthScoutRegion(game, 'africa').ok).toBe(true)
+    expect(applyYouthAction(game, { action: 'recruit_position', position: 'CB' }, first).ok).toBe(true)
+    game.youthRefreshTickets = 1
+    expect(applyYouthAction(game, { action: 'refresh_intake' }, first).ok).toBe(true)
+    settleYouth(game, first + INTERVAL - 1)
+    expect(youth.scoutReport).toEqual(report)
+    expect(youthNextScoutAt(youth)).toBe(first + INTERVAL)
+    settleYouth(game, first + INTERVAL)
+    expect(youth.scoutReport?.region).toBe('africa')
+    expect(youth.scoutReport?.candidates[0].plan.position).toBe('CB')
+    expect(applyYouthAction(game, { action: 'sign', playerId: report.candidates[0].player.id }, first + INTERVAL).ok).toBe(false)
+  })
+
+  it('uses stable half-star estimates that cover each possible potential without exposing it', () => {
+    const game = gameFor(9617, 7)
+    settleYouth(game, NOW + INTERVAL)
+    const target = game.youth!.scoutReport!.candidates[0]
+    const estimates = new Set<string>()
+    for (let ceiling = 190; ceiling <= 240; ceiling++) {
+      target.ceiling = ceiling
+      const brief = youthView(game)!.scouting!.report!.candidates[0]
+      if (brief.detailed) throw new Error('Expected an initial report')
+      expect(brief).not.toHaveProperty('potentialStars')
+      const { lo, hi } = brief.potentialRange
+      expect(lo).toBeGreaterThanOrEqual(brief.abilityStars)
+      expect(hi).toBeLessThanOrEqual(5)
+      expect(lo).toBeLessThanOrEqual(youthStars(ceiling))
+      expect(hi).toBeGreaterThanOrEqual(youthStars(ceiling))
+      expect(hi - lo).toBeGreaterThanOrEqual(1)
+      expect(Number.isInteger(lo * 2) && Number.isInteger(hi * 2)).toBe(true)
+      expect(youthView(game)!.scouting!.report!.candidates[0]).toEqual(brief)
+      estimates.add(`${lo}–${hi}`)
+    }
+    expect([...estimates].some(s => s.includes('.5'))).toBe(true)
+    expect(estimates.size).toBeGreaterThan(2)
+  })
+
+  it.each(['GK', 'LWF'] as const)('retains a %s across two reports, revealing narrower ranges only after 36 hours', position => {
+    const game = gameFor(9615, 7, 'south_america')
+    const youth = game.youth!
+    youth.recruitPosition = position
+    const start = NOW + 2 * INTERVAL - 1
+    const due = start + 36 * HOUR_MS
+    settleYouth(game, start)
+    const [target, other] = youth.scoutReport!.candidates
+    const playerId = target.player.id
+    const view = () => youthView(game, start)!.scouting!
+    const partial = view().report!.candidates[0]
+    expect(partial.ranges).toHaveLength(3)
+    expect(partial.ranges.every(r => !r.hidden && r.hi - r.lo === 200)).toBe(true)
+    expect(partial).not.toHaveProperty('player')
+    expect(partial).not.toHaveProperty('potentialStars')
+    expect(partial).toHaveProperty('potentialRange')
+    expect(applyYouthAction(game, { action: 'investigate', playerId }, start).ok).toBe(true)
+    expect(applyYouthAction(game, { action: 'investigate', playerId: other.player.id }, start).ok).toBe(false)
+    expect(youth.scoutInvestigation?.readyAt).toBe(due)
+    settleYouth(game, start + 1)
+    expect(view().investigation?.brief).toEqual(partial)
+    settleYouth(game, due - 1)
+    expect(view().report?.period).toBe(3)
+    expect(view().investigation?.brief).toEqual(partial)
+    expect(settleYouth(game, due)).toBe(true)
+    const detailed = view().investigation!.brief!
+    expect(detailed.id).toBe(playerId)
+    expect(detailed.detailed).toBe(true)
+    expect(detailed).toHaveProperty('potentialStars', youthStars(target.ceiling))
+    expect(detailed).not.toHaveProperty('potentialRange')
+    expect(detailed.ranges.filter(r => r.hidden).length).toBeGreaterThanOrEqual(8)
+    expect(detailed.ranges.filter(r => !r.hidden)).toHaveLength(position === 'GK' ? 6 : 7)
+    const hidden = personalHiddenCeilingsOf(target.player)
+    for (const r of detailed.ranges) {
+      const ceiling = r.hidden ? hidden[r.key]! : target.player.ceilings![r.key]
+      expect(r.lo).toBeLessThanOrEqual(ceiling)
+      expect(r.hi).toBeGreaterThanOrEqual(ceiling)
+      expect(r.hi - r.lo).toBe(r.hidden ? 3 : 100)
+    }
+    expect(view().investigation).not.toHaveProperty('retained')
+    expect(applyYouthAction(game, { action: 'sign', playerId }, due).ok).toBe(true)
+    expect(applyYouthAction(game, { action: 'sign', playerId }, due).ok).toBe(false)
+    expect(youth.scoutInvestigation).toBeUndefined()
+    expect(youth.members.at(-1)?.player.id).toBe(playerId)
+    expect(youth.scoutReport?.candidates).toHaveLength(4)
+    expect(applyYouthAction(game, { action: 'sign', playerId: youth.scoutReport!.candidates[0].player.id }, due).ok).toBe(true)
+    expect(youth.intake.signed).toHaveLength(0)
+  })
+
+  it('guards investigation slots and clears them on cancellation or signing from the same batch', () => {
+    const game = gameFor(9616, 7)
+    const at = NOW + INTERVAL
+    settleYouth(game, at)
+    const [a, b] = game.youth!.scoutReport!.candidates.map(m => m.player.id)
+    const act = (action: string, playerId: string) => applyYouthAction(game, { action, playerId }, at).ok
+    expect(act('investigate', 'unknown')).toBe(false)
+    expect(act('investigate', a)).toBe(true)
+    expect(act('end_investigation', b)).toBe(false)
+    expect(act('end_investigation', a)).toBe(true)
+    expect(act('investigate', b)).toBe(true)
+    expect(act('sign', a)).toBe(true)
+    expect(game.youth!.scoutInvestigation).toBeUndefined()
+    expect(act('investigate', b)).toBe(false)
+    shiftYouthClock(game, INTERVAL)
+    settleYouth(game, at)
+    const id = game.youth!.scoutReport!.candidates[0].player.id
+    expect(act('investigate', id)).toBe(true)
+    shiftYouthClock(game, 36 * HOUR_MS)
+    settleYouth(game, at)
+    expect(game.youth!.scoutInvestigation?.completed).toBe(true)
+    expect(act('end_investigation', id)).toBe(true)
+    expect(act('sign', id)).toBe(false)
+  })
+
+  it('allows one signing per report independently of weekly recruitment, respecting academy capacity', () => {
+    const game = gameFor(9612, 7)
+    const youth = game.youth!
+    const first = NOW + INTERVAL
+    settleYouth(game, first)
+    const [a, b] = youth.scoutReport!.candidates
+    const sign = (playerId: string, at = first) => applyYouthAction(game, { action: 'sign', playerId }, at)
+    expect(sign(a.player.id).ok).toBe(true)
+    expect(youth.members.at(-1)?.player.id).toBe(a.player.id)
+    expect(youth.intake.signed).toEqual([])
+    expect(sign(a.player.id).ok).toBe(false)
+    expect(sign(b.player.id).ok).toBe(false)
+    settleYouth(game, first + INTERVAL)
+    expect(sign(youth.scoutReport!.candidates[0].player.id, first + INTERVAL).ok).toBe(true)
+    settleYouth(game, first + INTERVAL * 2)
+    expect(sign(youth.scoutReport!.candidates[0].player.id, first + INTERVAL * 2).error).toContain('已满')
+    expect(youth.members).toHaveLength(8)
+  })
+
+  it('skips missed reports, follows the offline clock and stays locked before S7', () => {
+    const legacy = gameFor(9613, 6)
+    settleYouth(legacy, NOW + YOUTH_WEEK_MS)
+    expect(legacy.youth!.scoutReport).toBeUndefined()
+    const game = gameFor(9613, 7)
+    const fast = structuredClone(game)
+    const delta = 6 * INTERVAL
+    settleYouth(game, NOW + delta)
+    settleYouth(fast, NOW)
+    shiftYouthClock(fast, delta)
+    settleYouth(fast, NOW)
+    expect(fast.youth!.scoutReport?.period).toBe(6)
+    expect(fast.youth!.scoutReport?.candidates.map(m => m.player.id)).toEqual(game.youth!.scoutReport!.candidates.map(m => m.player.id))
+    expect(youthNextScoutAt(fast.youth!)).toBe(NOW + INTERVAL)
+  })
+
   it('gates region behaviour to S7+ and keeps balanced / pre-S7 intake deterministic and unchanged', () => {
     const balancedS7 = intakeCandidates(9101, 7, 'balanced')
     const unsetS7 = (() => {

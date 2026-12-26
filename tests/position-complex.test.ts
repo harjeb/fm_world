@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { HOUR_MS } from '../src/game/calendar.ts'
+import { availableFacilityIds, economyOf, MAX_FACILITY_STAGE } from '../src/game/economy.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import {
   advanceAiPositionComplex,
@@ -122,6 +123,31 @@ describe('S6 绿茵专项训练综合体（Position Performance Complex）', () 
     expect(positionComplexBonusFor(full, 'W').wStaminaScale).toBe(0.93)
     expect(positionComplexBonusFor({ w: 10 }, 'W').wStaminaScale).toBe(0.96)
     expect(positionComplexBonusFor(full, 'GK').gkParryReduction).toBe(0.08)
+  })
+
+  it('collapses only a fully upgraded facility group by default and respects manual expansion', () => {
+    const game = createInitialGame(906)
+    const previous = { clubTab: ui.clubTab, facilityCollapsed: ui.facilityCollapsed }
+    try {
+      game.season.index = 7
+      setGame(game)
+      ui.clubTab = 'facilities'
+      ui.facilityCollapsed = { complex: false }
+      const ids = availableFacilityIds(7)
+      const economy = economyOf(game)
+      for (const id of ids) economy[id] = MAX_FACILITY_STAGE
+      economy[ids[0]]--
+      expect(renderClub()).toContain('data-section="basic" aria-expanded="true"')
+      economy[ids[0]]++
+      const html = renderClub()
+      expect(html).toContain('data-section="basic" aria-expanded="false"')
+      expect(html).toContain('id="facility-basic" hidden')
+      expect(html).toContain('pos-complex-cards')
+      ui.facilityCollapsed.basic = false
+      expect(renderClub()).toContain('class="facility-cards"')
+    } finally {
+      Object.assign(ui, previous)
+    }
   })
 
   it('俱乐部设施页 UI：S5 隐藏综合体，S6 展示全部 5 座专项馆与施工状态', () => {

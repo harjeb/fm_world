@@ -2,7 +2,8 @@ import { careerPanel } from '../season-features.ts'
 import type { AttrKey, Player } from '../../game/types.ts'
 import { clubLook, loanBadge, youthBadge } from '../components.ts'
 import { DISPLAY_POSITION_MIN } from '../../game/display-positions.ts'
-import { isPromotedYouthGrowing, isYouthTrainee, youthCA } from '../../game/youth.ts'
+import { isPromotedYouthGrowing, isYouthTrainee, youthCA, youthScoutBriefFor } from '../../game/youth.ts'
+import { renderScoutDetail } from '../youth-scout.ts'
 import { youthRatingSummary } from '../stars.ts'
 import { ATTR_GROUPS } from '../../game/data/attributes.ts'
 import { aiTransferOffers } from '../../game/market.ts'
@@ -242,6 +243,8 @@ function detailClubId(playerId: string, ownClub: boolean, transferClub?: string)
 
 export function renderDetailOverlay(): string {
   if (!ui.detailPlayerId) return ''
+  const prospect = youthScoutBriefFor(game.youth, ui.detailPlayerId)
+  if (prospect) return renderScoutDetail(prospect)
   // 联机转会名单以服务器报价为准；即使本赛区缓存里也有同一名球员，也不能显示过期的装备卡属性。
   const isBuyTab = ui.transferTab === 'ai' || ui.transferTab === 'radar'
   const offer = isOnlineMode() && ui.screen === 'transfer' && isBuyTab && !game.roster.some((item) => item.id === ui.detailPlayerId)

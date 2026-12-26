@@ -23,6 +23,7 @@ export type YouthScoutRegionMeta = {
   positionBias: string
   attributeBias: string
   positionPool: readonly DetailedPosition[]
+  countries?: readonly string[]
   /** Main ceiling multipliers and hidden attribute priorities. Preserve each prospect’s peak CA. */
   potentialWeights: Partial<Record<AttrKey, number>>
   /** Outfield traits favored by this region's playing style. */
@@ -48,6 +49,7 @@ export const YOUTH_SCOUT_REGIONS: Readonly<Record<YouthScoutRegionId, YouthScout
   },
   south_america: {
     id: 'south_america',
+    countries: ['巴西', '阿根廷'],
     name: '南美技术沃土',
     styleLabel: '桑巴 / 潘帕斯技术流',
     summary: '盛产盘带灵巧、创造力突出的攻击型边锋、影锋与前腰苗子。',
@@ -60,6 +62,7 @@ export const YOUTH_SCOUT_REGIONS: Readonly<Record<YouthScoutRegionId, YouthScout
   },
   west_europe: {
     id: 'west_europe',
+    countries: ['英格兰', '西班牙', '法国', '德国'],
     name: '西欧传控学院',
     styleLabel: '拉玛西亚 / 全攻全守',
     summary: '擅长培养视野开阔、传控细腻的中场节拍器、出球中卫与内收边卫。',
@@ -72,6 +75,7 @@ export const YOUTH_SCOUT_REGIONS: Readonly<Record<YouthScoutRegionId, YouthScout
   },
   north_east_europe: {
     id: 'north_east_europe',
+    countries: ['瑞典', '克罗地亚', '保加利亚'],
     name: '北欧东欧硬汉带',
     styleLabel: '高空防线与支点反击',
     summary: '偏好发掘对抗强硬的中卫、支点中锋与铁腰型硬汉苗子。',
@@ -84,6 +88,7 @@ export const YOUTH_SCOUT_REGIONS: Readonly<Record<YouthScoutRegionId, YouthScout
   },
   africa: {
     id: 'africa',
+    countries: ['尼日利亚', '塞内加尔', '加纳', '摩洛哥'],
     name: '非洲风暴走廊',
     styleLabel: '高速转换与边路爆破',
     summary: '盛产爆发力与体能出众的高速边锋、突击前锋与大范围扫荡后腰。',
@@ -96,6 +101,7 @@ export const YOUTH_SCOUT_REGIONS: Readonly<Record<YouthScoutRegionId, YouthScout
   },
   gk_cradle: {
     id: 'gk_cradle',
+    countries: ['意大利', '德国'],
     name: '传统门将摇篮',
     styleLabel: '意大利 / 德国门将学院',
     summary: '门将产出概率大幅提升（约 2.2×），适合定向寻觅未来一号门神。',
