@@ -15,6 +15,13 @@ import { scoutKeepsOnMarket } from './scouting.ts'
 /** 每天自由市场上至少有多少人。 */
 export const FREE_MARKET_TARGET = 200
 
+/**
+ * 即使存量挂牌人数已超过 200（例如多赛季积累的解约/转会自由球员），
+ * 每天仍保底投放一批新的随机自由球员（3 轮完整 25 位置模板 = 75 人，次日无人签约自动清理），
+ * 确保老存档/多赛季服每天都有新鲜适龄新秀与 S7 潜力觉醒供给。
+ */
+export const FREE_MARKET_MIN_DAILY_FRESH = 75
+
 /** 自由市场每日随机球员基础 CA 区间：常规 200-230，小概率出现 230.5-240 的高潜遗珠。 */
 export const MARKET_RANDOM_CA_MIN = 200
 export const MARKET_RANDOM_CA_MAX = 230
@@ -87,7 +94,8 @@ export function refreshFreeMarket(input: {
     return false
   })
   const visiblePool = pool.filter((player) => input.busy?.(player.id) || isOnMarketToday(anchor, player, now))
-  const need = FREE_MARKET_TARGET - visiblePool.length
+  const todayFillers = pool.filter((player) => player.marketDay === day).length
+  const need = Math.max(FREE_MARKET_TARGET - visiblePool.length, FREE_MARKET_MIN_DAILY_FRESH - todayFillers)
   const counts = new Map<DetailedPosition, number>()
   for (const player of visiblePool) {
     const pos = mainDetailedPosition(player)

@@ -28,6 +28,8 @@ export type SharedWorld = {
   marketRandomCaVersion?: 2
   /** 自由市场每日补充位置配比升级版本（1 = 单列并提高边后卫/翼卫占比与下限）。 */
   marketPositionBalanceVersion?: 1
+  /** 自由市场高库存保底每日新秀投放版本（1 = 即使存量满 200 人，每天仍固定补充一批新随机球员以保障 S7 潜力新秀供给）。 */
+  marketDailyFreshVersion?: 1
   /** AI 培养卡补齐技能版本（1 = 为历史已练卡但无技能字段的 AI 球员补齐培养技能）。 */
   aiCardSkillsVersion?: 1
   /** AI 历史级别转播分成差额补发版本（1 = 按历季真实级别补齐漏发的顶级/一级转播分成）。 */

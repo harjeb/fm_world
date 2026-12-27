@@ -8000,6 +8000,12 @@ document.addEventListener('change', async (event) => {
     render()
     return
   }
+  if (target.id === 'club-talent-watch') {
+    ui.clubTalentWatchOnly = (target as HTMLInputElement).checked
+    ui.clubPage = 0
+    render()
+    return
+  }
   if (target.id === 'ai-buy-sort') {
     const [key, dir] = target.value.split(':')
     if (key) ui.aiBuySort = key as AiTransferSortKey

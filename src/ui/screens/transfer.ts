@@ -192,9 +192,13 @@ function sortSellRoster(roster: readonly Player[], key: SellTransferSortKey, dir
   })
 }
 
+function isTalentWatchVisible(player: Pick<Player, 'talentWatch' | 'age'>): boolean {
+  return player.talentWatch === true && (player.age ?? 99) <= 19
+}
+
 function nameCell(player: Pick<Player, 'talentWatch' | 'age' | 'id' | 'name' | 'enName' | 'youthOrigin' | 'loan'> & Partial<Pick<Player, 'styleImprint' | 'routeId' | 'retiringSeason'>>): string {
   const retiringTag = isRetiringThisSeason(game, player) ? tag('本季末退役', 'bad') : ''
-  return `<td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${loanBadge(player)}${youthBadge(player)}${retiringTag}${player.talentWatch && (player.age ?? 99) <= 19 ? '<small class="good">值得跟踪</small>' : ''}<small>${esc(player.enName)}</small>${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>`
+  return `<td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${loanBadge(player)}${youthBadge(player)}${retiringTag}${isTalentWatchVisible(player) ? '<small class="good">值得跟踪</small>' : ''}<small>${esc(player.enName)}</small>${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>`
 }
 
 function marketTab(): string {
@@ -407,9 +411,12 @@ function auctionTab(): string {
   }).join('')
   const query = ui.clubSearch.trim().toLowerCase()
   const onAuction = new Set(running.map((auction) => auction.playerId))
+  const availablePool = marketState.pool.filter((player) => !onAuction.has(player.id))
+  const watchCount = availablePool.filter((player) => isTalentWatchVisible(player)).length
+  const showWatchFilter = seasonIdx >= 7 || watchCount > 0 || ui.clubTalentWatchOnly
   const agents = sortFreeAgents(
-    marketState.pool
-      .filter((player) => !onAuction.has(player.id) && matchesPos(player, ui.clubPos) && `${player.name} ${player.enName} ${player.country} ${traitNameOf(player.traitId)} ${traitEffectText(player.traitId)}`.toLowerCase().includes(query))
+    availablePool
+      .filter((player) => (!ui.clubTalentWatchOnly || isTalentWatchVisible(player)) && matchesPos(player, ui.clubPos) && `${player.name} ${player.enName} ${player.country} ${traitNameOf(player.traitId)} ${traitEffectText(player.traitId)} ${isTalentWatchVisible(player) ? '值得跟踪' : ''}`.toLowerCase().includes(query))
       .map((player) => ({ player, ca: initialDisplayCA(player), price: minimumBid(player, undefined, seasonIdx) })),
     ui.clubSort,
     ui.clubSortDir,
@@ -457,6 +464,7 @@ function auctionTab(): string {
         <button class="btn small" data-action="club-search">搜索</button>
         ${posSeg(ui.clubPos, 'data-club-pos')}
         ${sortSelect('club-sort', ui.clubSort, ui.clubSortDir, FREE_SORT_OPTIONS_ONLINE)}
+        ${showWatchFilter ? `<label class="check-field"><input type="checkbox" id="club-talent-watch" ${ui.clubTalentWatchOnly ? 'checked' : ''}>仅看值得跟踪${watchCount > 0 ? ` (${watchCount})` : ''}</label>` : ''}
         <span class="muted small">阵容 ${game.roster.length} / ${SQUAD_LIMIT} · 余额 ${economy.balance.toLocaleString()}</span>
       </div>
       ${game.roster.length > SQUAD_LIMIT ? `<p class="warn-text">阵容 ${game.roster.length} / ${SQUAD_LIMIT}，已超编：必须裁掉 ${game.roster.length - SQUAD_LIMIT} 人才能进入比赛。</p>` : ''}
@@ -481,13 +489,17 @@ function freeTab(): string {
   const economy = economyOf(game)
   const query = ui.clubSearch.trim().toLowerCase()
   const now = Date.now()
+  const seasonIdx = valuationSeasonOf(game)
+  const availablePool = game.freeStars.filter((player) => isLocalFreeAgentAvailable(game, player, now))
+  const watchCount = availablePool.filter((player) => isTalentWatchVisible(player)).length
+  const showWatchFilter = seasonIdx >= 7 || watchCount > 0 || ui.clubTalentWatchOnly
   // 特性也能搜：想找“单刀”“点球”的球星时不用一个个点开看。
   // 球星只在挂牌日出现在市场；不在窗口里的直接不列出来（这是隐藏日程）。
   const agents = sortFreeAgents(
-    game.freeStars
-      .filter((player) => isLocalFreeAgentAvailable(game, player, now))
+    availablePool
+      .filter((player) => !ui.clubTalentWatchOnly || isTalentWatchVisible(player))
       .filter((player) => matchesPos(player, ui.clubPos))
-      .filter((player) => `${player.name} ${player.enName} ${player.country} ${traitNameOf(player.traitId)} ${traitEffectText(player.traitId)}`.toLowerCase().includes(query))
+      .filter((player) => `${player.name} ${player.enName} ${player.country} ${traitNameOf(player.traitId)} ${traitEffectText(player.traitId)} ${isTalentWatchVisible(player) ? '值得跟踪' : ''}`.toLowerCase().includes(query))
       .map((player) => ({ player, ca: initialDisplayCA(player), price: freeAgentAsking(game, player) })),
     ui.clubSort,
     ui.clubSortDir,
@@ -519,6 +531,7 @@ function freeTab(): string {
       <button class="btn small" data-action="club-search">搜索</button>
       ${posSeg(ui.clubPos, 'data-club-pos')}
       ${sortSelect('club-sort', ui.clubSort, ui.clubSortDir, FREE_SORT_OPTIONS_OFFLINE)}
+      ${showWatchFilter ? `<label class="check-field"><input type="checkbox" id="club-talent-watch" ${ui.clubTalentWatchOnly ? 'checked' : ''}>仅看值得跟踪${watchCount > 0 ? ` (${watchCount})` : ''}</label>` : ''}
       <span class="muted small">阵容 ${game.roster.length} / ${SQUAD_LIMIT} · 余额 ${economy.balance.toLocaleString()}</span>
     </div>
     <p class="hint">自由市场每日北京时间 ${FREE_MARKET_REFRESH_LABEL} 刷新名单；市场球探目标在考察期间及报告完成后额外保留 12 小时，并非独占，仍可能被他人签走。签人要谈判：他会问你的赛季目标和给他的位置，报价越高成功率越高。不是所有球员随时都能碰到。</p>
@@ -558,6 +571,7 @@ function aiTab(): string {
   const hasClause = (p: Pick<Player, 'loan'> & { contract?: { releaseClause?: number; relegationReleaseClause?: number } }, tId: string, tClause?: number) => !p.loan && Boolean(tClause || p.contract?.releaseClause || (p.contract?.relegationReleaseClause && round <= 10 && game.world?.relegatedClubIds?.includes(tId)))
   const loanWindowErr = loanWindowError(game)
   const isLoanable = (p: Pick<Player, 'name' | 'age' | 'loan'>, terms: ReleaseAssessment) => loanInRejectionReason({ player: p, terms }) === null
+  const radarWatchCount = all.filter((item) => isTalentWatchVisible(item.player)).length
 
   const rows = all
     .filter((item) => (ui.aiBuyTeam === 'ALL' || item.team.id === ui.aiBuyTeam)
@@ -568,8 +582,9 @@ function aiTab(): string {
         || (filter === 'expiring' && isExpiring(item.player))
         || (filter === 'free-eligible' && isBosmanOk(item.player))
         || (filter === 'clause' && hasClause(item.player, item.team.id, item.terms.releaseClause))
-        || (filter === 'loanable' && !loanWindowErr && !item.blocked && isLoanable(item.player, item.terms)))
-      && (!search || [item.player.name, item.player.enName, item.player.country, item.team.name].some((value) => value?.toLowerCase().includes(search))))
+        || (filter === 'loanable' && !loanWindowErr && !item.blocked && isLoanable(item.player, item.terms))
+        || (filter === 'talent-watch' && isTalentWatchVisible(item.player)))
+      && (!search || [item.player.name, item.player.enName, item.player.country, item.team.name, isTalentWatchVisible(item.player) ? '值得跟踪' : ''].some((value) => value?.toLowerCase().includes(search))))
     .sort((a, b) => {
       if (sortKey === 'asking') {
         const availA = a.asking !== null && (!a.blocked || Boolean(a.swapOnly))
@@ -661,6 +676,9 @@ function aiTab(): string {
     { id: 'free-eligible', label: `R${BOSMAN_OPEN_ROUND}+ 免签` },
     { id: 'clause', label: '含解约金' },
     { id: 'loanable', label: '可租借' },
+    ...(seasonIdx >= 7 || radarWatchCount > 0 || filter === 'talent-watch'
+      ? [{ id: 'talent-watch' as const, label: radarWatchCount > 0 ? `值得跟踪 (${radarWatchCount})` : '值得跟踪' }]
+      : []),
   ]
   return `<div class="banner ${game.activeMatch ? 'warn' : open ? 'good' : 'muted'}">${icon('swap', 16)}<b>${game.activeMatch ? '比赛进行中暂不可谈判' : '从 AI 球队买人'}</b><span>${game.activeMatch ? '当前有比赛正在进行，结束后即可恢复谈判。' : `点击「谈判」即可查看情报并一键全现金签约，想省现金可在弹窗里展开分期/互换；也支持解约金、R${BOSMAN_OPEN_ROUND}+ 0费预签与租借。`}</span></div>
     ${panel(`全世界 AI 球队 <small>${rows.length} 人</small>`, `

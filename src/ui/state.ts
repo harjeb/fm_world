@@ -56,7 +56,7 @@ export type KitPreview = Partial<Record<'equippedKitPattern' | 'equippedKitTempl
 export type ClubTab = 'board' | 'ffp' | 'facilities' | 'staff' | 'contracts' | 'shirt-numbers' | 'hall-of-fame' | 'appearance' | 'history'
 export type AchievementFilter = 'all' | 'standard' | 'hidden' | 'unlocked'
 export type TransferTab = 'sell' | 'radar' | 'free' | 'offers' | 'ledger' | 'market' | 'ai'
-export type RadarQuickFilter = 'all' | 'ffp' | 'expiring' | 'free-eligible' | 'clause' | 'loanable'
+export type RadarQuickFilter = 'all' | 'ffp' | 'expiring' | 'free-eligible' | 'clause' | 'loanable' | 'talent-watch'
 export type FreeTransferSortKey = 'ca' | 'age' | 'price' | 'pos' | 'name'
 export type AiTransferSortKey = 'ca' | 'age' | 'asking' | 'value' | 'minutes' | 'pos' | 'name'
 export type SellTransferSortKey = 'ca' | 'value' | 'suggested' | 'pos' | 'name'
@@ -91,6 +91,7 @@ export type UIState = {
   scoutExpeditionPage: number
   clubSearch: string
   clubPos: PositionFilter
+  clubTalentWatchOnly: boolean
   clubSort: FreeTransferSortKey
   clubSortDir: 1 | -1
   clubPage: number
@@ -347,6 +348,7 @@ export const ui: UIState = {
   scoutExpeditionPage: 0,
   clubSearch: '',
   clubPos: 'ALL',
+  clubTalentWatchOnly: false,
   clubSort: 'ca',
   clubSortDir: -1,
   clubPage: 0,
