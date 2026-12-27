@@ -69,8 +69,8 @@ export function talentWatchComment(subject: TalentWatchSubject | undefined | nul
 export function renderTalentWatchLine(subject: TalentWatchSubject | undefined | null, options: { compact?: boolean } = {}): string {
   const comment = talentWatchComment(subject)
   if (!comment) return ''
-  if (options.compact) return '<small class="muted talent-watch talent-watch-compact">值得跟踪</small>'
-  return `<p class="hint talent-watch talent-watch-full">${esc(comment)}</p>`
+  if (options.compact) return '<span class="talent-watch talent-watch-compact talent-watch-badge">★ 值得跟踪</span>'
+  return `<div class="talent-watch talent-watch-full" role="note"><span class="talent-watch-star" aria-hidden="true">★</span><span>${esc(comment)}</span></div>`
 }
 
 function validGrants(grants: readonly TalentGrant[] | undefined): TalentGrant[] {

@@ -85,7 +85,7 @@ export function drawMarketTalents(
   const chance = 0.25 * Math.min(1, space / Math.max(1, limit - Math.floor(ledger.clubs * 0.4)))
   let hits = 0
   for (const player of pool) {
-    if (hint() < 0.08) player.talentWatch = true
+    if (hint() < 0.16) player.talentWatch = true
     if (draw() < chance) hits++
   }
   const amount = Math.min(hits, Math.ceil(ledger.clubs * 0.6) - ledger.generated, space)

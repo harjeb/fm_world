@@ -586,6 +586,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     marketRandomCaVersion: loadedWorld ? loadedWorld.marketRandomCaVersion : 2,
     marketPositionBalanceVersion: loadedWorld ? loadedWorld.marketPositionBalanceVersion : 1,
     marketDailyFreshVersion: loadedWorld ? loadedWorld.marketDailyFreshVersion : 1,
+    marketStagnantPruneVersion: loadedWorld ? loadedWorld.marketStagnantPruneVersion : 1,
     aiCardSkillsVersion: loadedWorld ? loadedWorld.aiCardSkillsVersion : 1,
     aiTierIncomeBackfillVersion: loadedWorld ? loadedWorld.aiTierIncomeBackfillVersion : 1,
     aiRolloverRecoveryVersion: loadedWorld ? loadedWorld.aiRolloverRecoveryVersion : 2,
@@ -3687,12 +3688,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const needsMarketCaUpgrade = sharedWorld.marketRandomCaVersion !== 2
     const needsPositionBalanceUpgrade = sharedWorld.marketPositionBalanceVersion !== 1
     const needsDailyFreshUpgrade = sharedWorld.marketDailyFreshVersion !== 1
+    const needsStagnantPruneUpgrade = sharedWorld.marketStagnantPruneVersion !== 1
     if (needsMarketCaUpgrade || needsPositionBalanceUpgrade || needsDailyFreshUpgrade) {
       market.pool = market.pool.filter((player) => player.marketDay === undefined || busy(player.id))
       sharedWorld.freeMarketDay = undefined
       sharedWorld.marketRandomCaVersion = 2
       sharedWorld.marketPositionBalanceVersion = 1
       sharedWorld.marketDailyFreshVersion = 1
+    }
+    if (needsStagnantPruneUpgrade) {
+      // 保留当天已投放的随机新秀（避免重复触发或丢失已生成的值得跟踪标记），仅触发存量非球星精简。
+      sharedWorld.freeMarketDay = undefined
+      sharedWorld.marketStagnantPruneVersion = 1
     }
     if (sharedWorld.freeMarketDay === day) {
       const pool = market.pool.filter(player => player.marketDay === undefined || player.marketDay >= day || busy(player.id))
@@ -3706,7 +3713,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     sharedWorld.freeMarketDay = day
     const result = refreshFreeMarket({ pool: market.pool, anchor, now: t, seed: sharedWorld.seed, busy })
-    if (result.changed || needsMarketCaUpgrade || needsPositionBalanceUpgrade || needsDailyFreshUpgrade) {
+    if (result.changed || needsMarketCaUpgrade || needsPositionBalanceUpgrade || needsDailyFreshUpgrade || needsStagnantPruneUpgrade) {
       const ledger = currentTalentLedger()
       if (ledger) {
         const existing = new Set(market.pool.map(p => p.id))

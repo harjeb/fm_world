@@ -3372,6 +3372,11 @@ document.addEventListener('click', async (event) => {
       ui.clubPage = 0
       render()
       break
+    case 'toggle-club-talent-watch':
+      ui.clubTalentWatchOnly = !ui.clubTalentWatchOnly
+      ui.clubPage = 0
+      render()
+      break
     case 'club-prev':
     case 'club-next':
       ui.clubPage = Math.max(0, ui.clubPage + (action === 'club-next' ? 1 : -1))
@@ -7996,12 +8001,6 @@ document.addEventListener('change', async (event) => {
     const [key, dir] = target.value.split(':')
     if (key) ui.clubSort = key as FreeTransferSortKey
     ui.clubSortDir = dir === 'asc' ? 1 : -1
-    ui.clubPage = 0
-    render()
-    return
-  }
-  if (target.id === 'club-talent-watch') {
-    ui.clubTalentWatchOnly = (target as HTMLInputElement).checked
     ui.clubPage = 0
     render()
     return

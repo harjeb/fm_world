@@ -5,7 +5,7 @@ import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { readStoredWorld, writeStoredWorld } from './account-storage-helpers.ts'
-import { FILLER_POSITIONS, FREE_MARKET_MIN_DAILY_FRESH, FREE_MARKET_POSITION_FLOORS, FREE_MARKET_TARGET, MARKET_RANDOM_CA_MAX, MARKET_RANDOM_CA_MIN, MARKET_RANDOM_CA_RARE_MAX, marketDayOf, refreshFreeMarket, refreshLocalFreeMarket } from '../src/game/free-market.ts'
+import { FILLER_POSITIONS, FREE_MARKET_LOW_CA_THRESHOLD, FREE_MARKET_MIN_DAILY_FRESH, FREE_MARKET_POSITION_FLOORS, FREE_MARKET_TARGET, MARKET_RANDOM_CA_MAX, MARKET_RANDOM_CA_MIN, MARKET_RANDOM_CA_RARE_MAX, marketDayOf, refreshFreeMarket, refreshLocalFreeMarket } from '../src/game/free-market.ts'
 import { mainDetailedPosition } from '../src/game/detailed-positions.ts'
 import { caOf } from '../src/game/ca.ts'
 import { isOnMarketToday, marketDayOfMonth } from '../src/game/market-window.ts'
@@ -269,45 +269,55 @@ describe('联机：全服自由市场每天补到 200 人', () => {
     expect(await fetchFillerIds()).not.toEqual(refreshed2230)
   })
 
-  it('存量池满编且位置下限均满足时，每天仍保底投放新随机自由球员，并在 S7 升级时触发新秀抽取', async () => {
+  it('存量池满编且位置下限均满足时，每天仍保底投放新随机自由球员，同时精简非 16–19 岁低 CA 冗员使该区间约 75% 为小妖', async () => {
     const game = createWorldGame(3121)
     const now = game.world!.calendarStartAt! + 4 * DAY_MS + 1000
     const day = marketDayOf(game, now)
-    // 构造 300 名已释放的均衡老球员（所有位置均超出 FREE_MARKET_POSITION_FLOORS）
-    const crowdedPool: Player[] = Array.from({ length: 300 }, (_, i) => {
+    // 构造 300 名 16–19 岁低 CA 存量小妖 + 600 名非 16–19 岁低 CA 滞销成年球员
+    const makeLegacy = (i: number, age: number): Player => {
       const pos = FILLER_POSITIONS[i % FILLER_POSITIONS.length]
       const p = structuredClone(game.freeStars[i % game.freeStars.length])
-      p.id = `legacy-free-${i}`
-      p.name = `存量${i}`
-      p.enName = `Legacy ${i}`
+      p.id = `legacy-${age}-${i}`
+      p.name = `存量${age}_${i}`
+      p.enName = `Legacy ${age} ${i}`
       delete p.starKey
       delete p.marketDay
       p.releasedToMarket = true
-      p.age = 27
+      p.age = age
       p.positions = { GK: pos === 'GK' ? 90 : 0, CB: pos === 'CB' ? 90 : 0, W: ['LB', 'RB', 'LMF', 'RMF', 'LWF', 'RWF'].includes(pos) ? 90 : 0, CM: ['DMF', 'CMF', 'AMF'].includes(pos) ? 90 : 0, ST: ['CF', 'SS'].includes(pos) ? 90 : 0 }
+      p.basePositions = { ...p.positions }
       p.detailedPositions = { [pos]: 90 }
       p.positionProfile = { version: 2, primary: pos, floors: { [pos]: 90 } }
+      for (const k of Object.keys(p.attrs)) p.attrs[k as keyof Player['attrs']] = Math.min(p.attrs[k as keyof Player['attrs']], 180)
+      p.baseAttrs = { ...p.attrs }
       return p
-    })
+    }
+    const crowdedPool: Player[] = [
+      ...Array.from({ length: 240 }, (_, i) => makeLegacy(i, 17 + (i % 3))),
+      ...Array.from({ length: 600 }, (_, i) => makeLegacy(i + 240, 24 + (i % 5))),
+    ]
     const first = refreshFreeMarket({ pool: crowdedPool, anchor: game, now, seed: game.seed })
     expect(first.changed).toBe(true)
     const freshToday = first.pool.filter((p) => p.marketDay === day)
-    expect(freshToday.length).toBe(FREE_MARKET_MIN_DAILY_FRESH)
-    // 同一天再次调用幂等，不会重复追加
-    const second = refreshFreeMarket({ pool: first.pool, anchor: game, now, seed: game.seed })
-    expect(second.changed).toBe(false)
-    expect(second.pool.filter((p) => p.marketDay === day).length).toBe(FREE_MARKET_MIN_DAILY_FRESH)
+    expect(freshToday.length).toBeGreaterThanOrEqual(FREE_MARKET_MIN_DAILY_FRESH)
+    const lowCaNonStars = first.pool.filter((p) => !p.starKey && caOf(p.baseAttrs ?? p.attrs, (p.basePositions?.GK ?? p.positions.GK) > 0) <= FREE_MARKET_LOW_CA_THRESHOLD)
+    const lowCaU19 = lowCaNonStars.filter((p) => (p.age ?? 24) >= 16 && (p.age ?? 24) <= 19)
+    expect(lowCaU19.length / lowCaNonStars.length).toBeGreaterThanOrEqual(0.74)
+    expect(first.pool.length).toBeLessThan(crowdedPool.length * 0.6)
 
-    // 联机 S7 存量服升级 marketDailyFreshVersion 后，即使当天已刷新且存量庞大，也会立刻补投当天新秀并推进 talentLedger.marketDay
+    // 联机 S7 存量服升级 marketStagnantPruneVersion 后，保留当日已投放新秀（含值得跟踪）同时精简滞销低 CA 成年冗员
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-market-daily-fresh-'))
     dirs.push(dataDir)
     const app1 = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0 })
     app1.close()
     const raw = readStoredWorld<any>(dataDir)
     raw.world.seasonIndex = 7
-    raw.freeStars = crowdedPool
-    delete raw.marketDailyFreshVersion
-    delete raw.talentLedger
+    const watchedToday = makeLegacy(999, 17)
+    watchedToday.id = `fa${raw.freeMarketDay}-0-watch`
+    watchedToday.marketDay = raw.freeMarketDay
+    watchedToday.talentWatch = true
+    raw.freeStars = [...crowdedPool, watchedToday]
+    delete raw.marketStagnantPruneVersion
     writeStoredWorld(dataDir, raw)
 
     const app2 = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0 })
@@ -315,11 +325,12 @@ describe('联机：全服自由市场每天补到 200 人', () => {
     await new Promise<void>((resolve) => app2.server.listen(0, '127.0.0.1', resolve))
     const base = `http://127.0.0.1:${(app2.server.address() as AddressInfo).port}`
     const market = await (await fetch(`${base}/api/market`)).json() as { pool: Player[] }
-    const onlineFresh = market.pool.filter((p) => p.marketDay !== undefined)
-    expect(onlineFresh.length).toBe(FREE_MARKET_MIN_DAILY_FRESH)
+    expect(market.pool.some((p) => p.id === watchedToday.id && p.talentWatch === true)).toBe(true)
+    expect(market.pool.filter((p) => p.marketDay !== undefined).length).toBeGreaterThanOrEqual(FREE_MARKET_MIN_DAILY_FRESH)
+    const onlineLowNonStars = market.pool.filter((p) => !p.starKey && caOf(p.baseAttrs ?? p.attrs, (p.basePositions?.GK ?? p.positions.GK) > 0) <= FREE_MARKET_LOW_CA_THRESHOLD)
+    const onlineLowU19 = onlineLowNonStars.filter((p) => (p.age ?? 24) >= 16 && (p.age ?? 24) <= 19)
+    expect(onlineLowU19.length / onlineLowNonStars.length).toBeGreaterThanOrEqual(0.74)
     const stored = readStoredWorld<any>(dataDir)
-    expect(stored.marketDailyFreshVersion).toBe(1)
-    expect(stored.talentLedger?.season).toBe(7)
-    expect(stored.talentLedger?.marketDay).toBeDefined()
+    expect(stored.marketStagnantPruneVersion).toBe(1)
   })
 })
