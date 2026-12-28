@@ -230,8 +230,12 @@ function renderSlateView(slates: readonly DailyPredictionSlate[], now: number): 
   }
   const tier = game.season?.tier ?? 'division2'
   const eco = economyOf(game)
-  const freeOnlyReason = (eco.ffpTaxArrears ?? 0) > 0 || (eco.transferDebtArrears ?? 0) > 0 || (eco.wageArrears ?? 0) > 0
+  const debtArrears = Math.max(0, Math.round(eco.transferDebtArrears ?? 0))
+  const freeOnlyReason = (eco.ffpTaxArrears ?? 0) > 0 || debtArrears > 0 || (eco.wageArrears ?? 0) > 0
     ? '俱乐部存在未结清欠薪/欠税/欠款，当前仅可使用免费档'
+    : ''
+  const debtPayBanner = debtArrears > 0
+    ? `<div class="banner warn" role="alert"><b>存在转会分期欠款 ${debtArrears.toLocaleString()}</b><span>还清后即可恢复金币档竞猜（当前余额 ${eco.balance.toLocaleString()}）。</span><button type="button" class="btn small primary" data-action="pay-transfer-debt-arrears" ${eco.balance >= debtArrears ? '' : `disabled title="余额不足，还差 ${(debtArrears - eco.balance).toLocaleString()}"`}>一键还清分期</button></div>`
     : ''
   const existingTicket = game.predictions?.tickets.find(t => t.slateId === slate.slateId && t.seasonIndex === slate.seasonIndex)
   const locked = Boolean(slate.settledAt) || now >= slate.lockAt
@@ -288,7 +292,7 @@ function renderSlateView(slates: readonly DailyPredictionSlate[], now: number): 
     </button>
   </div>`
 
-  return `${settledBanner}<div class="mp-cards">${cardsHtml}</div>${checkoutHtml}`
+  return `${debtPayBanner}${settledBanner}<div class="mp-cards">${cardsHtml}</div>${checkoutHtml}`
 }
 
 function renderLeaderboardView(): string {

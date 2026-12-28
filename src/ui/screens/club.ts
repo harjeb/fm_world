@@ -670,9 +670,13 @@ function boardTab(): string {
     ? `<div class="table-scroll"><table class="dt"><thead><tr><th>赛季</th><th>联赛</th><th>档位</th><th class="num">联赛目标 / 实际</th><th>杯赛目标 / 实际</th><th>评级</th><th class="num">信任度变化</th><th class="num">奖金</th><th class="num">下季预算倍率</th></tr></thead><tbody>${historyRows}</tbody></table></div>`
     : '<p class="muted pad">暂无考核记录。第 2 赛季起，每赛季换季结算后将在此记录董事会评定结果与下季预算奖惩。</p>', { flush: true })
 
+  const debtArrears = Math.max(0, Math.round(economy.transferDebtArrears ?? 0))
+  const debtBanner = debtArrears > 0
+    ? `<div class="banner warn" role="alert">${icon('alert', 16)}<b>存在转会分期欠款 ${debtArrears.toLocaleString()}</b><span>还清前不可申请额外转会预算或买人（当前余额 ${economy.balance.toLocaleString()}）。</span><button class="btn small primary" data-action="pay-transfer-debt-arrears" ${economy.balance >= debtArrears ? '' : `disabled title="余额不足，还差 ${(debtArrears - economy.balance).toLocaleString()}"`}>一键还清欠款</button></div>`
+    : ''
   const sponsorBountySection = renderSponsorBountyPanel(game)
   const rivalrySection = renderRivalryPanel(game)
-  return `${offseasonSection}${headerCard}${currentSection}${sponsorBountySection}${rivalrySection}${historySection}`
+  return `${debtBanner}${offseasonSection}${headerCard}${currentSection}${sponsorBountySection}${rivalrySection}${historySection}`
 }
 
 const POSITION_WING_ICONS: Readonly<Record<PositionFacilityId, IconName>> = {

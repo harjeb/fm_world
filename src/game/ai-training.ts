@@ -135,6 +135,30 @@ function mainAttrsNearUsableLimit(base: Pick<Player, 'attrs' | 'ceilings' | 'pos
  * （5 槽时最多 2 槽、4 槽时最多 1 槽），把大部分书槽留给直接提升比赛战力的实战技能书。
  * 辅助槽上限（maxAux）与位置匹配规则保持不变。
  */
+const HIGH_VALUE_STAMINA_LEGEND_BOOKS = new Set<string>([
+  'lg_stamina_regen',
+  'lg_recovery_pro',
+  'lg_halftime_recovery',
+  'lg_press_machine',
+  'lg_iron_lungs',
+])
+
+const POSITION_PREFERRED_LEGEND_BOOKS: Record<Position, ReadonlySet<string>> = {
+  GK: new Set(['lg_gk_command', 'lg_gk_reflex_god', 'lg_calm_mind', 'lg_clutch']),
+  CB: new Set(['lg_slide_tackle', 'lg_offside_trap', 'lg_calm_mind', 'lg_clutch', 'lg_anticipate']),
+  CM: new Set(['lg_vision_master', 'lg_press_machine', 'lg_tiki_taka', 'lg_anticipate', 'lg_clutch']),
+  W: new Set(['lg_roulette', 'lg_low_drive', 'lg_vision_master', 'lg_press_machine', 'lg_clutch']),
+  ST: new Set(['lg_opportunist', 'lg_low_drive', 'lg_volley', 'lg_clutch', 'lg_calm_mind']),
+}
+
+const ATTACK_ONLY_NICHE_LEGEND_BOOKS = new Set<string>([
+  'lg_chip',
+  'lg_knuckleball',
+  'lg_bicycle',
+  'lg_rainbow_flick',
+  'lg_trivela',
+])
+
 export function pickAITrainingBooks(
   base: Player,
   clubBooks: readonly LegendBook[] | undefined,
@@ -150,6 +174,7 @@ export function pickAITrainingBooks(
 
   const primary = primaryPositionOf(base)
   const preferredGroups = POSITION_PRIMARY_GROUPS[primary]
+  const preferredLegends = POSITION_PREFERRED_LEGEND_BOOKS[primary]
   const rng = derivedRng(seed, 'ai-training-books', base.id, season)
   const auxFull = !canLearnSkill(base.skills, 'injury_prevention') && !canLearnSkill(base.skills, 'injury_resilience')
   // S3 及以后，或主属性已接近可用上限：提高实战书优先级，并限制纯成长书的占比；
@@ -166,15 +191,20 @@ export function pickAITrainingBooks(
     if (isPassiveTrainingBook(book.id)) {
       score += caFocus ? 90 : 55
     } else if (peakDef) {
-      score += caFocus ? 75 : practicalPush ? 50 : 38
+      score += caFocus ? 75 : practicalPush ? 62 : 38
     } else if (legendDef) {
       if (legendDef.id === 'lg_ceiling_break') {
-        score += caFocus ? 100 : 42
+        score += caFocus ? 100 : 48
       } else if (legendDef.family === 'growth') {
         score += caFocus ? 82 : (isAux ? (auxFull ? 4 : 34) : 36)
       } else if (practicalPush) {
-        // 实战型传奇书（iq / move / range / recovery / economy）：高档位直接压过纯成长书。
-        score += isAux ? (auxFull ? 4 : 44) : 58
+        // 实战型传奇书按体能续航 + 位置核心契合度加权，避免给中卫/后腰盲目塞挑射等低触发冷门书。
+        let combatBonus = isAux ? (auxFull ? 4 : 44) : 54
+        if (primary !== 'GK' && HIGH_VALUE_STAMINA_LEGEND_BOOKS.has(legendDef.id)) combatBonus += 14
+        if (preferredLegends.has(legendDef.id)) combatBonus += 10
+        if ((primary === 'CB' || primary === 'GK') && ATTACK_ONLY_NICHE_LEGEND_BOOKS.has(legendDef.id)) combatBonus -= 20
+        else if (primary === 'CM' && legendDef.id === 'lg_chip') combatBonus -= 14
+        score += combatBonus
       } else {
         score += isAux ? (auxFull ? 4 : 24) : 32
       }

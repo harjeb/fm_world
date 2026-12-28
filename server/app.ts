@@ -2690,8 +2690,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         injuryDurationMultiplier: staffInjuryDurationMultiplier(game),
       } } : {}),
       ...(game?.rivalries?.length ? { rivals: game.rivalries.map(({ opponentId, label }) => ({ opponentId, label })) } : {}),
-      // 锁阵时冻结定位球 v2；旧阵容没有新字段时由旧 plan 迁移，旧锁定任务不受影响。
-      ...(game ? { setPieceRoutines: routinesForLineup(game.lineup) } : {}),
+      // 锁阵时冻结定位球 v2；真人沿用自定义方案，AI / 超级 AI 自动生成均衡默认定位球方案，避免定位球攻防全面吃亏。
+      setPieceRoutines: routinesForLineup(game ? game.lineup : (superLineup ?? team.lineup)),
       ...(game?.chemistryLocks ? { chemistryLocks: sanitizeChemistryLocks(game.chemistryLocks, new Set(game.roster.map(p => p.id))) } : {}),
       // 锁定时还欠薪：这场只发挥一半。
       ...(game && matchPerformanceOf(game) < 1 ? { performance: matchPerformanceOf(game) } : {}),
@@ -6020,7 +6020,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ? awardSeasonShopPoints(account.game) > 0
         : false
       const boardLocked = syncBoardLockState(account.game)
+      const bountyBefore = `${account.game.sponsorBounty?.lastOfferedRound ?? ''}:${account.game.sponsorBounty?.offers?.map(o => o.id).join(',') ?? ''}`
       ensureSponsorBountyOffers(account.game)
+      const bountyChanged = `${account.game.sponsorBounty?.lastOfferedRound ?? ''}:${account.game.sponsorBounty?.offers?.map(o => o.id).join(',') ?? ''}` !== bountyBefore
       ensureStaffMarket(account.game)
       const boardPreviewed = account.game.season.finished
         ? refreshOffseasonBoardPreview(account.game, ownedClubId(account), sharedWorld.teams, getBoardRatings ? getBoardRatings() : boardRatingsByClubId())
@@ -6050,6 +6052,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const talentChanged = syncTalentGrants(sharedWorld.talentLedger, account.game.roster)
       const talentNews = deliverTalentNews(account.game, sharedWorld.talentLedger)
       let durableChanged = achResult.changed
+        || bountyChanged
         || talentNews
         || talentChanged
         || positionComplexSettled

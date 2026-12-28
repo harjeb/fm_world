@@ -65,7 +65,10 @@ export function projectKickoffCondition(
   return Math.round(probe.condition)
 }
 
-/** 扫描未来 8 小时内的下一场正式赛（联赛或赛季杯赛），判断本场是否需要提前控体保体。 */
+/**
+ * 扫描未来密集赛程（杯赛 ≤ 6 小时或背靠背比赛 < 3.5 小时），判断本场是否需要提前控体保体。
+ * 常规联赛每 4 小时一轮属于正常节奏，不再常驻开启 conserveStamina，避免超级 AI 全季保守轮休导致战力下滑。
+ */
 export function analyzeScheduleCongestion(input: {
   world: WorldState
   division: WorldState['divisions'][number]
@@ -74,7 +77,8 @@ export function analyzeScheduleCongestion(input: {
   baseRestBelow: number
 }): SuperAiScheduleContext {
   const { world, division, clubId, kickoffAt, baseRestBelow } = input
-  const horizonMs = 8 * 3_600_000
+  const leagueTightHorizonMs = 3.5 * 3_600_000
+  const cupHorizonMs = 6 * 3_600_000
   let bestDeltaMs = Infinity
   let nextIsCup = false
 
@@ -106,9 +110,9 @@ export function analyzeScheduleCongestion(input: {
   }
 
   const hoursToNextMatch = Number.isFinite(bestDeltaMs) ? Math.round((bestDeltaMs / 3_600_000) * 10) / 10 : null
-  const conserveStamina = Number.isFinite(bestDeltaMs) && bestDeltaMs <= horizonMs
+  const conserveStamina = Number.isFinite(bestDeltaMs) && (nextIsCup ? bestDeltaMs <= cupHorizonMs : bestDeltaMs <= leagueTightHorizonMs)
   const recommendedRestBelow = conserveStamina
-    ? Math.min(82, Math.max(baseRestBelow, nextIsCup ? 74 : 70))
+    ? Math.min(80, Math.max(baseRestBelow, nextIsCup ? 74 : 70))
     : baseRestBelow
   return { conserveStamina, hoursToNextMatch, nextMatchIsCup: nextIsCup, recommendedRestBelow }
 }

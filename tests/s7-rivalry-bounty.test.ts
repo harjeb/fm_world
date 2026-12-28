@@ -187,9 +187,13 @@ describe('S7 Sponsor Short-Term Bounties', () => {
     play(16, 90)
     expect(play(17, 45).completed?.progress).toBe(3)
     game.season.round = 21
-    const stale = ensureSponsorBountyOffers(game)[0]
+    const batch21 = ensureSponsorBountyOffers(game)[0]
+    // 6 轮（24 小时）窗口内仍可正常接单，不再在第 23 轮提前失效
     game.season.round = 23
-    expect(acceptSponsorBounty(game, stale.id).ok).toBe(false)
+    expect(ensureSponsorBountyOffers(game).some((item) => item.id === batch21.id)).toBe(true)
+    // 进入下一批触发轮（第 27 轮）后，旧批邀约被新批取代、不能再接受旧 ID
+    game.season.round = 27
+    expect(acceptSponsorBounty(game, batch21.id).ok).toBe(false)
   })
 
   it('supports accept, round progress, idempotent payout, and zero-penalty failure', () => {
@@ -270,11 +274,30 @@ describe('S7 Sponsor Short-Term Bounties', () => {
     expect(game.sponsorBounty?.history.at(-1)?.status).toBe('failed')
     expect(economyOf(game).balance).toBe(balBeforeFail)
 
-    // Test decline clears offers
+    // Test decline clears offers and remembers declinedRound across the 6-round window
     game.season.round = 15
     ensureSponsorBountyOffers(game)
     expect(game.sponsorBounty?.offers.length).toBeGreaterThan(0)
     declineSponsorBounty(game)
     expect(game.sponsorBounty?.offers.length).toBe(0)
+    expect(game.sponsorBounty?.declinedRound).toBe(15)
+    game.season.round = 16
+    expect(ensureSponsorBountyOffers(game)).toEqual([])
+
+    // Recovery: old saves whose offers were prematurely wiped without declining get regenerated within the 6-round window
+    game.season.round = 22
+    game.sponsorBounty = { seasonIndex: 7, lastOfferedRound: 21, offers: [], history: [] }
+    const recovered = ensureSponsorBountyOffers(game)
+    expect(recovered.length).toBe(2)
+
+    // When current season.round fixture has already been played (online between rounds), accepting starts from the next unplayed round
+    const r22 = game.season.fixtures.find((f) => f.isPlayer && f.round === 22)
+    if (r22) r22.played = true
+    const acc = acceptSponsorBounty(game, recovered[0].id)
+    expect(acc.ok).toBe(true)
+    if (acc.ok) {
+      expect(acc.contract.startRound).toBe(23)
+      expect(acc.contract.endRound).toBe(23 + recovered[0].windowRounds - 1)
+    }
   })
 })

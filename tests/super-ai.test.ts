@@ -526,7 +526,7 @@ describe('超级AI 核心规则与服务器集成', () => {
 })
 
 describe('超级AI 赛日决策增强与本地确定性护栏（super-ai-matchday）', () => {
-  it('projectKickoffCondition 与 analyzeScheduleCongestion：推算开球体能并识别 8 小时内密集赛程/杯赛', () => {
+  it('projectKickoffCondition 与 analyzeScheduleCongestion：推算开球体能并区分常规 4h 联赛节奏与杯赛/背靠背密集赛程', () => {
     const baseAt = Date.UTC(2026, 10, 10, 10, 0)
     const kickoffAt = baseAt + 3 * 3_600_000
     const projected = projectKickoffCondition({ condition: 60, recoveryAt: baseAt }, kickoffAt, 3_600_000)
@@ -536,12 +536,26 @@ describe('超级AI 赛日决策增强与本地确定性护栏（super-ai-matchda
     const { world } = createOwnerlessWorld(911, baseAt)
     const division = world.divisions.find((d) => d.tier === 'champions')!
     const clubId = division.clubIds![0]
-    // 清除未来默认赛程，仅放一场 5 小时后的联赛
+    // 常规 4–5 小时后的联赛不属于密集赛程，不应强制开启 conserveStamina
     for (const fx of division.fixtures) fx.played = true
     division.fixtures[0].played = false
     division.fixtures[0].homeId = clubId
-    division.fixtures[0].kickoffAt = kickoffAt + 5 * 3_600_000
+    division.fixtures[0].kickoffAt = kickoffAt + 4 * 3_600_000
 
+    const normalLeague = analyzeScheduleCongestion({
+      world,
+      division,
+      clubId,
+      kickoffAt,
+      baseRestBelow: 65,
+    })
+    expect(normalLeague.conserveStamina).toBe(false)
+    expect(normalLeague.nextMatchIsCup).toBe(false)
+    expect(normalLeague.hoursToNextMatch).toBe(4)
+    expect(normalLeague.recommendedRestBelow).toBe(65)
+
+    // 背靠背仅隔 3 小时时触发密集控体
+    division.fixtures[0].kickoffAt = kickoffAt + 3 * 3_600_000
     const leagueCongestion = analyzeScheduleCongestion({
       world,
       division,
@@ -551,10 +565,11 @@ describe('超级AI 赛日决策增强与本地确定性护栏（super-ai-matchda
     })
     expect(leagueCongestion.conserveStamina).toBe(true)
     expect(leagueCongestion.nextMatchIsCup).toBe(false)
-    expect(leagueCongestion.hoursToNextMatch).toBe(5)
+    expect(leagueCongestion.hoursToNextMatch).toBe(3)
     expect(leagueCongestion.recommendedRestBelow).toBeGreaterThanOrEqual(70)
 
-    // 再加一场 3 小时后的杯赛：优先级更高且推荐轮换线更高
+    // 再加一场 5 小时后的杯赛：杯赛 6 小时内触发控体且推荐轮换线更高
+    division.fixtures[0].kickoffAt = kickoffAt + 8 * 3_600_000
     world.seasonCups = {
       seasonIndex: 1,
       cups: [
@@ -565,7 +580,7 @@ describe('超级AI 赛日决策增强与本地确定性护栏（super-ai-matchda
             {
               round: 1,
               stage: 'knockout',
-              kickoffAt: kickoffAt + 3 * 3_600_000,
+              kickoffAt: kickoffAt + 5 * 3_600_000,
               fixtures: [{ id: 'cup-1', homeId: clubId, awayId: division.clubIds![1], played: false }],
             },
           ],
@@ -582,7 +597,7 @@ describe('超级AI 赛日决策增强与本地确定性护栏（super-ai-matchda
     })
     expect(cupCongestion.conserveStamina).toBe(true)
     expect(cupCongestion.nextMatchIsCup).toBe(true)
-    expect(cupCongestion.hoursToNextMatch).toBe(3)
+    expect(cupCongestion.hoursToNextMatch).toBe(5)
     expect(cupCongestion.recommendedRestBelow).toBeGreaterThanOrEqual(74)
   })
 

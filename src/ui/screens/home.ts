@@ -365,6 +365,19 @@ function inboxItems(): InboxItem[] {
   return items
 }
 
+/** 转会分期欠款置顶警示条：余额足够时一键还清，解除买人与竞猜限制。 */
+function transferDebtArrearsAlert(): string {
+  const eco = economyOf(game)
+  const owed = Math.max(0, Math.round(eco.transferDebtArrears ?? 0))
+  if (owed <= 0) return ''
+  const canPay = eco.balance >= owed
+  return `<section class="offer-alert arrears-alert" role="alert">
+    <div class="offer-alert-head">${icon('alert', 18)}<b>转会分期欠款 ${owed.toLocaleString()}：还清前限制买人、追加预算与金币竞猜</b>
+      <span class="muted">当前余额 <b class="num-text">${eco.balance.toLocaleString()}</b>${canPay ? '，已足够一次还清' : `，还差 ${(owed - eco.balance).toLocaleString()}`}</span>
+      <button class="btn small primary" data-action="pay-transfer-debt-arrears" ${canPay ? '' : `disabled title="余额不足，还差 ${(owed - eco.balance).toLocaleString()}"`}>一键还清分期</button></div>
+  </section>`
+}
+
 /** 欠薪时总览最上面的醒目提示：欠多少、球员只发挥一半、能不能马上补发。 */
 function wageArrearsAlert(): string {
   const owed = wageArrearsOf(game)
@@ -669,6 +682,7 @@ export function renderHome(): string {
       accent: look.color,
     })}
     ${wageArrearsAlert()}
+    ${transferDebtArrearsAlert()}
     ${ffpAlert()}
     ${retirementAlert()}
     ${offerAlert()}

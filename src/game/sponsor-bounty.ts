@@ -40,6 +40,8 @@ export type SponsorBountyContract = SponsorBountyOffer & {
 export type SponsorBountyState = {
   seasonIndex: number
   lastOfferedRound?: number
+  /** 玩家主动点击「暂不接单」的触发轮次；同批窗口内不再反复弹出。 */
+  declinedRound?: number
   offers: SponsorBountyOffer[]
   active?: SponsorBountyContract
   history: SponsorBountyContract[]
@@ -160,7 +162,17 @@ function ensureBountyState(game: GameState, seasonIndex: number): SponsorBountyS
 }
 
 function currentLeagueRound(game: GameState): number {
-  return Math.max(1, game.season.round ?? 1)
+  const base = Math.max(1, game.season.round ?? 1)
+  const fixtures = game.season.fixtures ?? []
+  const currentFixture = fixtures.find((f) => f.isPlayer && f.round === base)
+  if (currentFixture?.played) {
+    const nextUnplayed = fixtures
+      .filter((f) => f.isPlayer && !f.played && f.round > base)
+      .reduce((min, f) => Math.min(min, f.round), Infinity)
+    if (Number.isFinite(nextUnplayed)) return nextUnplayed
+    return base + 1
+  }
+  return base
 }
 
 function qualifiesForYouthShowcase(game: GameState, player: Player): boolean {
@@ -218,9 +230,12 @@ function buildOffer(
   }
 }
 
+/** 每批悬赏的接单有效跨度：覆盖整个 6 轮（约 24 小时）直到下一批触发轮到来，避免夜间生成、白天过期。 */
+export const SPONSOR_BOUNTY_OFFER_WINDOW_ROUNDS = 6
+
 /**
  * 在 S7+ 的触发轮次（第 3/9/15/21/27/33 轮）生成 2 选 1 赞助商短期悬赏邀约。
- * 若已有进行中的合约、或本触发窗口已生成过，则幂等跳过。
+ * 每批邀约在整个 6 轮周期（约 24 小时）内持续可接，直至玩家接单、主动暂不接单或进入下一批触发轮。
  */
 export function ensureSponsorBountyOffers(game: GameState, completedRound?: number): SponsorBountyOffer[] {
   const seasonIndex = game.world?.seasonIndex ?? game.season.index
@@ -229,18 +244,35 @@ export function ensureSponsorBountyOffers(game: GameState, completedRound?: numb
   if (state.active) return state.offers
 
   const refRound = completedRound !== undefined ? completedRound + 1 : currentLeagueRound(game)
-  // 找到当前已到达的最近触发轮次（允许在触发轮次当天/之后 1 轮内看到邀约）
+  const maxRound = Math.max(38, game.season.fixtures.reduce((m, f) => Math.max(m, f.round), 0))
+  // 找到当前所处的 6 轮周期对应的触发轮次（如 R3..R8 -> 3，R9..R14 -> 9，保证全天 24 小时可见）
   const triggerRound = [...SPONSOR_BOUNTY_TRIGGER_ROUNDS]
     .reverse()
-    .find((r) => refRound >= r && refRound <= r + 1)
+    .find((r) => refRound >= r && refRound < r + SPONSOR_BOUNTY_OFFER_WINDOW_ROUNDS)
   if (!triggerRound) {
     state.offers = []
     return state.offers
   }
-  if (state.lastOfferedRound === triggerRound) return state.offers
+  const settledThisBatch = state.history.some((item) => item.id.startsWith(`sb-s${seasonIndex}-r${triggerRound}-`))
+  if (state.declinedRound === triggerRound || settledThisBatch) {
+    state.offers = []
+    return state.offers
+  }
+  if (state.lastOfferedRound === triggerRound && state.offers.length > 0) {
+    // 赛季末若剩余轮次不足以完成某份旧邀约，过滤掉无法完赛的选项
+    const stillValid = state.offers.filter((offer) => refRound + offer.windowRounds - 1 <= maxRound)
+    if (stillValid.length !== state.offers.length) state.offers = stillValid
+    return state.offers
+  }
 
   const eligible = BOUNTY_TEMPLATES.filter((tpl) => templateEligible(game, tpl, refRound))
-  const pool = eligible.length >= 2 ? eligible : [...BOUNTY_TEMPLATES.slice(0, 3)]
+  const fallback = BOUNTY_TEMPLATES.slice(0, 3).filter((tpl) => refRound + tpl.windowRounds - 1 <= maxRound)
+  const pool = eligible.length >= 2 ? eligible : eligible.length > 0 ? eligible : fallback
+  if (!pool.length) {
+    state.offers = []
+    state.lastOfferedRound = triggerRound
+    return state.offers
+  }
   const tier = game.season.tier ?? 'division2'
   const baseSeed = hashSeed(`${game.seed}:${game.clubName}:s${seasonIndex}:r${triggerRound}`)
 
@@ -295,6 +327,15 @@ export function declineSponsorBounty(game: GameState): { ok: true } {
   const seasonIndex = game.world?.seasonIndex ?? game.season.index
   if (!isSponsorBountyUnlocked(seasonIndex)) return { ok: true }
   const state = ensureBountyState(game, seasonIndex)
+  const refRound = currentLeagueRound(game)
+  const activeTrigger = state.lastOfferedRound
+    ?? [...SPONSOR_BOUNTY_TRIGGER_ROUNDS]
+      .reverse()
+      .find((r) => refRound >= r && refRound < r + SPONSOR_BOUNTY_OFFER_WINDOW_ROUNDS)
+  if (activeTrigger !== undefined) {
+    state.lastOfferedRound = activeTrigger
+    state.declinedRound = activeTrigger
+  }
   state.offers = []
   return { ok: true }
 }

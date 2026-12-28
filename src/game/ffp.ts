@@ -1300,7 +1300,7 @@ export function ffpTransferRestrictionError(
   ctx?: FfpTransferContext,
 ): string | null {
   if ((game.economy?.transferDebtArrears ?? 0) > 0) {
-    return `存在转会分期欠款 ${(game.economy!.transferDebtArrears!).toLocaleString()}，还清前仅可卖人或解约`
+    return `存在转会分期欠款 ${(game.economy!.transferDebtArrears!).toLocaleString()}，还清前仅可卖人或解约（可在首页或转会中心顶部一键还清）`
   }
   const arrears = game.economy?.ffpTaxArrears ?? 0
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
