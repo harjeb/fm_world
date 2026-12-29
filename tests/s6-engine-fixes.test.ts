@@ -205,7 +205,7 @@ describe('Super AI in CPU-only fixtures', () => {
     expect(engine['staminaFactor'](defender)).toBeGreaterThan(low)
     engine['advanceClock'](10)
     expect(team.planLoadTicks).toBe(40)
-    expect(team.planConditionFactor).toBeCloseTo((30 * 0.84 + 10 * 1.18) / 40, 3)
+    expect(team.planConditionFactor).toBeCloseTo((30 * 0.84 + 10 * 1.132) / 40, 3)
     expect(engine.state.teams[1].planConditionFactor).toBeUndefined()
   })
 

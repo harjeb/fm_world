@@ -45,7 +45,7 @@ import {
 } from './scale.ts'
 import { CUP_CEILING_BONUS, cupCeilingBonusFromClaims, effectiveClubCeilings } from './cup-rewards.ts'
 import { ACHIEVEMENT_CEILING_BONUSES, achievementCeilingBonusFromClaims } from './data/achievement-rewards.ts'
-import { ALL_ATTRIBUTES, type AICard, type AIClubState, type AITeam, type AttrKey, type Attributes, type FacilityId, type FfpState, type GameState, type LegendBook, type LegendSkillId, type Player, type SkillId, type SkillTier, type TierId, type WorldClub, type WorldState } from './types.ts'
+import { ALL_ATTRIBUTES, type AICard, type AIClubState, type AITeam, type AttrKey, type Attributes, type FacilityId, type FfpState, type GameState, type LegendBook, type LegendSkillId, type Player, type Position, type SkillId, type SkillTier, type TierId, type WorldClub, type WorldState } from './types.ts'
 import type { SeasonCupId } from './season-cups.ts'
 import { AI_TARGET_SQUAD, FULL_SQUAD, refreshAILineup } from './squad.ts'
 import { cachedOwnerlessTeams } from './world.ts'
@@ -54,7 +54,8 @@ import { aiAvailabilityFromGame } from './ai-competitiveness.ts'
 import { TYCOON_EXTRA_UPGRADES_PER_ROUND, evaluateSeasonTycoonTakeovers, isTycoonActive } from './ai-tycoon.ts'
 import { aiRecruitmentContext, rankAIRecruitmentCandidates, type AIRecruitmentPriority } from './ai-recruitment.ts'
 import { aiOfferCommitments } from './ai-transfer-commitments.ts'
-import { simulateAITrainingRound } from './ai-training.ts'
+import { aiSkillCombatQuality, simulateAITrainingRound } from './ai-training.ts'
+import { isMatchStaminaSkill } from './ai-tactics.ts'
 import { SHOP_BREAKTHROUGH_BOOK_ATTRS, SHOP_BREAKTHROUGH_BOOK_SEASON_CAP, shopCatalog } from './shop.ts'
 import { hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
 import { settleAIYouthGrowth } from './youth.ts'
@@ -188,6 +189,167 @@ function grantAISeasonLegendBook(
   return 1
 }
 
+const AI_PARITY_STAMINA_LEGEND_POOL: readonly LegendSkillId[] = [
+  'lg_marathon',
+  'lg_second_half_legs',
+  'lg_stamina_regen',
+  'lg_second_win',
+  'lg_halftime_recovery',
+  'lg_press_machine',
+  'lg_off_ball_economy',
+  'lg_defensive_economy',
+  'lg_wing_engine',
+  'lg_tackle_second_wind',
+]
+
+const AI_PARITY_COMBAT_LEGEND_POOL: readonly LegendSkillId[] = [
+  'lg_slide_tackle',
+  'lg_goal_line_clearance',
+  'lg_vision_master',
+  'lg_pass_vision',
+  'lg_calm_mind',
+  'lg_anticipate',
+  'lg_opportunist',
+  'lg_low_drive',
+  'lg_off_ball_iq',
+  'lg_leader',
+  'lg_set_piece_iq',
+  'lg_ceiling_break',
+]
+
+/**
+ * 联机高阶 AI（冠联 / 精英）传奇书库对标与存量卡面技能重训（幂等）：
+ * - 真人玩家从 S2 起通过 PvE 传奇挑战通常累积 20–50 本传奇书（含全套续航/经济书），而旧版 AI 仅靠每季 1 本随机书导致几乎零续航书；
+ * - 本函数从完全相同的公开 LEGEND_SKILLS 池为 S4+ 冠联 / S5+ 精英无主 AI 补齐合理数量的比赛续航与核心战术传奇书（仍远低于真人书库规模）；
+ * - 每赛季至多执行一次存量首发/核心替补技能重训：对缺少续航书或携带错位花活书的成品卡跑至多 2 次真实 simulateAITrainingRound，
+ *   保留球员已合法获得的 CA 属性不赠免费属性，仅在真实训出更优实战技能组合时替换卡面技能并写回阵容。
+ */
+export function reconcileAILegendBookLibraries(
+  world: Pick<WorldState, 'clubs' | 'seasonIndex'>,
+  aiClubs: Record<string, AIClubState> | undefined,
+  teams: Record<string, AITeam> | undefined,
+  worldSeed: number,
+  owners: Readonly<Record<string, string>> = {},
+): { clubsWithBooks: number; playersRefreshed: number } {
+  if (!aiClubs || world.seasonIndex < 4) return { clubsWithBooks: 0, playersRefreshed: 0 }
+  const season = world.seasonIndex
+  let clubsWithBooks = 0
+  let playersRefreshed = 0
+
+  for (const club of world.clubs) {
+    if (club.isPlayer) continue
+    const owner = owners[club.id]
+    if (owner && !owner.startsWith('club:')) continue
+    if (club.tier !== 'champions' && !(club.tier === 'division1' && season >= 5)) continue
+    const state = aiClubs[club.id]
+    if (!state) continue
+
+    const books = (state.books ??= [])
+    const rng = derivedRng(worldSeed, 'ai-legend-parity', club.id, season)
+    const targetStamina = club.tier === 'champions' ? 4 : 2
+    const targetTotalLegends = club.tier === 'champions'
+      ? Math.min(12, season + 4)
+      : Math.min(6, Math.max(2, season - 2))
+
+    let added = 0
+    const countOwnedStamina = () => books.filter((b) => AI_PARITY_STAMINA_LEGEND_POOL.includes(b.id as LegendSkillId) && b.tier === 'rainbow').length
+    const countOwnedLegends = () => books.filter((b) => b.id.startsWith('lg_') && b.tier === 'rainbow').length
+
+    if (countOwnedStamina() < targetStamina) {
+      const missingStamina = shuffleWith(
+        AI_PARITY_STAMINA_LEGEND_POOL.filter((id) => !hasInventoryBookAtOrAbove(books, { id, tier: 'rainbow' })),
+        rng,
+      )
+      for (const id of missingStamina) {
+        if (countOwnedStamina() >= targetStamina) break
+        storeInventoryBook(books, { id, tier: 'rainbow' })
+        added++
+      }
+    }
+    if (countOwnedLegends() < targetTotalLegends) {
+      const missingCombat = shuffleWith(
+        AI_PARITY_COMBAT_LEGEND_POOL.filter((id) => !hasInventoryBookAtOrAbove(books, { id, tier: 'rainbow' })),
+        rng,
+      )
+      for (const id of missingCombat) {
+        if (countOwnedLegends() >= targetTotalLegends) break
+        storeInventoryBook(books, { id, tier: 'rainbow' })
+        added++
+      }
+    }
+    if (added > 0) clubsWithBooks++
+
+    const team = teams?.[club.id]
+    if (!team?.players?.length || (state.skillRefreshSeason ?? 0) >= season) continue
+    const starterIds = new Set(team.lineup.starters.map((s) => s.playerId))
+    const benchTopIds = new Set(team.lineup.bench.slice(0, 3))
+    const cupBonus = aiTrainingCeilingBonus(state)
+    const coachId = legendCoachForClub(club.id) ? club.id : undefined
+
+    for (let slot = 0; slot < team.players.length; slot++) {
+      const player = team.players[slot]
+      if (!player || player.positions.GK > 0) continue
+      if (!starterIds.has(player.id) && !benchTopIds.has(player.id)) continue
+      const owner = ownerOf(player)
+      const cardEntry = Object.entries(state.cards).find(([k, c]) => c && (c.owner === owner || (c.owner === undefined && k === String(slot))))
+      const cardKey = cardEntry?.[0] ?? String(slot)
+      const card = cardEntry?.[1]
+      if (!card || card.rating < 1000) continue
+      const pos = primaryPosition(player)
+      const currentSkills = card.skills ?? player.skills
+      const currentTiers = card.skills ? card.skillTiers : player.skillTiers
+      const hasStaminaSkill = currentSkills.some((id) => isMatchStaminaSkill(id))
+      const hasMismatchSkill = currentSkills.some((id) => aiSkillCombatQuality(id, pos) < 0)
+      if (hasStaminaSkill && !hasMismatchSkill) continue
+
+      const oldScore = aiSkillScore(currentSkills, currentTiers, pos)
+      const hadCeilingBreak = currentSkills.includes('lg_ceiling_break')
+      let bestSkills: SkillId[] | null = null
+      let bestTiers: Partial<Record<SkillId, SkillTier>> | null = null
+      let bestRoute: Player['routeId'] | undefined
+      let bestScore = oldScore
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const trained = simulateAITrainingRound(
+          player,
+          splitSeed(worldSeed, `ai-skill-refresh-${club.id}-s${season}-${slot}-${attempt}`),
+          state.economy,
+          season,
+          cupBonus,
+          team.players,
+          state.books,
+          coachId,
+        )
+        const candSkills = [...trained.skills]
+        const candTiers = trained.skillTiers ? { ...trained.skillTiers } : {}
+        if (hadCeilingBreak && !candSkills.includes('lg_ceiling_break')) continue
+        const candScore = aiSkillScore(candSkills, candTiers, pos)
+        if (candScore >= bestScore + 4 && candSkills.some((id) => isMatchStaminaSkill(id))) {
+          bestScore = candScore
+          bestSkills = candSkills
+          bestTiers = candTiers
+          bestRoute = trained.routeId
+        }
+      }
+
+      if (bestSkills && bestTiers) {
+        const updatedCard: AICard = {
+          ...card,
+          skills: bestSkills,
+          skillTiers: bestTiers,
+          ...(bestRoute ? { routeId: bestRoute } : {}),
+        }
+        state.cards[cardKey] = updatedCard
+        // 仅更新卡面技能与路线，保持玩家当前经 FFP 预算后的 attrs 不变，绝不赠送免费 CA 或破坏 FFP 计帽。
+        if (applyCardSkills(player, updatedCard)) playersRefreshed++
+      }
+    }
+    state.skillRefreshSeason = season
+  }
+
+  return { clubsWithBooks, playersRefreshed }
+}
+
 /** 给世界里全部非玩家（且联机无主）的 AI 俱乐部幂等发放当季商店技能书。 */
 export function grantAllAISeasonShopBooks(
   world: Pick<WorldState, 'clubs' | 'seasonIndex'>,
@@ -319,7 +481,7 @@ export function AI_SLOT_ORDER(): readonly string[] {
   return ['GK', 'CB', 'W', 'CM', 'ST']
 }
 
-export function primaryPosition(player: Pick<Player, 'positions'>): string {
+export function primaryPosition(player: Pick<Player, 'positions'>): Position {
   let best: keyof Player['positions'] = 'CM'
   let value = -1
   for (const key of AI_SLOT_ORDER() as (keyof Player['positions'])[]) {
@@ -411,10 +573,16 @@ function cardOf(state: AIClubState, slot: number, base: Player): AICard {
 
 const SKILL_TIER_SCORE: Record<SkillTier, number> = { silver: 6, gold: 10, rainbow: 15 }
 
-function aiSkillScore(skills?: readonly SkillId[], skillTiers?: Partial<Record<SkillId, SkillTier>>): number {
+function aiSkillScore(
+  skills?: readonly SkillId[],
+  skillTiers?: Partial<Record<SkillId, SkillTier>>,
+  position?: Position,
+): number {
   if (!skills?.length) return 0
   let total = 0
-  for (const id of skills) total += SKILL_TIER_SCORE[skillTiers?.[id] ?? 'silver']
+  for (const id of skills) {
+    total += SKILL_TIER_SCORE[skillTiers?.[id] ?? 'silver'] + aiSkillCombatQuality(id, position)
+  }
   return total
 }
 
@@ -691,17 +859,19 @@ function ensureAIFfpState(
   seasonIndex: number,
   world?: Pick<WorldState, 'promotedToChampionsIds'>,
 ): FfpState {
+  const tycoonActive = isTycoonActive(state, seasonIndex)
   if (!state.ffp || state.ffp.seasonIndex !== seasonIndex) {
     const prevRep = state.ffp?.repeaterSeasons ?? 0
     const prevBalance = state.economy.balance
+    const initial = createInitialFfpState(seasonIndex, prevRep, Boolean(world?.promotedToChampionsIds?.includes(club.id)))
     state.ffp = {
-      ...createInitialFfpState(seasonIndex, prevRep, Boolean(world?.promotedToChampionsIds?.includes(club.id))),
+      ...initial,
       seasonStartBalance: prevBalance,
-      seasonTargetCap: aiSeasonTargetCapFromBalance(club.tier, prevBalance, prevRep),
+      seasonTargetCap: aiFfpBudgetCap(club.tier, prevBalance, initial, { tycoonActive }),
     }
-  } else if (state.ffp.seasonTargetCap === undefined) {
-    state.ffp.seasonStartBalance = state.economy.balance
-    state.ffp.seasonTargetCap = aiSeasonTargetCapFromBalance(club.tier, state.economy.balance, state.ffp.repeaterSeasons ?? 0)
+  } else if (state.ffp.seasonTargetCap === undefined || tycoonActive) {
+    if (state.ffp.seasonStartBalance === undefined) state.ffp.seasonStartBalance = state.economy.balance
+    state.ffp.seasonTargetCap = aiFfpBudgetCap(club.tier, state.economy.balance, state.ffp, { tycoonActive })
   }
   return state.ffp
 }
@@ -712,6 +882,7 @@ function ensureAIPaidInvestment(
   seasonIndex: number,
   targetCap?: number,
 ): NonNullable<AIClubState['paidInvestment']> {
+  const tycoonActive = isTycoonActive(state, seasonIndex)
   if (!state.paidInvestment || state.paidInvestment.season !== seasonIndex) {
     state.paidInvestment = {
       season: seasonIndex,
@@ -719,11 +890,13 @@ function ensureAIPaidInvestment(
       breakthroughs: 0,
       breakthroughAttrsUsed: {},
       booksBought: 0,
-      titlePush: isAITitlePushSeason(tier, targetCap),
+      titlePush: tycoonActive || isAITitlePushSeason(tier, targetCap),
     }
   } else {
     state.paidInvestment.breakthroughAttrsUsed ??= {}
-    if (state.paidInvestment.titlePush === undefined && targetCap !== undefined) {
+    if (tycoonActive) {
+      state.paidInvestment.titlePush = true
+    } else if (state.paidInvestment.titlePush === undefined && targetCap !== undefined) {
       state.paidInvestment.titlePush = isAITitlePushSeason(tier, targetCap)
     }
   }
@@ -842,6 +1015,7 @@ export function applyAIFfpCardBudget(
   if (!team || !players?.length || !isFfpActive(seasonIndex, club.tier)) {
     return { changed: false, evaluation: null }
   }
+  const tycoonActive = isTycoonActive(state, seasonIndex)
   const ffp = ensureAIFfpState(state, club, seasonIndex)
   const plan = selectAIFfpCardPlan({
     players,
@@ -853,6 +1027,7 @@ export function applyAIFfpCardBudget(
     balance: state.economy.balance,
     lineup: team.lineup,
     ffp,
+    tycoonActive,
   })
   let changed = false
   for (const player of players) {
@@ -920,8 +1095,9 @@ export function reconcileAIFfpCardBudgets(
       const savedRating = byOwner.get(ownerOf(player)) ?? legacyBySlot.get(String(slot)) ?? 0
       return savedRating >= AI_FFP_ZERO_PAYROLL_CA && playerCa(player) < AI_FFP_ZERO_PAYROLL_CA - 10
     })
+    const tycoonActive = isTycoonActive(state, world.seasonIndex)
     const ffp = ensureAIFfpState(state, club, world.seasonIndex)
-    const budgetCap = aiFfpBudgetCap(club.tier, state.economy.balance, ffp)
+    const budgetCap = aiFfpBudgetCap(club.tier, state.economy.balance, ffp, { tycoonActive })
     const hasUnderEquippedRoom = !hasWhiteCardedHighCard && team.players.some((player, slot) => {
       const savedRating = byOwner.get(ownerOf(player)) ?? legacyBySlot.get(String(slot)) ?? 0
       return savedRating > playerCa(player) + 25
@@ -970,7 +1146,8 @@ function equipSlot(state: AIClubState, players: Player[], slot: number, clubId?:
     }
     return false
   }
-  if (card.skills && aiSkillScore(card.skills, card.skillTiers) > aiSkillScore(player.skills, player.skillTiers)) {
+  const pos = primaryPosition(player)
+  if (card.skills && aiSkillScore(card.skills, card.skillTiers, pos) > aiSkillScore(player.skills, player.skillTiers, pos)) {
     for (const key of ALL_ATTRIBUTES) player.attrs[key] = card.attrs[key] ?? player.attrs[key]
     clampAttrs(player.attrs, player.positions.GK > 0, clubBonus)
     return applyCardSkills(player, card)
@@ -1116,12 +1293,22 @@ function trainAISlot(
   const rating = playerCa(trainedPlayer)
   const trainedSkills = [...trainedPlayer.skills]
   const trainedSkillTiers = trainedPlayer.skillTiers ? { ...trainedPlayer.skillTiers } : {}
-  const newSkillScore = aiSkillScore(trainedSkills, trainedSkillTiers)
-  const oldSkillScore = aiSkillScore(card.skills ?? base.skills, card.skills ? card.skillTiers : base.skillTiers)
+  const pos = primaryPosition(base)
+  const oldSkills = card.skills ?? base.skills
+  const oldSkillTiers = card.skills ? card.skillTiers : base.skillTiers
+  const newSkillScore = aiSkillScore(trainedSkills, trainedSkillTiers, pos)
+  const oldSkillScore = aiSkillScore(oldSkills, oldSkillTiers, pos)
+  const preservesCeilingBreak = !oldSkills.includes('lg_ceiling_break') || trainedSkills.includes('lg_ceiling_break')
   const betterRating = caFocus
     ? (rating > card.rating + 12 || (rating > card.rating + 0.4 && (rating + newSkillScore * 0.5 >= card.rating + oldSkillScore * 0.5)))
     : (rating > card.rating + 0.4 && (rating + newSkillScore >= card.rating + oldSkillScore))
   const betterSkillsAtSameCa = rating >= card.rating - 0.4 && newSkillScore > oldSkillScore
+  // 已打磨到高 CA 的成品卡允许通过真实培养迭代更优的实战/续航技能（保留原合法属性、不增 CA，且不丢失上限突破）。
+  const betterSkillsForMatureCard =
+    card.rating >= 1100
+    && rating >= card.rating * 0.85
+    && preservesCeilingBreak
+    && newSkillScore >= oldSkillScore + 4
   const backfillLegacySkills = card.skills === undefined && newSkillScore > oldSkillScore
   if (betterRating || betterSkillsAtSameCa) {
     state.cards[String(slot)] = {
@@ -1133,7 +1320,7 @@ function trainAISlot(
       owner: card.owner,
     }
     if (applyToTeam && players && equipSlot(state, players, slot, club.id)) return true
-  } else if (backfillLegacySkills) {
+  } else if (betterSkillsForMatureCard || backfillLegacySkills) {
     state.cards[String(slot)] = {
       ...card,
       skills: trainedSkills,
@@ -1409,11 +1596,12 @@ export function advanceAIClub(
       if (wagePerRound > 0) payWageBill(state.economy, wagePerRound)
     }
   }
+  const tycoonActive = isTycoonActive(state, seasonIndex)
   const useFfp = isFfpActive(seasonIndex, club.tier) && !!players?.length && applyToTeam
   if (useFfp) {
     const ffp = ensureAIFfpState(state, club, seasonIndex, world)
-    const budgetCap = aiFfpBudgetCap(club.tier, state.economy.balance, ffp)
-    if (budgetCap > (ffp.seasonTargetCap ?? 0)) ffp.seasonTargetCap = budgetCap
+    const budgetCap = aiFfpBudgetCap(club.tier, state.economy.balance, ffp, { tycoonActive })
+    if (tycoonActive || budgetCap > (ffp.seasonTargetCap ?? 0)) ffp.seasonTargetCap = budgetCap
     // 先把仓库成品卡恢复到场上，再按当前可负担的 FFP 档位上限柔降裁剪，确保有钱升档时立刻释放战力。
     if (equipAICards(state, players, club.id)) refreshAILineup(team!)
     const { evaluation } = applyAIFfpCardBudget(state, club, team, seasonIndex, roundIndex)
@@ -1437,14 +1625,24 @@ export function advanceAIClub(
         }
       }
       const tier2CashFloor = club.tier === 'champions' ? 12_000_000 : club.tier === 'division1' ? 6_000_000 : 3_000_000
-      if (
-        evaluation.tierLevel >= 4
-        || evaluation.totalCapHit > Math.max(budgetCap, FFP_CHAMPIONS_TIER2_MAX)
-        || (evaluation.tierLevel >= 2 && state.economy.balance < tier2CashFloor)
-        || state.economy.balance < profile.reserve * 1.5
-        || (state.economy.ffpTaxArrears ?? 0) > 0
-        || (state.economy.wageArrears ?? 0) > 0
-      ) {
+      const tycoonSafeCashFloor = club.tier === 'champions' ? 3_000_000 : club.tier === 'division1' ? 1_500_000 : 800_000
+      const shouldFireSale = tycoonActive
+        ? (
+          evaluation.tierLevel >= 4
+          || evaluation.violationPointsAdded > 0
+          || state.economy.balance < tycoonSafeCashFloor
+          || (state.economy.ffpTaxArrears ?? 0) > 0
+          || (state.economy.wageArrears ?? 0) > 0
+        )
+        : (
+          evaluation.tierLevel >= 4
+          || evaluation.totalCapHit > Math.max(budgetCap, FFP_CHAMPIONS_TIER2_MAX)
+          || (evaluation.tierLevel >= 2 && state.economy.balance < tier2CashFloor)
+          || state.economy.balance < profile.reserve * 1.5
+          || (state.economy.ffpTaxArrears ?? 0) > 0
+          || (state.economy.wageArrears ?? 0) > 0
+        )
+      if (shouldFireSale) {
         const starterIds = new Set(team?.lineup.starters.map(s => s.playerId) ?? [])
         const sortedIds = evaluation.players
           .filter(item => !starterIds.has(item.playerId) && !item.homegrownLoyaltyDiscount)
@@ -1498,7 +1696,7 @@ export function advanceAIClub(
   let booksBought = 0
   if (seasonIndex >= FFP_START_SEASON && applyToTeam && team && players?.length) {
     const paidCfg = AI_PAID_TRAINING_CONFIG[club.tier] ?? AI_PAID_TRAINING_CONFIG.division2
-    const activeBudgetCap = aiFfpBudgetCap(club.tier, state.economy.balance, state.ffp)
+    const activeBudgetCap = aiFfpBudgetCap(club.tier, state.economy.balance, state.ffp, { tycoonActive })
     const inv = ensureAIPaidInvestment(state, club.tier, seasonIndex, state.ffp?.seasonTargetCap ?? activeBudgetCap)
     const titlePush = Boolean(inv.titlePush) && activeBudgetCap > (FFP_SOFT_CAP[club.tier] ?? FFP_SOFT_CAP.division2)
     const ceilingBottlenecked = Boolean(state.ceilingGoal?.bottlenecked)

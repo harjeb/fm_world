@@ -31,7 +31,7 @@ import { canLearnSkill, skillCategory } from './data/skills.ts'
 import { LEGEND_SKILLS, maxBooksForSeason } from './data/legend-skills.ts'
 import { PEAK_SKILLS } from './data/peak-skills.ts'
 import { SHOP_SKILLS, type ShopSkillGroup } from './data/shop-skills.ts'
-import { isPassiveTrainingBook } from './data/legend-cup-skill.ts'
+import { isPassiveTrainingBook, SPECIAL_BOOK_SKILLS } from './data/legend-cup-skill.ts'
 import { effectiveTrainingCeilings } from './cup-rewards.ts'
 import { legendCoachTrainingSkill } from './legend-coaches.ts'
 import { facilityLevel, facilityStageChance } from './economy.ts'
@@ -135,20 +135,25 @@ function mainAttrsNearUsableLimit(base: Pick<Player, 'attrs' | 'ceilings' | 'pos
  * （5 槽时最多 2 槽、4 槽时最多 1 槽），把大部分书槽留给直接提升比赛战力的实战技能书。
  * 辅助槽上限（maxAux）与位置匹配规则保持不变。
  */
-const HIGH_VALUE_STAMINA_LEGEND_BOOKS = new Set<string>([
+const CORE_UNIVERSAL_STAMINA_LEGEND_BOOKS = new Set<string>([
+  'lg_marathon',
+  'lg_second_half_legs',
   'lg_stamina_regen',
-  'lg_recovery_pro',
+  'lg_second_win',
   'lg_halftime_recovery',
   'lg_press_machine',
-  'lg_iron_lungs',
+  'lg_off_ball_economy',
+  'lg_defensive_economy',
+  'lg_wing_engine',
+  'lg_tackle_second_wind',
 ])
 
 const POSITION_PREFERRED_LEGEND_BOOKS: Record<Position, ReadonlySet<string>> = {
-  GK: new Set(['lg_gk_command', 'lg_gk_reflex_god', 'lg_calm_mind', 'lg_clutch']),
-  CB: new Set(['lg_slide_tackle', 'lg_offside_trap', 'lg_calm_mind', 'lg_clutch', 'lg_anticipate']),
-  CM: new Set(['lg_vision_master', 'lg_press_machine', 'lg_tiki_taka', 'lg_anticipate', 'lg_clutch']),
-  W: new Set(['lg_roulette', 'lg_low_drive', 'lg_vision_master', 'lg_press_machine', 'lg_clutch']),
-  ST: new Set(['lg_opportunist', 'lg_low_drive', 'lg_volley', 'lg_clutch', 'lg_calm_mind']),
+  GK: new Set(['lg_quick_throw', 'lg_save_second_wind', 'lg_gk_economy', 'lg_calm_mind', 'lg_leader']),
+  CB: new Set(['lg_slide_tackle', 'lg_goal_line_clearance', 'lg_defensive_economy', 'lg_tackle_second_wind', 'lg_anticipate', 'lg_calm_mind', 'lg_marathon', 'lg_second_half_legs', 'lg_stamina_regen']),
+  CM: new Set(['lg_vision_master', 'lg_pass_vision', 'lg_press_machine', 'lg_marathon', 'lg_second_half_legs', 'lg_tackle_second_wind', 'lg_anticipate', 'lg_calm_mind', 'lg_second_win', 'lg_stamina_regen']),
+  W: new Set(['lg_wing_engine', 'lg_off_ball_economy', 'lg_second_win', 'lg_trivela', 'lg_roulette', 'lg_press_machine', 'lg_pass_vision', 'lg_second_half_legs', 'lg_stamina_regen']),
+  ST: new Set(['lg_opportunist', 'lg_low_drive', 'lg_volley', 'lg_off_ball_iq', 'lg_off_ball_economy', 'lg_goal_second_wind', 'lg_clutch', 'lg_second_win']),
 }
 
 const ATTACK_ONLY_NICHE_LEGEND_BOOKS = new Set<string>([
@@ -156,8 +161,56 @@ const ATTACK_ONLY_NICHE_LEGEND_BOOKS = new Set<string>([
   'lg_knuckleball',
   'lg_bicycle',
   'lg_rainbow_flick',
-  'lg_trivela',
+  'lg_halfway_lob',
+  'lg_diving_header',
+  'lg_rabona',
+  'lg_super_long_shot',
+  'lg_cannon_shot',
+  'lg_rising_shot',
+  'lg_roulette',
+  'lg_elastico',
 ])
+
+const CM_LOW_TRIGGER_LEGEND_BOOKS = new Set<string>([
+  'lg_chip',
+  'lg_halfway_lob',
+  'lg_bicycle',
+  'lg_rabona',
+  'lg_diving_header',
+])
+
+function isMatchStaminaLegend(
+  legendDef: (typeof LEGEND_SKILLS)[keyof typeof LEGEND_SKILLS] | undefined,
+  position: Position,
+): boolean {
+  if (!legendDef) return false
+  if (legendDef.family !== 'economy' && legendDef.family !== 'recovery') return false
+  return position === 'GK' ? legendDef.scope === 'gk' : legendDef.scope !== 'gk'
+}
+
+/** 评估单个技能在指定位置上的实战质量分（区分体能续航/位置核心与纯训练/错位花活书）。 */
+export function aiSkillCombatQuality(id: SkillId, position?: Position): number {
+  const pos = position ?? 'CM'
+  if (id === 'lg_ceiling_break') return 5
+  if ((PEAK_SKILLS as Record<string, unknown>)[id]) return 5
+  if (pos !== 'GK' && (id === 'iron_lung' || id === 'sh_aux_tired_grit')) return 4
+  const legendDef = (LEGEND_SKILLS as Record<string, (typeof LEGEND_SKILLS)[keyof typeof LEGEND_SKILLS] | undefined>)[id]
+  if (!legendDef) return 0
+  if (legendDef.family === 'growth') return -2
+  let bonus = 0
+  if (isMatchStaminaLegend(legendDef, pos)) {
+    bonus += CORE_UNIVERSAL_STAMINA_LEGEND_BOOKS.has(id) ? 8 : 6
+  }
+  if (POSITION_PREFERRED_LEGEND_BOOKS[pos].has(id)) {
+    bonus += 4
+  }
+  if ((pos === 'CB' || pos === 'GK') && ATTACK_ONLY_NICHE_LEGEND_BOOKS.has(id)) {
+    bonus -= 7
+  } else if (pos === 'CM' && CM_LOW_TRIGGER_LEGEND_BOOKS.has(id)) {
+    bonus -= 5
+  }
+  return bonus
+}
 
 export function pickAITrainingBooks(
   base: Player,
@@ -189,7 +242,10 @@ export function pickAITrainingBooks(
     // 纯训练成长书：growth 家族里除《上限突破》之外的书（被动书另算）。
     const isPureGrowth = legendDef?.family === 'growth' && legendDef.id !== 'lg_ceiling_break'
     if (isPassiveTrainingBook(book.id)) {
-      score += caFocus ? 90 : 55
+      // 被动彩书（如《传奇之星》）不占实战技能槽且自带 +100×3 彩色事件与 0.1% 彩虹招牌继承，任何模式下只要拥有即保底首选。
+      score += 145
+    } else if ((SPECIAL_BOOK_SKILLS as Record<string, unknown>)[book.id]) {
+      score += caFocus ? 55 : practicalPush ? 66 : 42
     } else if (peakDef) {
       score += caFocus ? 75 : practicalPush ? 62 : 38
     } else if (legendDef) {
@@ -198,12 +254,14 @@ export function pickAITrainingBooks(
       } else if (legendDef.family === 'growth') {
         score += caFocus ? 82 : (isAux ? (auxFull ? 4 : 34) : 36)
       } else if (practicalPush) {
-        // 实战型传奇书按体能续航 + 位置核心契合度加权，避免给中卫/后腰盲目塞挑射等低触发冷门书。
+        // 实战型传奇书按比赛体能续航（economy/recovery 家族）+ 位置核心契合度加权，避免给中卫/中场塞挑射/鱼跃冲顶等低触发错位书。
         let combatBonus = isAux ? (auxFull ? 4 : 44) : 54
-        if (primary !== 'GK' && HIGH_VALUE_STAMINA_LEGEND_BOOKS.has(legendDef.id)) combatBonus += 14
-        if (preferredLegends.has(legendDef.id)) combatBonus += 10
-        if ((primary === 'CB' || primary === 'GK') && ATTACK_ONLY_NICHE_LEGEND_BOOKS.has(legendDef.id)) combatBonus -= 20
-        else if (primary === 'CM' && legendDef.id === 'lg_chip') combatBonus -= 14
+        if (isMatchStaminaLegend(legendDef, primary)) {
+          combatBonus += CORE_UNIVERSAL_STAMINA_LEGEND_BOOKS.has(legendDef.id) ? 26 : 20
+        }
+        if (preferredLegends.has(legendDef.id)) combatBonus += 12
+        if ((primary === 'CB' || primary === 'GK') && ATTACK_ONLY_NICHE_LEGEND_BOOKS.has(legendDef.id)) combatBonus -= 24
+        else if (primary === 'CM' && CM_LOW_TRIGGER_LEGEND_BOOKS.has(legendDef.id)) combatBonus -= 16
         score += combatBonus
       } else {
         score += isAux ? (auxFull ? 4 : 24) : 32
@@ -381,9 +439,9 @@ function chooseActivity(session: TrainingSession, keyAttrs: ReadonlySet<AttrKey>
   return (failureChance(stamina) > 0 || session.fatigue >= 45) && rest ? rest : mentor ?? rest ?? options[0]
 }
 
-/** 技能槽满时挑最适合被替换的同类别技能：优先保住招牌技与高档位技能。 */
+/** 技能槽满时挑最适合被替换的同类别技能：优先保住招牌技与高档位技能；若已有同名待升级技能则返回 undefined。 */
 function bestReplaceableSkill(candidate: Player, incomingId: SkillId): SkillId | undefined {
-  if (canLearnSkill(candidate.skills, incomingId)) return undefined
+  if (candidate.skills.includes(incomingId) || canLearnSkill(candidate.skills, incomingId)) return undefined
   const category = skillCategory(incomingId)
   const same = candidate.skills.filter((id) => skillCategory(id) === category)
   if (!same.length) return undefined
@@ -503,8 +561,8 @@ export function simulateAITrainingSession(
       const event = eventForSession(session, session.pendingEventId)
       if (!event) break
       const option = chooseEvent(session, event, keyAttrs)
-      const choice = option.trainingSkill
-      const replace = choice ? bestReplaceableSkill(session.candidate, choice.id) : undefined
+      const incomingSkill = option.trainingSkill?.id ?? option.rainbowInherit?.skill
+      const replace = incomingSkill ? bestReplaceableSkill(session.candidate, incomingSkill) : undefined
       const result = resolveTrainingEvent(session, option.id, replace)
       if (!result.ok) break
       continue

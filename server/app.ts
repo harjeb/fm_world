@@ -119,7 +119,7 @@ import { bestElevenRating, lineupRating } from '../src/game/club-rating.ts'
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
 import { aiAuctionCommitments, aiAuctionCommitmentId, aiOfferCommitments, type AITransferCommitment } from '../src/game/ai-transfer-commitments.ts'
 import { grantAllAISeasonYouth } from '../src/game/ai-academy.ts'
-import { AI_SQUAD_LIMIT, advanceAIClub, aiTierProfile, catchUpExpansionAIClub, recoverWipedAITeamCards, reconcileAIClubCeilingBreak, reconcileAIFfpCardBudgets, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, primaryPosition, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
+import { AI_SQUAD_LIMIT, advanceAIClub, aiTierProfile, catchUpExpansionAIClub, recoverWipedAITeamCards, reconcileAIClubCeilingBreak, reconcileAIFfpCardBudgets, reconcileAILegendBookLibraries, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, primaryPosition, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
 import { agentView, applyAgentAction, normalizeClassicCupActionBody, playerView, type AgentOptions } from './agent.ts'
 import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-name.ts'
 import { ensureClubShirtNumbers, ensureUniqueShirtNumbers, preserveShirtNumbers, setShirtNumbers } from '../src/game/shirt-numbers.ts'
@@ -1064,6 +1064,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     recoveredAITeams = true
     console.info(`AI FFP 分级柔降配卡自愈完成：恢复 ${healedFfpAIClubs.length} 支存量白卡替补 AI 球队（${healedFfpAIClubs.join(', ')}）`)
+  }
+  const refreshedAILegends = reconcileAILegendBookLibraries(
+    sharedWorld.world,
+    sharedWorld.aiClubs,
+    sharedWorld.teams,
+    sharedWorld.seed,
+    sharedWorld.owners,
+  )
+  if (refreshedAILegends.clubsWithBooks > 0 || refreshedAILegends.playersRefreshed > 0) {
+    recoveredAITeams = true
+    console.info(`AI 传奇书库与存量技能对齐完成：补齐 ${refreshedAILegends.clubsWithBooks} 支高阶 AI 续航/实战传奇书，重训优化 ${refreshedAILegends.playersRefreshed} 名核心球员卡面技能`)
   }
   let grantedStartupAcademyYouth = false
   // S4 上线时若共享世界已经进入该季，只给尚未提拔的无主球队补发。
@@ -6620,6 +6631,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       settleTycoonGrants(sharedWorld.aiClubs, next.seasonIndex, managedClubIds)
       syncWorldTycoons(next, sharedWorld.aiClubs, managedClubIds)
       grantAllAISeasonShopBooks(next, sharedWorld.aiClubs, sharedWorld.seed, sharedWorld.owners)
+      reconcileAILegendBookLibraries(next, sharedWorld.aiClubs, teams, sharedWorld.seed, sharedWorld.owners)
       syncWorldAIAchievements(next, sharedWorld.aiClubs, teams, now(), sharedWorld.owners)
       sharedWorld.reserveStars ??= []
       const rolledAudit = reconcileWorldStars({

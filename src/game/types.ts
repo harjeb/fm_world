@@ -2527,6 +2527,8 @@ export type AIClubState = {
   booksSeason?: number
   /** 高阶书独立记账，旧存档已领当季金书也可以补齐。 */
   legendBooksSeason?: number
+  /** 已完成高阶 AI 存量技能书与卡面技能对齐的赛季号（幂等防重跑）。 */
+  skillRefreshSeason?: number
   achievements?: AchievementState
   achievementShopPoints?: number
   youthEliteGuidanceTickets?: number

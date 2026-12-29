@@ -25,6 +25,7 @@ import { awardStyleImprintXp, ensureAIStyleImprints, STYLE_IMPRINT_SEASON } from
 import { FFP_START_SEASON, evaluateClubFfp, ffpDeductionsForTable, isFfpActive, resolveRegisteredIds } from '../src/game/ffp.ts'
 import { repairLineup } from '../src/game/squad.ts'
 import { superAiShoutSchedule } from '../src/game/super-ai.ts'
+import { applyAiLineupStaminaBudget } from '../src/game/ai-tactics.ts'
 import { buildSuperAiAutoSubs, buildSuperAiMatchPlanRules, hardenSuperAiLineup } from '../src/game/super-ai-matchday.ts'
 import { normalizeScheduledShouts } from '../src/game/match/shouts.ts'
 import { MatchQueue } from './match-queue.ts'
@@ -204,24 +205,11 @@ export class MatchScheduler {
             const { restBelow, chase } = locked.ai
               ? this.aiLeagueCeilingPlan(division, locked.team.id, kickoffAt)
               : { restBelow: undefined, chase: undefined }
-            const eliteAiTier = locked.ai && (division.tier === 'champions' || division.tier === 'division1')
             const effectiveRestBelow = restBelow ?? (division.tier === 'champions' ? 70 : division.tier === 'division1' ? 75 : undefined)
             locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, true, effectiveRestBelow)
-            if (eliteAiTier) {
-              // 冠联/精英普通 AI 挂载比分控场计划与严格对位分批换人，避免领先不保体、落后盲目高压及 50 分钟换光 5 人。
-              if (!locked.team.lineup.matchPlanRules?.length) {
-                locked.team.lineup = {
-                  ...locked.team.lineup,
-                  matchPlanRules: buildSuperAiMatchPlanRules(false),
-                }
-              }
-              if (!locked.autoSubs) {
-                locked.autoSubs = buildSuperAiAutoSubs({
-                  players: locked.team.players,
-                  lineup: locked.team.lineup,
-                  conserveStamina: false,
-                })
-              }
+            if (locked.ai) {
+              // 普通 AI 保持走赛中体能感知的 evaluateAICoachTactics + 分波次 executeAICoachSubs，同时套用体能预算护栏防止无续航书强开高速高压。
+              applyAiLineupStaminaBudget(locked.team.lineup, locked.team.players)
             }
             if (chase) locked.aiCeilingChase = chase
           }
@@ -377,23 +365,10 @@ export class MatchScheduler {
               })
             } else {
               const cupAllIn = Boolean(locked.ai && this.aiWantsCupCeiling(locked.team.id, cup.id))
-              const eliteAiTier = locked.ai && (clubTier === 'champions' || clubTier === 'division1')
               const effectiveCupRest = cupAllIn ? 62 : (clubTier === 'champions' ? 70 : clubTier === 'division1' ? 75 : undefined)
               locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, false, effectiveCupRest)
-              if (eliteAiTier) {
-                if (!locked.team.lineup.matchPlanRules?.length) {
-                  locked.team.lineup = {
-                    ...locked.team.lineup,
-                    matchPlanRules: buildSuperAiMatchPlanRules(false),
-                  }
-                }
-                if (!locked.autoSubs) {
-                  locked.autoSubs = buildSuperAiAutoSubs({
-                    players: locked.team.players,
-                    lineup: locked.team.lineup,
-                    conserveStamina: false,
-                  })
-                }
+              if (locked.ai) {
+                applyAiLineupStaminaBudget(locked.team.lineup, locked.team.players)
               }
               if (cupAllIn) locked.aiCeilingChase = { cupAllIn: true }
             }

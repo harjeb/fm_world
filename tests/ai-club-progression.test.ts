@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { recordAIMatchAchievements, syncWorldAIAchievements, unlockedAIAchievementTitles } from '../src/game/achievements.ts'
-import { advanceAIClub, createAIClub, equipAICards, grantAISeasonShopBooks, grantAllAISeasonShopBooks, playerCa, seedAIClubs } from '../src/game/ai-club.ts'
-import { pickAITrainingBooks } from '../src/game/ai-training.ts'
+import { advanceAIClub, createAIClub, equipAICards, grantAISeasonShopBooks, grantAllAISeasonShopBooks, playerCa, reconcileAILegendBookLibraries, seedAIClubs } from '../src/game/ai-club.ts'
+import { aiFfpBudgetCap, aiNoDeductionFfpCap, FFP_CHAMPIONS_TIER2_MAX, selectAIFfpCardPlan } from '../src/game/ffp.ts'
+import { LEGEND_STAR_BOOK_ID, LEGEND_STAR_EVENT_ID } from '../src/game/data/legend-cup-skill.ts'
+import { aiSkillCombatQuality, pickAITrainingBooks, simulateAITrainingSession } from '../src/game/ai-training.ts'
+import { applyAiLineupStaminaBudget, applyStaminaBudgetGuardrail, countStarterStaminaSkills, isMatchStaminaSkill } from '../src/game/ai-tactics.ts'
 import { untrainedPlayer } from '../src/game/cards.ts'
 import { LEGEND_SKILL_IDS } from '../src/game/data/legend-skills.ts'
 import { isMainAttr } from '../src/game/scale.ts'
@@ -352,5 +355,165 @@ describe('豪门 AI 战术与成就', () => {
     expect(auxPicked.length).toBeLessThanOrEqual(2)
     expect(auxPicked.map((b) => b.id)).toContain('lg_halftime_recovery')
     expect(lateAux.map((b) => b.id)).toContain('lg_ceiling_break')
+  })
+
+  it('体能预算护栏阻止零续航 AI 强开高速高压，并在续航充足时放行原战术', () => {
+    const low = applyStaminaBudgetGuardrail({ attack: 'wing', passing: 'mixed', tempo: 'fast', line: 'high', press: 'high' }, 1)
+    expect(low.adjusted).toBe(true)
+    expect(low.tactics.tempo).toBe('normal')
+    expect(low.tactics.press).toBe('mid')
+
+    const directCounter = applyStaminaBudgetGuardrail({ attack: 'balanced', passing: 'direct', tempo: 'fast', line: 'low', press: 'high' }, 3)
+    expect(directCounter.adjusted).toBe(true)
+    expect(directCounter.tactics.tempo).toBe('fast')
+    expect(directCounter.tactics.press).toBe('mid')
+
+    const rich = applyStaminaBudgetGuardrail({ attack: 'wing', passing: 'mixed', tempo: 'fast', line: 'high', press: 'high' }, 8)
+    expect(rich.adjusted).toBe(false)
+    expect(rich.tactics).toEqual({ attack: 'wing', passing: 'mixed', tempo: 'fast', line: 'high', press: 'high' })
+
+    const game = createInitialGame(19)
+    const team = structuredClone(game.aiTeams[0])
+    for (const p of team.players) p.skills = ['lg_chip']
+    team.lineup.tactics = { attack: 'wing', passing: 'mixed', tempo: 'fast', line: 'mid', press: 'high' }
+    expect(countStarterStaminaSkills(team.players, team.lineup)).toBe(0)
+    expect(applyAiLineupStaminaBudget(team.lineup, team.players)).toBe(true)
+    expect(team.lineup.tactics.tempo).toBe('normal')
+  })
+
+  it('高阶 AI 传奇书库对标与存量技能重训：补足续航传奇书、不赠免费 CA 且严格幂等', () => {
+    const { world } = createOwnerlessWorld(77, 0)
+    world.seasonIndex = 7
+    const states = seedAIClubs(world, 77)
+    const champ = world.clubs.find((c) => c.tier === 'champions')!
+    const state = states[champ.id]
+    state.economy = { ...state.economy, stadium: 25, academy: 25, medical: 25, shop: 25, sponsor: 25, psychology: 25, tactics: 25 }
+    grantAllAISeasonShopBooks(world, states, 77)
+
+    const team = structuredClone(createInitialGame(77).aiTeams[0])
+    team.id = champ.id
+    team.tier = 'champions'
+    const starterIds = new Set(team.lineup.starters.map((s) => s.playerId))
+    const preCas = new Map<string, number>()
+    for (let slot = 0; slot < team.players.length; slot++) {
+      const p = team.players[slot]
+      if (p.positions.GK > 0 || !starterIds.has(p.id)) continue
+      for (const key of ALL_ATTRIBUTES) {
+        if (isMainAttr(key, false)) p.attrs[key] = Math.max(p.attrs[key], 1300)
+        else p.attrs[key] = Math.max(p.attrs[key], 28)
+      }
+      p.baseSkills = []
+      p.skills = ['lg_chip', 'lg_diving_header']
+      p.skillTiers = { lg_chip: 'rainbow', lg_diving_header: 'rainbow' }
+      const ca = playerCa(p)
+      preCas.set(p.id, ca)
+      state.cards[String(slot)] = {
+        rating: ca,
+        attrs: { ...p.attrs },
+        skills: [...p.skills],
+        skillTiers: { ...p.skillTiers },
+        owner: `${p.id}|${p.enName}`,
+      }
+    }
+
+    const cb = team.players.find((p) => p.positions.CB >= 80)!
+    expect(aiSkillCombatQuality('lg_marathon', 'CB')).toBeGreaterThan(aiSkillCombatQuality('lg_chip', 'CB'))
+
+    const res1 = reconcileAILegendBookLibraries(world, states, { [champ.id]: team }, 77)
+    expect(res1.clubsWithBooks).toBeGreaterThan(0)
+    const ownedStaminaBooks = (state.books ?? []).filter((b) => isMatchStaminaSkill(b.id) && b.id.startsWith('lg_'))
+    expect(ownedStaminaBooks.length).toBeGreaterThanOrEqual(4)
+    expect(res1.playersRefreshed).toBeGreaterThan(0)
+
+    // CA 属性绝不免费增长
+    for (const [id, oldCa] of preCas) {
+      const p = team.players.find((x) => x.id === id)!
+      expect(playerCa(p)).toBeCloseTo(oldCa, 3)
+    }
+
+    // 同赛季二次调用完全幂等
+    const res2 = reconcileAILegendBookLibraries(world, states, { [champ.id]: team }, 77)
+    expect(res2.clubsWithBooks).toBe(0)
+    expect(res2.playersRefreshed).toBe(0)
+  })
+
+  it('财团俱乐部不被压死在 FFP 1 档，各级别均可放开到不扣分红线内配卡', () => {
+    // 冠联财团：即便现金掉到 1500 万（普通队会被压回 1 档 97.5 万），仍保持 2 档满额 165 万（无扣分红线）
+    expect(aiFfpBudgetCap('champions', 15_000_000, undefined, { tycoonActive: false })).toBe(975_000)
+    expect(aiFfpBudgetCap('champions', 15_000_000, undefined, { tycoonActive: true })).toBe(FFP_CHAMPIONS_TIER2_MAX)
+    expect(aiFfpBudgetCap('champions', 90_000_000, undefined, { tycoonActive: true })).toBe(FFP_CHAMPIONS_TIER2_MAX)
+
+    // 甲级 / 先锋财团：甲级与先锋无扣分红线，现金健康时不受 1 档/常规 2 档封顶限制
+    expect(aiFfpBudgetCap('division1', 9_500_000, undefined, { tycoonActive: false })).toBe(450_000)
+    expect(aiFfpBudgetCap('division1', 9_500_000, undefined, { tycoonActive: true })).toBe(aiNoDeductionFfpCap('division1'))
+    expect(aiFfpBudgetCap('division2', 4_000_000, undefined, { tycoonActive: false })).toBe(200_000)
+    expect(aiFfpBudgetCap('division2', 4_000_000, undefined, { tycoonActive: true })).toBe(aiNoDeductionFfpCap('division2'))
+
+    // 实战配卡验证：冠联财团在 1500 万现金下不会被压回 1 档，保留高 CA 阵容
+    const game = createInitialGame(91)
+    const team = structuredClone(game.aiTeams[0])
+    const cardMap: Record<string, { rating: number; attrs: typeof team.players[number]['attrs'] }> = {}
+    team.players.forEach((p, idx) => {
+      if (p.positions.GK === 0) {
+        for (const key of ALL_ATTRIBUTES) {
+          if (isMainAttr(key, false)) p.attrs[key] = 1520
+          else p.attrs[key] = 32
+        }
+      }
+      cardMap[String(idx)] = { rating: playerCa(p), attrs: { ...p.attrs } }
+    })
+    const nonTycoonPlan = selectAIFfpCardPlan({
+      players: team.players,
+      cardMap,
+      clubId: team.id,
+      tier: 'champions',
+      seasonIndex: 7,
+      round: 10,
+      balance: 15_000_000,
+      lineup: team.lineup,
+      tycoonActive: false,
+    })
+    const tycoonPlan = selectAIFfpCardPlan({
+      players: team.players,
+      cardMap,
+      clubId: team.id,
+      tier: 'champions',
+      seasonIndex: 7,
+      round: 10,
+      balance: 15_000_000,
+      lineup: team.lineup,
+      tycoonActive: true,
+    })
+    const nonTycoonKept = [...nonTycoonPlan.values()].filter((v) => v === 'keep').length
+    const tycoonKept = [...tycoonPlan.values()].filter((v) => v === 'keep').length
+    expect(tycoonKept).toBeGreaterThanOrEqual(nonTycoonKept)
+  })
+
+  it('AI 持有《传奇之星》时在拥有多本高分续航传奇书下仍必带入书槽并正常触发彩色事件', () => {
+    const team = structuredClone(createInitialGame(88).aiTeams[0])
+    const starter = untrainedPlayer(team.players.find((p) => p.positions.GK === 0)!)
+    const clubBooks = [
+      { id: LEGEND_STAR_BOOK_ID, tier: 'rainbow' as const },
+      { id: 'lg_marathon' as const, tier: 'rainbow' as const },
+      { id: 'lg_second_half_legs' as const, tier: 'rainbow' as const },
+      { id: 'lg_stamina_regen' as const, tier: 'rainbow' as const },
+      { id: 'lg_second_win' as const, tier: 'rainbow' as const },
+      { id: 'lg_press_machine' as const, tier: 'rainbow' as const },
+      { id: 'lg_slide_tackle' as const, tier: 'rainbow' as const },
+      { id: 'lg_vision_master' as const, tier: 'rainbow' as const },
+    ]
+    const picked = pickAITrainingBooks(starter, clubBooks, 7, 2026)
+    expect(picked).toHaveLength(5)
+    expect(picked[0].id).toBe(LEGEND_STAR_BOOK_ID)
+
+    const maxEco = { stadium: 25, academy: 25, medical: 25, shop: 25, sponsor: 25, psychology: 25, tactics: 25 }
+    let totalStarEvents = 0
+    for (let s = 1; s <= 12; s++) {
+      const sess = simulateAITrainingSession(starter, s * 41, maxEco, 7, 0, team.players, clubBooks)
+      expect(sess.completed).toBe(true)
+      expect(sess.books?.some((b) => b.id === LEGEND_STAR_BOOK_ID)).toBe(true)
+      totalStarEvents += sess.eventCounts?.[LEGEND_STAR_EVENT_ID] ?? 0
+    }
+    expect(totalStarEvents).toBeGreaterThan(0)
   })
 })

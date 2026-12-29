@@ -12,9 +12,10 @@
  *
  * 全模块纯确定性（不消耗任何世界或比赛 RNG），确保联机 `MatchJob` 预计算与客户端 2D 回放 100% 逐帧一致。
  */
-import type { AutoSubPlan, FormationId, Lineup, MatchMentality, Player, Position, RoleId, SlotActionPreferences, Tactics, TierId } from './types.ts'
+import type { AutoSubPlan, FormationId, Lineup, MatchMentality, Player, Position, RoleId, SkillId, SlotActionPreferences, Tactics, TierId } from './types.ts'
 import type { MatchPlayerState, MatchTeamState } from './match/types.ts'
 import { FORMATIONS } from './data/formations.ts'
+import { LEGEND_SKILLS } from './data/legend-skills.ts'
 import { FULL_BACK_DEPTH, ROLES } from './data/roles.ts'
 import { CA_SCALE, PLAYABLE_PROFICIENCY, caOf, costAttrs, positionMultiplier } from './ca.ts'
 import { MAX_SUBS } from './squad.ts'
@@ -23,6 +24,7 @@ import {
    ACTIVE_STYLE_REVISION,
    applyMentalityOverlay,
    cloneInstructions,
+   inferStyleForInstructions,
    instructionsFromLegacyTactics,
    legacyTacticsFromInstructions,
    normalizeInstructions,
@@ -508,6 +510,92 @@ export function applyEliteAICoaching(lineup: Lineup, club: AICoachingClub): void
   lineup.slotPreferences = prefs
 }
 
+/** 判断单个技能是否为外场比赛体能续航类技能（经济/回气家族传奇书 + 铁肺/体能顽强）。 */
+export function isMatchStaminaSkill(id: SkillId): boolean {
+  if (id === 'iron_lung' || id === 'sh_aux_tired_grit') return true
+  const legend = (LEGEND_SKILLS as Record<string, (typeof LEGEND_SKILLS)[keyof typeof LEGEND_SKILLS] | undefined>)[id]
+  if (!legend) return false
+  return (legend.family === 'economy' || legend.family === 'recovery') && legend.scope !== 'gk'
+}
+
+/** 统计当前首发（外场）持有的比赛体能续航技能总数。 */
+export function countStarterStaminaSkills(
+  players: readonly Player[],
+  lineup?: Pick<Lineup, 'starters'>,
+): number {
+  const byId = new Map(players.map((p) => [p.id, p]))
+  const starters = lineup?.starters?.length
+    ? lineup.starters.map((s) => byId.get(s.playerId)).filter((p): p is Player => Boolean(p))
+    : players.slice(0, 11)
+  let total = 0
+  for (const p of starters) {
+    if (p.positions.GK > 0) continue
+    for (const sk of p.skills ?? []) {
+      if (isMatchStaminaSkill(sk)) total++
+    }
+  }
+  return total
+}
+
+/**
+ * AI 战术体能预算护栏：
+ * 当首发缺乏足够比赛续航技能书（< 6 本）时，避免同时开启「高速节奏 + 高压逼抢」（以及零续航时的「高位 + 高压」），
+ * 在尽量保留教练进攻/防反/压迫基因的前提下防止 60 分钟后集体跑空体能。
+ */
+export function applyStaminaBudgetGuardrail(
+  tactics: Tactics,
+  staminaSkillCount: number,
+): { tactics: Tactics; adjusted: boolean } {
+  const next: Tactics = { ...tactics }
+  let adjusted = false
+  if (staminaSkillCount < 6 && next.tempo === 'fast' && next.press === 'high') {
+    if (next.line === 'high') {
+      next.tempo = 'normal'
+      if (staminaSkillCount < 2) next.press = 'mid'
+    } else if (next.passing === 'direct') {
+      next.press = 'mid'
+    } else {
+      next.tempo = 'normal'
+    }
+    adjusted = true
+  }
+  if (staminaSkillCount < 2 && next.line === 'high' && next.press === 'high') {
+    next.line = 'mid'
+    adjusted = true
+  }
+  return { tactics: next, adjusted }
+}
+
+/** 原地对 AI 阵容应用体能预算护栏，必要时同步回调 tacticalInstructions 与 tacticalStyle。 */
+export function applyAiLineupStaminaBudget(lineup: Lineup, players: readonly Player[]): boolean {
+  const count = countStarterStaminaSkills(players, lineup)
+  const { tactics, adjusted } = applyStaminaBudgetGuardrail(lineup.tactics, count)
+  if (!adjusted) return false
+  lineup.tactics = tactics
+  if (lineup.tacticalInstructions) {
+    const inst = cloneInstructions(lineup.tacticalInstructions)
+    inst.possession.tempo = tactics.tempo
+    inst.defense.line = tactics.line
+    if (tactics.press === 'mid') {
+      if (inst.defense.engagement === 'high') inst.defense.engagement = 'mid'
+      if (inst.defense.intensity === 'high') inst.defense.intensity = 'mid'
+      if (inst.transition.onLoss === 'counterpress') inst.transition.onLoss = 'balanced'
+    } else if (tactics.press === 'low') {
+      inst.defense.engagement = 'low'
+      inst.defense.intensity = 'low'
+      inst.transition.onLoss = 'regroup'
+    }
+    const normalized = normalizeInstructions(inst)
+    lineup.tacticalInstructions = normalized
+    lineup.tacticalStyle = inferStyleForInstructions(normalized).styleId
+  } else {
+    const inst = instructionsFromLegacyTactics(tactics)
+    lineup.tacticalInstructions = inst
+    lineup.tacticalStyle = inferStyleForInstructions(inst).styleId
+  }
+  return true
+}
+
 /** 将 AI 战术画像写入阵容（原地更新并返回同一份 `Lineup`）。 */
 export function applyAITacticsToLineup(
   lineup: Lineup,
@@ -517,6 +605,7 @@ export function applyAITacticsToLineup(
   lineup.tacticalStyle = profile.tacticalStyle
   lineup.tacticalInstructions = profile.tacticalInstructions
   lineup.tactics = profile.tactics
+  applyAiLineupStaminaBudget(lineup, options.players)
   applyEliteAICoaching(lineup, options)
   return lineup
 }
@@ -544,14 +633,15 @@ export function defaultAITacticsStage(ai: {
   return 5
 }
 
-/** AI 球队默认的基础自动换人兜底计划（伤病立即换人 + 下半场严重体能透支保护）。 */
+/** AI 球队默认的基础自动换人兜底计划（伤病立即换人 + 极限体能枯竭 <30% 兜底，常规轮换交由 executeAICoachSubs 分波次调度）。 */
 export function defaultAIAutoSubs(): AutoSubPlan {
   return {
     timed: [],
-    staminaBelow: 44,
-    staminaMinMinute: 48,
+    staminaBelow: 30,
+    staminaMinMinute: 52,
     onInjury: true,
     preferBy: 'ca',
+    strictProficiency: true,
   }
 }
 
@@ -724,8 +814,32 @@ export function evaluateAICoachTactics(
     )
   }
 
-  // 76 分钟后仍落后：孤注一掷全线压上强攻
+  // 76 分钟后仍落后：体能允许时全线压上强攻；体能见底（<34%）则以直传前压提效、避免高压反抢把剩余体能榨干成惨案
   if (minute >= 76 && scoreDiff < 0) {
+    if (avgStaminaPct < 34) {
+      const inst = patchInst(base, (d) => {
+        d.possession.passing = 'direct'
+        d.possession.tempo = 'normal'
+        d.possession.width = 'wide'
+        d.transition.onGain = 'counter'
+        d.transition.onLoss = 'balanced'
+        d.defense.line = 'high'
+        d.defense.engagement = 'mid'
+        d.defense.intensity = 'mid'
+        d.advanced = {
+          ...d.advanced,
+          possession: { ...d.advanced?.possession, receiving: 'space', crossTiming: 'early' },
+        }
+      })
+      return build(
+        'ai_late_siege_conserve',
+        'attack',
+        inst,
+        0.66,
+        1.0,
+        '教练临场调整：终场前落后但全队体能吃紧，改用直接长传前压冲击禁区！',
+      )
+    }
     const inst = patchInst(base, (d) => {
       d.possession.passing = 'direct'
       d.possession.tempo = 'fast'
@@ -750,8 +864,27 @@ export function evaluateAICoachTactics(
     )
   }
 
-  // 56–76 分钟处于落后：切换进攻心态并提速高压追分
+  // 56–76 分钟处于落后：体能充沛时提速反抢追分；体能偏低（<40%）则稳住逼抢强度改打直传快反，避免下半场体能崩盘
   if (minute >= 56 && scoreDiff < 0) {
+    if (avgStaminaPct < 40) {
+      const overlaid = applyMentalityOverlay(base, 'attack')
+      const inst = patchInst(overlaid, (d) => {
+        d.possession.passing = 'direct'
+        d.possession.tempo = 'normal'
+        d.transition.onGain = 'counter'
+        d.transition.onLoss = 'balanced'
+        d.defense.intensity = 'mid'
+        d.advanced = { ...d.advanced, possession: { ...d.advanced?.possession, receiving: 'space' } }
+      })
+      return build(
+        'ai_second_half_chase_conserve',
+        'attack',
+        inst,
+        0.58,
+        0.96,
+        '教练临场调整：下半场比分落后，控制逼抢消耗改用直传反击寻觅机会！',
+      )
+    }
     const overlaid = applyMentalityOverlay(base, 'attack')
     const inst = patchInst(overlaid, (d) => {
       d.possession.tempo = 'fast'
@@ -840,6 +973,23 @@ export function evaluateAICoachTactics(
     }
   }
 
+  // 62 分钟后平局或小幅领先但全队体能已见底（<36%）：主动降速降逼抢保续航，防止末段崩盘
+  if (minute >= 62 && scoreDiff >= 0 && avgStaminaPct < 36 && (base.possession.tempo === 'fast' || base.defense.intensity === 'high')) {
+    const inst = patchInst(base, (d) => {
+      if (d.possession.tempo === 'fast') d.possession.tempo = 'normal'
+      if (d.defense.intensity === 'high') d.defense.intensity = 'mid'
+      if (d.transition.onLoss === 'counterpress') d.transition.onLoss = 'balanced'
+    })
+    return build(
+      'ai_stamina_throttle',
+      scoreDiff > 0 ? 'defend' : 'balanced',
+      inst,
+      0.44,
+      0.9,
+      '教练临场调整：全队体能告急，主动放缓节奏并收缩逼抢保存末段战斗力。',
+    )
+  }
+
   // 局势回归均衡（如刚扳平比分或被扳平）：恢复赛前基准战术
   return build(
     'base',
@@ -892,16 +1042,16 @@ export function executeAICoachSubs(options: AICoachSubOptions): void {
   const { team, clockSeconds, durationSeconds, scoreDiff, availableBench, substitute } = options
   if (!team.aiCoach || team.subsUsed >= MAX_SUBS) return
   const minute = durationSeconds > 0 ? (clockSeconds / durationSeconds) * 90 : 0
-  if (minute < 56) return
+  if (minute < 54) return
 
   const waveCap =
-    minute >= 82
+    minute >= 76
       ? MAX_SUBS
-      : minute >= 73
+      : minute >= 67
         ? 4
-        : minute >= 60
+        : minute >= 58
           ? (scoreDiff <= -2 ? 3 : 2)
-          : 1 // 56–60′ 仅限黄牌风险保护换人
+          : 1 // 54–58′ 仅限黄牌风险或极低体力保护换人
 
   if (team.subsUsed >= waveCap) return
 
@@ -914,21 +1064,21 @@ export function executeAICoachSubs(options: AICoachSubOptions): void {
 
   // 按波次设定允许被换下的最高体力阈值与替补战力容忍系数
   const maxOutStaminaPct =
-    minute < 60
-      ? 68 // 56–60′ 仅看身背黄牌且体力低于 68% 的球员
+    minute < 58
+      ? 46 // 54–58′ 仅换高危黄牌（<68%）或已明显疲劳（<46%）的高耗体位置
       : scoreDiff < 0
-        ? (minute >= 73 ? 84 : 78)
-        : scoreDiff >= 2 && minute >= 73
+        ? (minute >= 67 ? 82 : 76)
+        : scoreDiff >= 2 && minute >= 67
           ? 85 // 两球领先主动轮休主力保存联赛体能
-          : minute >= 82
+          : minute >= 76
             ? 72
-            : 75
+            : 74
 
   // 系数 < 1 表示允许略低 CA 但满血的替补换下疲惫主力（如两球领先轮休、落后搏命冲刺、身背黄牌防红牌）
   const qualityThresholdFactor =
-    scoreDiff >= 2 && minute >= 73
+    scoreDiff >= 2 && minute >= 67
       ? 0.80
-      : scoreDiff < 0 && minute >= 70
+      : scoreDiff < 0 && minute >= 67
         ? 0.88
         : 0.92
 
@@ -948,7 +1098,7 @@ export function executeAICoachSubs(options: AICoachSubOptions): void {
       if (!p.onPitch || p.subbedOn || p.position === 'GK') return false
       if (p.id === protectedScorerId) return false
       const pct = staminaRatio(p) * 100
-      if (minute < 60) return p.yellowCards >= 1 && pct < maxOutStaminaPct
+      if (minute < 58) return (p.yellowCards >= 1 && pct < 68) || (p.position !== 'CB' && pct < maxOutStaminaPct)
       return pct < maxOutStaminaPct || (p.yellowCards >= 1 && pct < 78)
     })
 

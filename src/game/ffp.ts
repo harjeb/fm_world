@@ -1766,9 +1766,29 @@ export function isAITitlePushSeason(tier: TierId, seasonTargetCap: number | unde
   return false
 }
 
-/** AI 俱乐部按赛季目标与实时现金动态计算 FFP 配卡/续约上限：有钱可盘中随时升档，仅跌破安全底线才回落保本。 */
-export function aiFfpBudgetCap(tier: TierId, liveBalance: number, ffp?: Pick<FfpState, 'seasonTargetCap' | 'repeaterSeasons'>): number {
+/** 各级别不触发联赛扣分的 FFP 最高预算上限（财团俱乐部在无扣分与不欠薪前提下可释放至该上限，不再被压死在 1 档）。 */
+export function aiNoDeductionFfpCap(tier: TierId): number {
+  if (tier === 'champions') return FFP_CHAMPIONS_TIER2_MAX
+  if (tier === 'division1') return 1_200_000
+  return 800_000
+}
+
+/** AI 俱乐部按赛季目标与实时现金动态计算 FFP 配卡/续约上限：有钱可盘中随时升档，仅跌破安全底线才回落保本；财团蜜月期内只要不扣分（冠联最高至 2 档封顶 165 万、甲级/先锋无扣分红线）均可放开配卡，不压死在 1 档。 */
+export function aiFfpBudgetCap(
+  tier: TierId,
+  liveBalance: number,
+  ffp?: Pick<FfpState, 'seasonTargetCap' | 'repeaterSeasons'>,
+  options?: { tycoonActive?: boolean },
+): number {
   const softCap = FFP_SOFT_CAP[tier] ?? FFP_SOFT_CAP.division2
+  if (options?.tycoonActive) {
+    const tycoonFloor = tier === 'champions' ? 3_000_000 : tier === 'division1' ? 1_500_000 : 800_000
+    const noDeductionCap = aiNoDeductionFfpCap(tier)
+    if (liveBalance >= tycoonFloor) {
+      return noDeductionCap
+    }
+    return Math.min(noDeductionCap, Math.max(softCap, aiSeasonTargetCapFromBalance(tier, liveBalance, ffp?.repeaterSeasons ?? 0)))
+  }
   const liveCap = aiSeasonTargetCapFromBalance(tier, liveBalance, ffp?.repeaterSeasons ?? 0)
   if (ffp?.seasonTargetCap === undefined) return liveCap
   const emergencyFloor = tier === 'champions' ? 6_000_000 : tier === 'division1' ? 3_000_000 : 1_500_000
@@ -1799,14 +1819,15 @@ export function selectAIFfpCardPlan(input: {
   balance: number
   lineup?: Pick<Lineup, 'starters' | 'bench'>
   ffp?: FfpState
+  tycoonActive?: boolean
 }): Map<string, AIFfpCardTarget> {
-  const { players, clubId, tier, seasonIndex, round, balance, lineup, ffp } = input
+  const { players, clubId, tier, seasonIndex, round, balance, lineup, ffp, tycoonActive } = input
   const plan = new Map<string, AIFfpCardTarget>()
   if (!isFfpActive(seasonIndex, tier)) {
     for (const p of players) plan.set(p.id, 'keep')
     return plan
   }
-  const budgetCap = aiFfpBudgetCap(tier, balance, ffp)
+  const budgetCap = aiFfpBudgetCap(tier, balance, ffp, { tycoonActive })
   const evalCur = evaluateClubFfp({
     players,
     tier,

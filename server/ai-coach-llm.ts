@@ -9,7 +9,7 @@
  */
 import { caOf } from '../src/game/ca.ts'
 import { FORMATIONS } from '../src/game/data/formations.ts'
-import { applyEliteAICoaching } from '../src/game/ai-tactics.ts'
+import { applyEliteAICoaching, applyStaminaBudgetGuardrail, countStarterStaminaSkills } from '../src/game/ai-tactics.ts'
 import { inferStyleForInstructions, instructionsFromLegacyTactics } from '../src/game/pes/tactics.ts'
 import { autoFillLineup, validateLineup } from '../src/game/squad.ts'
 import { attrRating } from '../src/game/scale.ts'
@@ -89,7 +89,8 @@ const SYSTEM_PROMPT = [
   '  * 低位防反（line=low）适合配 passing=direct/mixed 与 tempo=fast/normal，避免配 passing=short；',
   '  * 传控渗透（passing=short）适合配 line=mid/high、attack=middle/balanced、tempo=slow/normal，并需要中场传球/视野好；',
   '  * 两翼拉宽（attack=wing）适合 4-3-3 / 4-4-2 / 4-2-3-1 / 3-4-3 等有边锋或边翼卫的阵型；',
-  '  * 高位压迫（line=high + press=high）需要后防回追速度足够，否则易被对手直塞/长传打身后。',
+  '  * 高位压迫（line=high + press=high）需要后防回追速度足够，否则易被对手直塞/长传打身后；',
+  '  * 体能预算约束：若输入中 starterStaminaSkillCount（首发续航类技能书总数）不足 6 本，严禁同时开启 tempo=fast 与 press=high，优先将节奏回调至 normal 或压迫回调至 mid，避免下半场体能归零崩盘。',
   '',
   '【输出格式】只输出合法 JSON 对象，不要任何解释文字或代码块：',
   '{"formationId":"4-3-3","tactics":{"attack":"wing","passing":"mixed","tempo":"fast","line":"mid","press":"high"},"reason":"30字以内中文复盘理由"}',
@@ -249,9 +250,12 @@ export function applyAiCoachPlanToTeam(
 ): boolean {
   const rebuilt = autoFillLineup(team.players, plan.formationId, plan.tactics, team.lineup)
   if (!validateLineup(team.players, rebuilt).valid) return false
-  const instructions = instructionsFromLegacyTactics(plan.tactics)
+  const staminaSkills = countStarterStaminaSkills(team.players, rebuilt)
+  const guarded = applyStaminaBudgetGuardrail(plan.tactics, staminaSkills)
+  const effectiveTactics = guarded.tactics
+  const instructions = instructionsFromLegacyTactics(effectiveTactics)
   const inferred = inferStyleForInstructions(instructions)
-  rebuilt.tactics = { ...plan.tactics }
+  rebuilt.tactics = { ...effectiveTactics }
   rebuilt.tacticalInstructions = instructions
   rebuilt.tacticalStyle = inferred.styleId
   applyEliteAICoaching(rebuilt, {
@@ -259,7 +263,7 @@ export function applyAiCoachPlanToTeam(
     tier: team.tier,
   })
   team.formationId = plan.formationId
-  team.tactics = { ...plan.tactics }
+  team.tactics = { ...effectiveTactics }
   team.lineup = rebuilt
   return true
 }
@@ -295,6 +299,7 @@ export function createAiCoachDirector(deps: AiCoachDirectorDeps): AiCoachDirecto
           if (!trigger) continue
 
           const { posCounts, topSquad } = summarizeSquadForPrompt(team.players)
+          const starterStaminaSkillCount = countStarterStaminaSkills(team.players, team.lineup)
           const userPayload = JSON.stringify({
             seasonIndex,
             tier: division.tier,
@@ -303,6 +308,7 @@ export function createAiCoachDirector(deps: AiCoachDirectorDeps): AiCoachDirecto
             trigger,
             currentFormation: team.lineup.formationId,
             currentTactics: team.lineup.tactics,
+            starterStaminaSkillCount,
             standing,
             positionCounts: posCounts,
             topSquad,

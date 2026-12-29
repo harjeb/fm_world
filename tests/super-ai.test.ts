@@ -687,7 +687,16 @@ describe('超级AI 赛日决策增强与本地确定性护栏（super-ai-matchda
     expect(subsNormal.strictProficiency).toBe(true)
     expect(subsNormal.onInjury).toBe(true)
     expect(subsNormal.timed).toHaveLength(0)
-    expect(subsNormal.conditionRules?.length).toBe(3)
+    expect(subsNormal.conditionRules?.length).toBe(4)
+    expect(subsNormal.conditionRules?.map((r) => [r.targetValue, r.minMinute])).toEqual([
+      ['W', 54],
+      ['CM', 58],
+      ['ST', 62],
+      ['CB', 72],
+    ])
+    expect(subsNormal.staminaMinMinute).toBeGreaterThanOrEqual(70)
+    expect(rulesNormal.find((r) => r.id === 'super_ai_trail2_allout')?.action.instructionPatch?.intensity).not.toBe('high')
+    expect(rulesNormal.find((r) => r.id === 'super_ai_trail2_allout')?.action.instructionPatch?.onLoss).not.toBe('counterpress')
 
     const subsConserve = buildSuperAiAutoSubs({ players: team.players, lineup: team.lineup, conserveStamina: true })
     expect(subsConserve.strictProficiency).toBe(true)

@@ -13,6 +13,7 @@ import { settleCondition } from './condition.ts'
 import { FORMATIONS } from './data/formations.ts'
 import { isRoleValidForPitchPosition, rolesForSlot } from './data/roles.ts'
 import { detailedPositionForSlot, slotPositionValue } from './detailed-positions.ts'
+import { isTycoonActive } from './ai-tycoon.ts'
 import { aiFfpBudgetCap, evaluateClubFfp, FFP_START_SEASON } from './ffp.ts'
 import type { MatchPlanRule } from './pes/tactical-plan.ts'
 import type {
@@ -223,7 +224,9 @@ export function pickCounterCardsForSuperAi(input: {
   const formation = FORMATIONS[team.lineup.formationId]
   if (!formation) return 0
   const ffpActive = seasonIndex >= FFP_START_SEASON
-  const budgetCap = ffpActive ? aiFfpBudgetCap(tier, aiClub.economy.balance, aiClub.ffp) : Infinity
+  const budgetCap = ffpActive
+    ? aiFfpBudgetCap(tier, aiClub.economy.balance, aiClub.ffp, { tycoonActive: isTycoonActive(aiClub, seasonIndex) })
+    : Infinity
   const playerMap = new Map(team.players.map((p, idx) => [p.id, { player: p, slotIndex: idx }]))
   let switched = 0
 
@@ -453,12 +456,12 @@ export function buildSuperAiMatchPlanRules(conserveStamina: boolean): MatchPlanR
     },
     {
       id: 'super_ai_trail2_allout',
-      name: '落后两球全力强攻',
+      name: '落后两球前压快反',
       enabled: true,
       condition: { minMinute: 72, maxMinute: 90, score: 'trailing2' },
       action: {
         mentality: 'attack',
-        instructionPatch: { tempo: 'fast', passing: 'direct', onGain: 'counter', onLoss: 'counterpress', line: 'high', intensity: 'high' },
+        instructionPatch: { tempo: 'fast', passing: 'direct', onGain: 'counter', line: 'high', intensity: 'mid' },
       },
     },
     {
@@ -468,7 +471,7 @@ export function buildSuperAiMatchPlanRules(conserveStamina: boolean): MatchPlanR
       condition: { minMinute: 60, maxMinute: 90, score: 'trailing' },
       action: {
         mentality: 'attack',
-        instructionPatch: { tempo: 'fast', onGain: 'counter', intensity: 'high' },
+        instructionPatch: { tempo: 'fast', onGain: 'counter' },
       },
     },
   ]
@@ -519,15 +522,16 @@ export function buildSuperAiAutoSubs(input: {
 
   return {
     timed,
-    staminaBelow: conserveStamina ? 52 : 46,
-    staminaMinMinute: 55,
-    staminaPositions: ['CB', 'W', 'CM', 'ST'],
+    staminaBelow: conserveStamina ? 34 : 28,
+    staminaMinMinute: 70,
+    staminaPositions: ['W', 'CM', 'ST', 'CB'],
     preferBy: 'proficiency',
     strictProficiency: true,
     conditionRules: [
-      { targetKind: 'position', targetValue: 'CM', minMinute: 55, staminaBelow: conserveStamina ? 54 : 48, scoreState: 'any' },
-      { targetKind: 'position', targetValue: 'W', minMinute: 58, staminaBelow: conserveStamina ? 54 : 48, scoreState: 'any' },
-      { targetKind: 'position', targetValue: 'ST', minMinute: 60, staminaBelow: conserveStamina ? 56 : 50, scoreState: 'any' },
+      { targetKind: 'position', targetValue: 'W', minMinute: 54, staminaBelow: conserveStamina ? 52 : 44, scoreState: 'any' },
+      { targetKind: 'position', targetValue: 'CM', minMinute: 58, staminaBelow: conserveStamina ? 52 : 44, scoreState: 'any' },
+      { targetKind: 'position', targetValue: 'ST', minMinute: 62, staminaBelow: conserveStamina ? 50 : 42, scoreState: 'any' },
+      { targetKind: 'position', targetValue: 'CB', minMinute: 72, staminaBelow: conserveStamina ? 38 : 30, scoreState: 'any' },
     ],
     onInjury: true,
   }

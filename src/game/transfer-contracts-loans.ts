@@ -7,6 +7,7 @@ import { destroyPlayerCards, untrainedPlayer } from './cards.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { economyOf } from './economy.ts'
+import { isTycoonActive } from './ai-tycoon.ts'
 import {
   FFP_START_SEASON,
   aiFfpBudgetCap,
@@ -171,11 +172,13 @@ export function aiRenewContractsRound(
   let renewed = 0
   const simSeason = { index: seasonIndex } as GameState['season']
   for (const club of clubs) {
+    const tycoonActive = isTycoonActive(club.state, seasonIndex)
     const ffpTier = club.state.ffp?.history.at(-1)?.tierLevel ?? 0
-    if (ffpTier >= 2 && club.state.economy.balance < 5_000_000) continue
+    if (!tycoonActive && ffpTier >= 2 && club.state.economy.balance < 5_000_000) continue
+    if (tycoonActive && club.state.economy.balance < 2_000_000) continue
     const starters = new Set(club.team.lineup.starters.map(s => s.playerId))
     const ffpEnforced = isFfpActive(seasonIndex, club.tier)
-    const budgetCap = aiFfpBudgetCap(club.tier, club.state.economy.balance, club.state.ffp)
+    const budgetCap = aiFfpBudgetCap(club.tier, club.state.economy.balance, club.state.ffp, { tycoonActive })
     const evalCur = ffpEnforced
       ? evaluateClubFfp({
           players: club.team.players,
