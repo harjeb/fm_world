@@ -41,7 +41,7 @@ export function talentEligible(player: Player): boolean {
 }
 
 const MARKET_TALENT_HIT_CHANCE = 0.78
-const MARKET_TALENT_WATCH_CHANCE = 0.22
+const MARKET_TALENT_WATCH_CHANCE = 0.16
 
 // Draw without replacement. More young players and useful but fallible reports,
 // without increasing the number of winners in a given cohort.
