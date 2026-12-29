@@ -7,7 +7,7 @@ import { makeRegen } from '../src/game/world.ts'
 import { personalHiddenCeilingsOf } from '../src/game/hidden-ceilings.ts'
 import type { GameState, MatchRecord, Player } from '../src/game/types.ts'
 import {
-  startTalentSeason, drawMarketTalents, drawAcademyTalents, talentEligible, pruneTalents,
+  startTalentSeason, drawMarketTalents, backfillMarketTalents, drawAcademyTalents, talentEligible, pruneTalents,
   settleTalentMatch, syncTalentGrants, deliverTalentNews,
 } from '../src/game/talents.ts'
 
@@ -60,15 +60,23 @@ describe('S7 talent supply and private state', () => {
     expect(next.entries).toEqual({})
   })
 
-  it('limits annual and living supply even under forced hits', () => {
+  it('awards majority market prospects without restrictive annual cap and backfills stagnant pool', () => {
     const ledger = startTalentSeason(undefined, 7, 4)
     const players = Array.from({ length: 12 }, (_, i) => prospect(i + 1))
     drawMarketTalents(ledger, 5, players, zero, miss)
-    expect(ledger.generated).toBe(3)
-    pruneTalents(ledger, new Set())
-    drawMarketTalents(ledger, 6, players.map(p => ({ ...p, marketDay: 6 })), zero, miss)
-    expect(ledger.generated).toBe(3)
-    expect(ledger.entries).toEqual({})
+    expect(ledger.generated).toBe(12)
+    expect(Object.keys(ledger.entries)).toHaveLength(12)
+    const stagnant = Array.from({ length: 5 }, (_, i) => {
+      const p = prospect(100 + i)
+      delete p.marketDay
+      return p
+    })
+    const res = backfillMarketTalents(ledger, [...players, ...stagnant], zero, zero)
+    expect(res.awarded).toBe(5)
+    expect(res.watched).toBe(5)
+    expect(Object.keys(ledger.entries)).toHaveLength(17)
+    // Repeating backfill does not overwrite already-awarded prospects
+    expect(backfillMarketTalents(ledger, [...players, ...stagnant], zero, zero)).toEqual({ awarded: 0, watched: 0 })
   })
 
   it('draws promoted new youth once per window and refuses early high targets', () => {

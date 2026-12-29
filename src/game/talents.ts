@@ -40,6 +40,9 @@ export function talentEligible(player: Player): boolean {
     caOf(player.baseAttrs, false) <= 220
 }
 
+const MARKET_TALENT_HIT_CHANCE = 0.78
+const MARKET_TALENT_WATCH_CHANCE = 0.22
+
 // Draw without replacement. More young players and useful but fallible reports,
 // without increasing the number of winners in a given cohort.
 function takeWeighted(pool: Player[], draw: Draw): Player {
@@ -50,17 +53,20 @@ function takeWeighted(pool: Player[], draw: Draw): Player {
   return pool.splice(index, 1)[0]
 }
 
-function allocate(ledger: TalentLedger, pool: Player[], amount: number, source: Source, draw: Draw): void {
+function allocate(ledger: TalentLedger, pool: Player[], amount: number, source: Source, draw: Draw): number {
   const stock = Object.values(ledger.entries)
   let top = stock.filter(e => e.count >= 3).length
   let elite = stock.filter(e => e.count === 4).length
+  const eliteCap = Math.max(16, Math.ceil(ledger.clubs * 0.5))
+  const topCap = Math.max(60, Math.ceil(ledger.clubs * 2))
+  let awarded = 0
   while (amount > 0 && pool.length) {
     const player = takeWeighted(pool, draw)
     if (ledger.entries[player.id]) continue
-    const roll = draw()
-    let count = roll < 0.60 ? 1 : roll < 0.88 ? 2 : roll < 0.98 ? 3 : 4
-    if (count === 4 && elite >= Math.ceil(ledger.clubs / 16)) count = 3
-    if (count >= 3 && top >= Math.ceil(ledger.clubs / 4)) count = 2
+    const roll = player.talentWatch ? Math.min(0.9999, draw() * 0.7 + 0.3) : draw()
+    let count = roll < 0.55 ? 1 : roll < 0.85 ? 2 : roll < 0.97 ? 3 : 4
+    if (count === 4 && elite >= eliteCap) count = 3
+    if (count >= 3 && top >= topCap) count = 2
     const assignment = createTalentAssignment(player, count, draw)
     if (!assignment) continue
     count = assignment.talents.length
@@ -68,8 +74,10 @@ function allocate(ledger: TalentLedger, pool: Player[], amount: number, source: 
     if (count >= 3) top++
     if (count === 4) elite++
     if (source === 'market') ledger.generated++
+    awarded++
     amount--
   }
+  return awarded
 }
 
 export function drawMarketTalents(
@@ -78,18 +86,31 @@ export function drawMarketTalents(
   if (ledger.season < 7 || (ledger.marketDay ?? -Infinity) >= day) return
   ledger.marketDay = day
   const pool = fresh.filter(p => p.marketDay === day && !p.youthOrigin && talentEligible(p))
-  const live = Object.values(ledger.entries).filter(e => e.source === 'market').length
-  const limit = Math.ceil(ledger.clubs * 0.75)
-  // Taper new supply as retained prospects accumulate, before a hard stop.
-  const space = Math.max(0, limit - live)
-  const chance = 0.25 * Math.min(1, space / Math.max(1, limit - Math.floor(ledger.clubs * 0.4)))
   let hits = 0
   for (const player of pool) {
-    if (hint() < 0.16) player.talentWatch = true
-    if (draw() < chance) hits++
+    if (hint() < MARKET_TALENT_WATCH_CHANCE) player.talentWatch = true
+    if (draw() < MARKET_TALENT_HIT_CHANCE) hits++
   }
-  const amount = Math.min(hits, Math.ceil(ledger.clubs * 0.6) - ledger.generated, space)
-  allocate(ledger, pool, amount, 'market', draw)
+  allocate(ledger, pool, hits, 'market', draw)
+}
+
+/** 一次性为存量自由市场里尚未进入账本的 16–19 岁外场新秀补抽隐藏天赋与值得跟踪提示。 */
+export function backfillMarketTalents(
+  ledger: TalentLedger, marketPool: Player[], draw: Draw = privateDraw, hint: Draw = privateDraw,
+): { awarded: number; watched: number } {
+  if (ledger.season < 7) return { awarded: 0, watched: 0 }
+  const pool = marketPool.filter(p => !p.youthOrigin && talentEligible(p) && !ledger.entries[p.id])
+  let hits = 0
+  let watched = 0
+  for (const player of pool) {
+    if (!player.talentWatch && hint() < MARKET_TALENT_WATCH_CHANCE) {
+      player.talentWatch = true
+      watched++
+    }
+    if (draw() < MARKET_TALENT_HIT_CHANCE) hits++
+  }
+  const awarded = allocate(ledger, pool, hits, 'market', draw)
+  return { awarded, watched }
 }
 
 export function academyWindow(clubs: number, completedRound: number): number {

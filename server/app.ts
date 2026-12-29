@@ -139,7 +139,7 @@ import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, r
 import { aiRenewContractsRound, ensureAIClubContracts, exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, payTransferDebtArrears, recallLoanOutPlayer, runAIBosmanTargetsOnPlayer, settleSeasonTransferLedger } from '../src/game/transfer-contracts-loans.ts'
 import type { PlayerTransferStatus, StructuredOffer } from '../src/game/types.ts'
 import { setPlayerDisplayPosition } from '../src/game/display-positions.ts'
-import { academyWindow, deliverTalentNews, drawAcademyTalents, drawMarketTalents, pruneTalents, settleTalentMatch, startTalentSeason, syncTalentGrants } from '../src/game/talents.ts'
+import { academyWindow, backfillMarketTalents, deliverTalentNews, drawAcademyTalents, drawMarketTalents, pruneTalents, settleTalentMatch, startTalentSeason, syncTalentGrants } from '../src/game/talents.ts'
 import { preserveTalents, publicTalentPlayer } from './talent-authority.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
 import { migrateGameSchedule, migrateWorldSchedule } from '../src/game/schedule.ts'
@@ -587,6 +587,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     marketPositionBalanceVersion: loadedWorld ? loadedWorld.marketPositionBalanceVersion : 1,
     marketDailyFreshVersion: loadedWorld ? loadedWorld.marketDailyFreshVersion : 1,
     marketStagnantPruneVersion: loadedWorld ? loadedWorld.marketStagnantPruneVersion : 1,
+    marketTalentBackfillVersion: loadedWorld ? loadedWorld.marketTalentBackfillVersion : 1,
     aiCardSkillsVersion: loadedWorld ? loadedWorld.aiCardSkillsVersion : 1,
     aiTierIncomeBackfillVersion: loadedWorld ? loadedWorld.aiTierIncomeBackfillVersion : 1,
     aiRolloverRecoveryVersion: loadedWorld ? loadedWorld.aiRolloverRecoveryVersion : 2,
@@ -3711,6 +3712,36 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // 保留当天已投放的随机新秀（避免重复触发或丢失已生成的值得跟踪标记），仅触发存量非球星精简。
       sharedWorld.freeMarketDay = undefined
       sharedWorld.marketStagnantPruneVersion = 1
+    }
+    if (sharedWorld.marketTalentBackfillVersion !== 1 && (sharedWorld.world?.seasonIndex ?? 0) >= 7) {
+      const ledger = currentTalentLedger()
+      if (ledger) {
+        const res = backfillMarketTalents(ledger, market.pool)
+        let ownedAwarded = 0
+        let ownedWatched = 0
+        for (const account of db.accounts) {
+          const roster = account.game?.roster
+          if (!roster?.length) continue
+          const beforeWatch = new Set(roster.filter(p => p.talentWatch).map(p => p.id))
+          const ownedRes = backfillMarketTalents(ledger, roster)
+          ownedAwarded += ownedRes.awarded
+          ownedWatched += ownedRes.watched
+          if (ownedRes.watched > 0 || roster.some(p => p.talentWatch && !beforeWatch.has(p.id))) {
+            publishClub(account)
+            account.revision++
+            account.lastUserRevision = account.revision
+            account.updatedAt = t
+            persistAccount(account)
+          }
+        }
+        sharedWorld.marketTalentBackfillVersion = 1
+        market.version += 1
+        persistMarket()
+        broadcastMarket()
+        if (res.awarded > 0 || res.watched > 0 || ownedAwarded > 0 || ownedWatched > 0) {
+          console.log(`存量小妖隐藏天赋补抽完成：自由市场新增 ${res.awarded} 名隐藏天赋/${res.watched} 名值得跟踪，玩家阵容补抽 ${ownedAwarded} 名隐藏天赋/${ownedWatched} 名值得跟踪`)
+        }
+      }
     }
     if (sharedWorld.freeMarketDay === day) {
       const pool = market.pool.filter(player => player.marketDay === undefined || player.marketDay >= day || busy(player.id))
