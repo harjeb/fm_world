@@ -1,5 +1,6 @@
 import { ALL_ATTRIBUTES, type AttrKey, type Attributes, type BaseTraitId, type DetailedPosition, type GameState, type Player } from './types.ts'
 import type { YouthState } from './youth.ts'
+import { availableClubOperatingFunds, spendTransferFunds, transferBudgetAvailable } from './board.ts'
 import { caCeilingOf } from './ca.ts'
 import { attrLimit, isMainAttr } from './scale.ts'
 import { derivedRng, hashString } from './rng.ts'
@@ -229,11 +230,12 @@ export function setYouthScoutRegion(
   }
   const cost = youthRegionSwitchCost(game.youth, seasonIndex)
   if (cost > 0) {
-    const balance = game.economy?.balance ?? 0
-    if (balance < cost) {
-      return { ok: false, error: `余额不足：本赛季免费切换已用完，再次切换需 ${cost.toLocaleString()} 金币。` }
+    const avail = availableClubOperatingFunds(game)
+    if (avail < cost) {
+      const label = transferBudgetAvailable(game) > 0 ? '转会预算与余额合计不足' : '余额不足'
+      return { ok: false, error: `${label}：本赛季免费切换已用完，再次切换需 ${cost.toLocaleString()} 金币。` }
     }
-    if (game.economy) game.economy.balance -= cost
+    spendTransferFunds(game, cost)
   } else {
     game.youth.scoutRegionFreeSeason = seasonIndex
   }

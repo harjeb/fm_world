@@ -1890,6 +1890,10 @@ export async function payTransferDebtArrearsOnline(): Promise<GameState> {
   return onlineGameAction('/api/transfer/pay-debt-arrears', {})
 }
 
+export async function payWageArrearsOnline(): Promise<GameState> {
+  return onlineGameAction('/api/club/pay-wage-arrears', {})
+}
+
 export async function requestExtraBudgetOnline(): Promise<GameState> {
   return onlineGameAction('/api/board/extra-budget', {})
 }

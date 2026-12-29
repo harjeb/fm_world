@@ -27,6 +27,7 @@ import {
   type PredictionLeaderboardSnapshot,
   type PredictionSlotId,
 } from '../../game/events/match-prediction.ts'
+import { availableClubOperatingFunds, transferBudgetAvailable } from '../../game/board.ts'
 import { economyOf } from '../../game/economy.ts'
 import { worldTierLabel } from '../../game/world.ts'
 import { fetchPredictionsOnline, isOnlineMode, serverNow, submitPredictionOnline } from '../../online.ts'
@@ -234,8 +235,10 @@ function renderSlateView(slates: readonly DailyPredictionSlate[], now: number): 
   const freeOnlyReason = (eco.ffpTaxArrears ?? 0) > 0 || debtArrears > 0 || (eco.wageArrears ?? 0) > 0
     ? '俱乐部存在未结清欠薪/欠税/欠款，当前仅可使用免费档'
     : ''
+  const debtAvail = availableClubOperatingFunds(game)
+  const debtTb = transferBudgetAvailable(game)
   const debtPayBanner = debtArrears > 0
-    ? `<div class="banner warn" role="alert"><b>存在转会分期欠款 ${debtArrears.toLocaleString()}</b><span>还清后即可恢复金币档竞猜（当前余额 ${eco.balance.toLocaleString()}）。</span><button type="button" class="btn small primary" data-action="pay-transfer-debt-arrears" ${eco.balance >= debtArrears ? '' : `disabled title="余额不足，还差 ${(debtArrears - eco.balance).toLocaleString()}"`}>一键还清分期</button></div>`
+    ? `<div class="banner warn" role="alert"><b>存在转会分期欠款 ${debtArrears.toLocaleString()}</b><span>还清后即可恢复金币档竞猜（${debtTb > 0 ? `可用资金 ${debtAvail.toLocaleString()}，含转会预算 ${debtTb.toLocaleString()} + 余额 ${eco.balance.toLocaleString()}` : `当前余额 ${eco.balance.toLocaleString()}`}）。</span><button type="button" class="btn small primary" data-action="pay-transfer-debt-arrears" ${debtAvail >= debtArrears ? '' : `disabled title="可用资金不足，还差 ${Math.max(0, debtArrears - debtAvail).toLocaleString()}"`}>一键还清分期</button></div>`
     : ''
   const existingTicket = game.predictions?.tickets.find(t => t.slateId === slate.slateId && t.seasonIndex === slate.seasonIndex)
   const locked = Boolean(slate.settledAt) || now >= slate.lockAt

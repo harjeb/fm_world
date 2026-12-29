@@ -6,7 +6,7 @@
 import type { GameState } from '../game/types.ts'
 import type { YouthState } from '../game/youth.ts'
 import { isOnlineMode } from '../online.ts'
-import { economyOf } from '../game/economy.ts'
+import { availableClubOperatingFunds } from '../game/board.ts'
 import { isRivalryUnlocked, rivalryHeatLabel, rivalryReasonLabel, type ClubRivalry, type DerbyMatchInfo, type RivalryHeat } from '../game/rivalry.ts'
 import { ensureSponsorBountyOffers, isSponsorBountyUnlocked, SPONSOR_BOUNTY_TRIGGER_ROUNDS, type SponsorBountyContract, type SponsorBountyOffer } from '../game/sponsor-bounty.ts'
 import { ensureStaffMarket, isClubStaffUnlocked, STAFF_ROLE_META, STAFF_ROLE_ORDER, type StaffCandidate, type StaffRoleId } from '../game/club-staff.ts'
@@ -305,7 +305,7 @@ function staffRoleCard(game: GameState, role: StaffRoleId, seasonIndex: number, 
       <p class="facility-effect dim">${esc(meta.shortDesc)}${unpaid ? '。每轮联赛结算时会尝试补缴年薪。' : ''}</p>
       <div class="facility-foot s7-foot-split">
         <button type="button" class="btn small ghost" data-action="staff-dismiss" data-role="${esc(role)}" ${balance >= buyout ? '' : 'disabled'} title="提前解约需支付剩余合同 30% 违约金">解约 · ${moneyShort(buyout)}</button>
-        <button type="button" class="btn small${canRenew ? ' primary' : ''}" data-action="staff-renew" data-role="${esc(role)}" ${canRenew ? '' : `disabled title="${esc(hired.expiresSeason >= seasonIndex + 3 ? '合同最长签至未来 3 个赛季' : '俱乐部现金不足')}"`}>续约 +1 季 · ${moneyShort(hired.seasonSalary)}</button>
+        <button type="button" class="btn small${canRenew ? ' primary' : ''}" data-action="staff-renew" data-role="${esc(role)}" ${canRenew ? '' : `disabled title="${esc(hired.expiresSeason >= seasonIndex + 3 ? '合同最长签至未来 3 个赛季' : '可用资金不足')}"`}>续约 +1 季 · ${moneyShort(hired.seasonSalary)}</button>
       </div>
     </div>
   </article>`
@@ -320,7 +320,7 @@ function staffMarketTable(game: GameState, market: readonly StaffCandidate[], ba
     const rows = list.map((c) => {
       const total = c.signingFee + c.seasonSalary
       const affordable = balance >= total
-      const reason = occupied ? '请先解约现任' : !affordable ? '现金不足' : ''
+      const reason = occupied ? '请先解约现任' : !affordable ? '可用资金不足' : ''
       return `<tr>
         <td>${kw(c.name, 'person')}</td>
         <td>${stars(c.stars)}</td>
@@ -345,11 +345,11 @@ export function renderStaffTab(game: GameState): string {
   if (!isOnlineMode()) ensureStaffMarket(game)
   const state = game.staff ?? { slots: {}, market: [], marketSeason: seasonIndex }
   const market = state.market ?? []
-  const balance = economyOf(game).balance
+  const balance = availableClubOperatingFunds(game)
   const hiredList = STAFF_ROLE_ORDER.map((role) => state.slots[role]).filter((h) => !!h && seasonIndex <= h.expiresSeason)
   const salaryTotal = hiredList.reduce((sum, h) => sum + (h?.seasonSalary ?? 0), 0)
   const summary = summaryStrip(
-    `${tag(`在职 ${hiredList.length} / 4`, hiredList.length ? 'good' : 'info')}<span>教练组提供轻度的非属性策略加成，签约费与年薪由俱乐部现金支付，${kw('不占用 FFP 球员薪资帽', 'good')}。</span>`,
+    `${tag(`在职 ${hiredList.length} / 4`, hiredList.length ? 'good' : 'info')}<span>教练组提供轻度的非属性策略加成，签约费与年薪优先使用董事会转会预算、不足由俱乐部余额补足，${kw('不占用 FFP 球员薪资帽', 'good')}。</span>`,
     `<span class="s7-summary-kpi num-text">年薪合计 <b>${money(salaryTotal)}</b></span>`,
   )
   const cards = STAFF_ROLE_ORDER.map((role) => staffRoleCard(game, role, seasonIndex, balance, market)).join('')

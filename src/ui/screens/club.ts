@@ -91,6 +91,8 @@ import {
   refreshOffseasonBoardPreview,
   resolveBoardFocus,
   syncBoardLockState,
+  availableClubOperatingFunds,
+  transferBudgetAvailable,
 } from '../../game/board.ts'
 import { MAIN_ATTR_SCALE } from '../../game/scale.ts'
 import { CATEGORY_BONUS_PER_LEVEL, STADIUM_BONUS_PER_LEVEL } from '../../game/training.ts'
@@ -504,7 +506,7 @@ function boardTab(): string {
             <div class="board-kpi">
               <span class="muted small">独立转会预算</span>
               <b class="num-text">${m.transferBudget.toLocaleString()}</b>
-              <small class="muted">初始 ${m.initialTransferBudget.toLocaleString()} · 优先抵扣买人，用完可用余额${committed > 0 ? ` · 竞拍占 ${committed.toLocaleString()}` : ''}</small>
+              <small class="muted">初始 ${m.initialTransferBudget.toLocaleString()} · 优先抵扣买人、周薪、分期、教练组与球探支出，用完可用余额${committed > 0 ? ` · 竞拍占 ${committed.toLocaleString()}` : ''}</small>
             </div>
             <div class="board-kpi">
               <span class="muted small">独立设施预算</span>
@@ -671,8 +673,11 @@ function boardTab(): string {
     : '<p class="muted pad">暂无考核记录。第 2 赛季起，每赛季换季结算后将在此记录董事会评定结果与下季预算奖惩。</p>', { flush: true })
 
   const debtArrears = Math.max(0, Math.round(economy.transferDebtArrears ?? 0))
+  const debtCommitted = isOnlineMode() ? committedFunds(marketState.auctions, onlineState.user?.id ?? '', undefined, game) : 0
+  const debtAvail = availableClubOperatingFunds(game, debtCommitted)
+  const debtTb = transferBudgetAvailable(game)
   const debtBanner = debtArrears > 0
-    ? `<div class="banner warn" role="alert">${icon('alert', 16)}<b>存在转会分期欠款 ${debtArrears.toLocaleString()}</b><span>还清前不可申请额外转会预算或买人（当前余额 ${economy.balance.toLocaleString()}）。</span><button class="btn small primary" data-action="pay-transfer-debt-arrears" ${economy.balance >= debtArrears ? '' : `disabled title="余额不足，还差 ${(debtArrears - economy.balance).toLocaleString()}"`}>一键还清欠款</button></div>`
+    ? `<div class="banner warn" role="alert">${icon('alert', 16)}<b>存在转会分期欠款 ${debtArrears.toLocaleString()}</b><span>还清前不可申请额外转会预算或买人（${debtTb > 0 ? `可用资金 ${debtAvail.toLocaleString()}，含转会预算 ${debtTb.toLocaleString()} + 余额 ${economy.balance.toLocaleString()}` : `当前余额 ${economy.balance.toLocaleString()}`}）。</span><button class="btn small primary" data-action="pay-transfer-debt-arrears" ${debtAvail >= debtArrears ? '' : `disabled title="可用资金不足，还差 ${Math.max(0, debtArrears - debtAvail).toLocaleString()}"`}>一键还清欠款</button></div>`
     : ''
   const sponsorBountySection = renderSponsorBountyPanel(game)
   const rivalrySection = renderRivalryPanel(game)

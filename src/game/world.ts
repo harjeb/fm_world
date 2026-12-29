@@ -41,7 +41,7 @@ import { attrLimit, mainAttrsFor, playerEmbeddedCeilingBonus } from './scale.ts'
 import { derivedRng, splitSeed, hashString } from './rng.ts'
 import { simulateAIvsAIState } from './match/setup.ts'
 import { emptyAutoSubs } from './match/management.ts'
-import { economyOf, payWageBill } from './economy.ts'
+import { economyOf, payClubWageBill } from './economy.ts'
 import { AVERAGE_ROUND_GAME_DAYS, GAME_DAY_MS, KICKOFF_SCHEDULE, calendarStartForSeason, gameDayOfRound, kickoffAtForRound, latestKickoffAt, roundsKickedOff, seasonEndAt } from './calendar.ts'
 import { buildLeagueEnvironmentPlan } from './match/official-environment.ts'
 import { recordOfflineMatchPerfs, synthesizeOfflineAbstractMatchPerfs } from './daily-best-xi.ts'
@@ -2706,7 +2706,7 @@ function expireContracts(game: GameState, nextSeasonIndex?: number, nextTier?: T
 function payWorldWages(game: GameState, round: number): number {
   if (!game.world || game.world.seasonIndex <= 1) return 0 // 首个赛季由董事会承担工资
   // 先补欠薪再发本轮的，钱不够的记成欠薪（见 economy.ts）。
-  return payWageBill(economyOf(game), worldWageBill(game))
+  return payClubWageBill(game, worldWageBill(game))
 }
 
 import { archivePastCups } from './pve-season.ts'

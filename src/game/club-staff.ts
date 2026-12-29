@@ -1,3 +1,4 @@
+import { availableClubOperatingFunds, spendTransferFunds, transferBudgetAvailable } from './board.ts'
 import type { GameState } from './types.ts'
 
 export const CLUB_STAFF_MIN_SEASON = 7
@@ -258,11 +259,12 @@ export function hireClubStaff(
   const cand = state.market[idx]
   if (state.slots[cand.role]) return { ok: false, error: '该席位已有教练，请先解约。' }
   const totalCost = cand.signingFee + cand.seasonSalary
-  const balance = game.economy?.balance ?? 0
-  if (balance < totalCost) {
-    return { ok: false, error: `余额不足：签约费与首季年薪合计需 ${totalCost.toLocaleString()} 金币。` }
+  const avail = availableClubOperatingFunds(game)
+  if (avail < totalCost) {
+    const label = transferBudgetAvailable(game) > 0 ? '转会预算与余额合计不足' : '余额不足'
+    return { ok: false, error: `${label}：签约费与首季年薪合计需 ${totalCost.toLocaleString()} 金币。` }
   }
-  if (game.economy) game.economy.balance -= totalCost
+  spendTransferFunds(game, totalCost)
   const hired: HiredStaff = {
     ...cand,
     hiredSeason: seasonIndex,
@@ -291,11 +293,12 @@ export function renewClubStaff(
     return { ok: false, error: '该教练剩余合同已满 3 赛季，无需继续续约。' }
   }
   const cost = current.seasonSalary
-  const balance = game.economy?.balance ?? 0
-  if (balance < cost) {
-    return { ok: false, error: `余额不足：续约 1 赛季需支付年薪 ${cost.toLocaleString()} 金币。` }
+  const avail = availableClubOperatingFunds(game)
+  if (avail < cost) {
+    const label = transferBudgetAvailable(game) > 0 ? '转会预算与余额合计不足' : '余额不足'
+    return { ok: false, error: `${label}：续约 1 赛季需支付年薪 ${cost.toLocaleString()} 金币。` }
   }
-  if (game.economy) game.economy.balance -= cost
+  spendTransferFunds(game, cost)
   current.expiresSeason += 1
   current.paidThroughSeason = (current.paidThroughSeason ?? current.hiredSeason) + 1
   return { ok: true, staff: current, cost }
@@ -313,11 +316,12 @@ export function dismissClubStaff(
   }
   const seasonsLeft = Math.max(1, current.expiresSeason - seasonIndex + 1)
   const buyout = Math.round(seasonsLeft * current.seasonSalary * 0.3)
-  const balance = game.economy?.balance ?? 0
-  if (balance < buyout) {
-    return { ok: false, error: `余额不足：解约违约金需 ${buyout.toLocaleString()} 金币。` }
+  const avail = availableClubOperatingFunds(game)
+  if (avail < buyout) {
+    const label = transferBudgetAvailable(game) > 0 ? '转会预算与余额合计不足' : '余额不足'
+    return { ok: false, error: `${label}：解约违约金需 ${buyout.toLocaleString()} 金币。` }
   }
-  if (game.economy) game.economy.balance -= buyout
+  spendTransferFunds(game, buyout)
   delete state.slots[role]
   return { ok: true, buyout }
 }
@@ -383,7 +387,7 @@ export function staffAssistantStars(game: Pick<GameState, 'staff' | 'season' | '
  * Collect the remaining annual staff salaries outside the player wage cap.
  */
 export function settleStaffSeasonSalaries(
-  game: Pick<GameState, 'staff' | 'season' | 'world' | 'economy'>,
+  game: Pick<GameState, 'staff' | 'season' | 'world' | 'economy' | 'board'>,
   seasonIndex = game.world?.seasonIndex ?? game.season?.index,
 ): { charged: number; paid: Array<{ role: StaffRoleId; amount: number }> } {
   const result = { charged: 0, paid: [] as Array<{ role: StaffRoleId; amount: number }> }
@@ -398,13 +402,13 @@ export function settleStaffSeasonSalaries(
     if (dueThrough <= paidThrough) continue
     const due = Math.max(0, hired.seasonSalary) * (dueThrough - paidThrough)
     // An unpaid season suspends the benefit until the next successful payment.
-    if (!Number.isSafeInteger(due) || economy.balance < due) {
+    if (!Number.isSafeInteger(due) || availableClubOperatingFunds(game) < due) {
       hired.paidThroughSeason = paidThrough
       continue
     }
     const amount = due
     if (amount > 0) {
-      economy.balance -= amount
+      spendTransferFunds(game, amount)
       result.charged += amount
       result.paid.push({ role, amount })
     }

@@ -5,6 +5,11 @@ import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { agentView, applyAgentAction } from '../server/agent.ts'
+import { payClubWageBill, payWageArrears } from '../src/game/economy.ts'
+import { dismissClubStaff, ensureStaffMarket, hireClubStaff, renewClubStaff, settleStaffSeasonSalaries } from '../src/game/club-staff.ts'
+import { payTransferDebtArrears, settleSeasonTransferLedger } from '../src/game/transfer-contracts-loans.ts'
+import { startScouting } from '../src/game/scouting.ts'
+import { setYouthScoutRegion } from '../src/game/youth-regions.ts'
 import {
   BOARD_AMBITIOUS_MIN_CONFIDENCE,
   BOARD_CHOICE_MAX_ROUND,
@@ -1660,5 +1665,92 @@ describe('星联杯纳入董事会评分与梯度优化', () => {
     })
     expect(rolledNext.mandate?.focus).toBe('league')
     expect(lockGame.board!.pendingFocus).toBeUndefined()
+  })
+
+  it('董事会转会预算全面覆盖周薪、分期欠款、教练组合同与球探支出（优先扣转会预算，不足扣余额并遵守竞拍占用）', () => {
+    const g = makeSeason2Game('champions', 'expected', 9301)
+    g.season.index = 7
+    if (g.world) g.world.seasonIndex = 7
+    g.board!.current!.seasonIndex = 7
+    g.board!.current!.transferBudget = 5_000_000
+    g.economy!.balance = 100_000
+
+    // 1. 每轮周薪优先消耗转会预算，不动余额
+    const paidWage = payClubWageBill(g, 300_000)
+    expect(paidWage).toBe(300_000)
+    expect(g.board!.current!.transferBudget).toBe(4_700_000)
+    expect(g.economy!.balance).toBe(100_000)
+
+    // 2. 手动补发欠薪优先消耗转会预算，且受竞拍占用保护
+    g.economy!.wageArrears = 500_000
+    expect(payWageArrears(g, 4_500_000).ok).toBe(false)
+    expect(payWageArrears(g, 0).ok).toBe(true)
+    expect(g.economy!.wageArrears).toBeUndefined()
+    expect(g.board!.current!.transferBudget).toBe(4_200_000)
+    expect(g.economy!.balance).toBe(100_000)
+
+    // 3. 转会分期欠款还清优先消耗转会预算
+    g.economy!.transferDebtArrears = 600_000
+    expect(payTransferDebtArrears(g, 4_000_000).ok).toBe(false)
+    expect(payTransferDebtArrears(g, 0).ok).toBe(true)
+    expect(g.economy!.transferDebtArrears).toBeUndefined()
+    expect(g.board!.current!.transferBudget).toBe(3_600_000)
+    expect(g.economy!.balance).toBe(100_000)
+
+    // 4. 换季分期付款优先消耗转会预算
+    g.transferLedger = {
+      activeLoans: [],
+      preContracts: [],
+      installmentsOut: [{
+        id: 'inst-1', playerId: 'p001', playerName: '测试', toClubId: 'ai_01', toClubName: '对手',
+        perSeason: 400_000, remainingSeasons: 1,
+      }],
+      installmentsIn: [],
+      sellOnClauses: [],
+      addOnsPending: [],
+    }
+    settleSeasonTransferLedger({ game: g, nextSeasonIndex: 7, aiTeams: [] })
+    expect(g.economy!.transferDebtArrears ?? 0).toBe(0)
+    expect(g.board!.current!.transferBudget).toBe(3_200_000)
+    expect(g.economy!.balance).toBe(100_000)
+
+    // 5. 教练组签约/续约/跨季年薪/解约优先消耗转会预算
+    ensureStaffMarket(g)
+    const cand = g.staff!.market[0]
+    const hireCost = cand.signingFee + cand.seasonSalary
+    const tbBeforeHire = g.board!.current!.transferBudget
+    const hireRes = hireClubStaff(g, cand.id)
+    expect(hireRes.ok).toBe(true)
+    expect(g.board!.current!.transferBudget).toBe(tbBeforeHire - hireCost)
+    expect(g.economy!.balance).toBe(100_000)
+
+    const renewRes = renewClubStaff(g, cand.role)
+    expect(renewRes.ok).toBe(true)
+    g.staff!.slots[cand.role]!.paidThroughSeason = 6
+    const settleRes = settleStaffSeasonSalaries(g, 7)
+    expect(settleRes.charged).toBe(cand.seasonSalary)
+    const dismissRes = dismissClubStaff(g, cand.role)
+    expect(dismissRes.ok).toBe(true)
+    expect(g.economy!.balance).toBe(100_000)
+
+    // 6. 青训球探大区二次切换收费优先消耗转会预算
+    g.youth = { ...g.youth!, scoutRegion: 'balanced', scoutRegionFreeSeason: 7 }
+    const tbBeforeRegion = g.board!.current!.transferBudget
+    const regionRes = setYouthScoutRegion(g, 'south_america')
+    expect(regionRes.ok).toBe(true)
+    if (regionRes.ok) {
+      expect(regionRes.cost).toBeGreaterThan(0)
+      expect(g.board!.current!.transferBudget).toBe(tbBeforeRegion - regionRes.cost)
+      expect(g.economy!.balance).toBe(100_000)
+    }
+
+    // 7. 球探考察优先消耗转会预算；超出转会预算时自动从余额扣差额（4 级球探费高于 5,000）
+    g.board!.current!.transferBudget = 5_000
+    g.economy!.balance = 100_000
+    const targetPlayer = g.aiTeams[0].players[0]
+    const scoutRes = startScouting(g, targetPlayer, { source: 'club', clubId: g.aiTeams[0].id }, 4, Date.now())
+    expect(scoutRes.ok).toBe(true)
+    expect(g.board!.current!.transferBudget).toBe(0)
+    expect(g.economy!.balance).toBeLessThan(100_000)
   })
 })

@@ -7,6 +7,7 @@ import { NATURAL_STAR_POSITIONS } from './data/natural-star-positions.ts'
 import { createPlayerFromSeed, seedById } from './data/players.ts'
 import { mainDetailedPosition, POSITION_LINE_OF } from './detailed-positions.ts'
 import { activeFacilityStage, analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from './economy.ts'
+import { availableClubOperatingFunds, spendTransferFunds, transferBudgetAvailable } from './board.ts'
 import { staffScoutPrecisionMultiplier, staffScoutingTimeMultiplier } from './club-staff.ts'
 import { hiddenPotentialSummary, personalHiddenCeilingsOf, type HiddenPotentialSummary } from './hidden-ceilings.ts'
 import { basePlayerMarketValue, valuationSeasonOf } from './pricing.ts'
@@ -511,7 +512,7 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
   const detached = { ...game, economy: game.economy && { ...game.economy } }
   const economy = economyOf(detached)
   const fee = effectiveScoutFee(detached, config.fee)
-  if (!Number.isSafeInteger(economy.balance) || economy.balance < fee) return fail('余额不足或无效')
+  if (!Number.isSafeInteger(economy.balance) || availableClubOperatingFunds(detached) < fee) return fail('余额不足或无效')
   const snapshot = ALL_ATTRIBUTES.map(key => player.attrs[key])
   const seedKey = JSON.stringify([player.id, target.source, clubId ?? null, config.level, player.version ?? 0, isGk, snapshot])
   const effectiveConfig = staffAdjustedScoutConfig(game, config)
@@ -547,8 +548,8 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
     hiddenCeilings: personalHiddenCeilingsOf(player),
     ...(player.talentWatch && (player.age ?? 99) <= 19 ? { talentWatch: true } : {}),
   }
-  economy.balance -= fee
   game.economy = economy
+  spendTransferFunds(game, fee)
   ledger.scoutReportSeq = sequence
   game.scoutReports = [...reports, report]
   return { ok: true, report }
@@ -614,8 +615,9 @@ export function startScoutExpedition(
   const detached = { ...game, economy: game.economy && { ...game.economy } }
   const economy = economyOf(detached)
   const fee = effectiveScoutFee(detached, expConfig.fee)
-  if (!Number.isSafeInteger(economy.balance) || economy.balance < fee) {
-    return fail(`余额不足：${expConfig.level}级外派需要 ${fee.toLocaleString()}`)
+  if (!Number.isSafeInteger(economy.balance) || availableClubOperatingFunds(detached) < fee) {
+    const label = transferBudgetAvailable(detached) > 0 ? '转会预算与余额合计不足' : '余额不足'
+    return fail(`${label}：${expConfig.level}级外派需要 ${fee.toLocaleString()}`)
   }
 
   const ownIds = new Set(game.roster.map((p) => p.id))
@@ -713,8 +715,8 @@ export function startScoutExpedition(
     candidates,
   }
 
-  economy.balance -= fee
   game.economy = economy
+  spendTransferFunds(game, fee)
   ledger.scoutExpeditionSeq = sequence
   game.scoutExpeditionDaily = { day: beijingDayIndex(now), used: quota.used + 1 }
   // 保留最新记录并裁剪过期历史，避免存档无限膨胀

@@ -1,7 +1,7 @@
 import { analyzeAIDepth } from './ai-depth.ts'
 import { recordBosmanPoaching } from './rivalry.ts'
 import { aiRecruitmentContext } from './ai-recruitment.ts'
-import { checkTransferBudget, checkWageCapForSigning, spendTransferFunds } from './board.ts'
+import { availableClubOperatingFunds, checkTransferBudget, checkWageCapForSigning, spendTransferFunds, transferBudgetAvailable } from './board.ts'
 import { caOf } from './ca.ts'
 import { destroyPlayerCards, untrainedPlayer } from './cards.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
@@ -644,8 +644,13 @@ export function settleSeasonTransferLedger(input: {
       const p = game.roster.find(x => x.id === agreement.playerId)
       if (!p) continue
       if (agreement.mandatoryBuy && agreement.futureFee && agreement.futureFee > 0) {
-        if (economy.balance >= agreement.futureFee) economy.balance -= agreement.futureFee
-        else economy.transferDebtArrears = (economy.transferDebtArrears ?? 0) + (agreement.futureFee - Math.max(0, economy.balance)), economy.balance = 0
+        const avail = availableClubOperatingFunds(game)
+        if (avail >= agreement.futureFee) {
+          spendTransferFunds(game, agreement.futureFee)
+        } else {
+          if (avail > 0) spendTransferFunds(game, avail)
+          economy.transferDebtArrears = (economy.transferDebtArrears ?? 0) + (agreement.futureFee - avail)
+        }
         delete p.loan
         p.contract = {
           clubId: 'player',
@@ -756,14 +761,15 @@ export function settleSeasonTransferLedger(input: {
   }
   ledger.preContracts = pendingPre
 
-  // 3. 结算跨季分期应付款/应收款
+  // 3. 结算跨季分期应付款/应收款（优先扣董事会转会预算，不足再扣自有余额）
   const nextOut: typeof ledger.installmentsOut = []
   for (const inst of ledger.installmentsOut) {
-    if (economy.balance >= inst.perSeason) {
-      economy.balance -= inst.perSeason
+    const avail = availableClubOperatingFunds(game)
+    if (avail >= inst.perSeason) {
+      spendTransferFunds(game, inst.perSeason)
     } else {
-      const short = inst.perSeason - Math.max(0, economy.balance)
-      economy.balance = Math.max(0, economy.balance - inst.perSeason)
+      if (avail > 0) spendTransferFunds(game, avail)
+      const short = inst.perSeason - avail
       economy.transferDebtArrears = (economy.transferDebtArrears ?? 0) + short
     }
     const aiSeller = aiClubs?.[inst.toClubId]
@@ -789,15 +795,18 @@ export function settleSeasonTransferLedger(input: {
   if (validateLineup(game.roster, myRep.lineup).valid) game.lineup = myRep.lineup
 }
 
-/** 玩家手动一键还清换季分期/强制买断产生的转会分期欠款，解除买人限制。 */
-export function payTransferDebtArrears(game: GameState): { ok: boolean; error?: string; paid?: number } {
+/** 玩家手动一键还清换季分期/强制买断产生的转会分期欠款（优先扣董事会转会预算，不足再扣余额），解除买人限制。 */
+export function payTransferDebtArrears(game: GameState, committedAuctions = 0): { ok: boolean; error?: string; paid?: number } {
   const economy = economyOf(game)
   const owed = Math.max(0, Math.round(economy.transferDebtArrears ?? 0))
   if (owed <= 0) return { ok: false, error: '当前没有未还清的转会分期欠款' }
-  if (economy.balance < owed) {
-    return { ok: false, error: `余额不足：尚欠分期款 ${owed.toLocaleString()}，还差 ${(owed - economy.balance).toLocaleString()}` }
+  const funding = checkTransferBudget(game, owed, committedAuctions)
+  if (!funding.ok) {
+    const avail = availableClubOperatingFunds(game, committedAuctions)
+    const label = transferBudgetAvailable(game) > 0 ? '转会预算与余额合计不足' : '余额不足'
+    return { ok: false, error: `${label}：尚欠分期款 ${owed.toLocaleString()}，还差 ${Math.max(0, owed - avail).toLocaleString()}` }
   }
-  economy.balance -= owed
+  spendTransferFunds(game, owed)
   delete economy.transferDebtArrears
   return { ok: true, paid: owed }
 }

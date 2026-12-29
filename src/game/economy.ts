@@ -1,6 +1,7 @@
 import type { EconomyState, FacilityId, GameState, MatchRecord, TierId } from './types.ts'
 import { opponentRankShare } from './club-rating.ts'
 import { checkFacilityBudget, spendFacilityBudget } from './board-budget.ts'
+import { availableClubOperatingFunds, spendTransferFunds, transferBudgetAvailable } from './board.ts'
 import { computeRoundIncomeWithholding, ensureFfpState, evaluateClubFfp, isFfpActive, type FfpEvaluation } from './ffp.ts'
 import { FINANCIAL_WAGE_ARREARS_ROOT, resolveFinancialDistressSatisfaction } from './satisfaction-game.ts'
 import { observeYouthFacility } from './youth.ts'
@@ -528,6 +529,23 @@ export function payWageBill(economy: EconomyState, total: number): number {
   return paid
 }
 
+/**
+ * 玩家俱乐部发工资（优先消耗董事会转会预算，不足再扣俱乐部自有余额，仍不够的记成欠薪 wageArrears）。
+ * 单机每轮结束和联机服务器结算共用，返回实付金额。
+ */
+export function payClubWageBill(game: Pick<GameState, 'economy' | 'board' | 'season'>, total: number): number {
+  const economy = game.economy ?? economyOf(game as GameState)
+  const due = Math.max(0, Math.round(total)) + Math.max(0, economy.wageArrears ?? 0)
+  if (due <= 0) return 0
+  const avail = transferBudgetAvailable(game) + Math.max(0, economy.balance)
+  const paid = Math.min(avail, due)
+  if (paid > 0) spendTransferFunds(game, paid)
+  const owed = due - paid
+  if (owed > 0) economy.wageArrears = owed
+  else delete economy.wageArrears
+  return paid
+}
+
 /** 还欠球员多少工资（0 = 没有欠薪）。 */
 export function wageArrearsOf(game: Pick<GameState, 'economy'>): number {
   return Math.max(0, game.economy?.wageArrears ?? 0)
@@ -538,13 +556,17 @@ export function matchPerformanceOf(game: Pick<GameState, 'economy'>): number {
   return wageArrearsOf(game) > 0 ? UNPAID_PERFORMANCE : 1
 }
 
-/** 手动补发全部欠薪：余额必须够一次还清（只还一部分，球员照样只发挥一半）。 */
-export function payWageArrears(game: GameState): { ok: boolean; error?: string; paid?: number } {
+/** 手动补发全部欠薪：优先消耗董事会转会预算，不足再扣余额，合计必须够一次还清。 */
+export function payWageArrears(game: GameState, committedAuctions = 0): { ok: boolean; error?: string; paid?: number } {
   const owed = wageArrearsOf(game)
   if (owed <= 0) return { ok: false, error: '没有欠薪' }
   const economy = economyOf(game)
-  if (economy.balance < owed) return { ok: false, error: `余额不足：欠薪 ${owed.toLocaleString()}，还差 ${(owed - economy.balance).toLocaleString()}` }
-  economy.balance -= owed
+  const avail = availableClubOperatingFunds(game, committedAuctions)
+  if (avail < owed) {
+    const label = transferBudgetAvailable(game) > 0 ? '转会预算与余额合计不足' : '余额不足'
+    return { ok: false, error: `${label}：欠薪 ${owed.toLocaleString()}，还差 ${(owed - avail).toLocaleString()}` }
+  }
+  spendTransferFunds(game, owed)
   delete economy.wageArrears
   resolveFinancialDistressSatisfaction(game, FINANCIAL_WAGE_ARREARS_ROOT)
   return { ok: true, paid: owed }

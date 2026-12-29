@@ -43,7 +43,7 @@ import { traitNameOf } from '../../game/data/star-traits.ts'
 import { SQUAD_LIMIT, aiTransferOffers, bestMarketValue, freeAgentAsking, saleChance, suggestedPrice, transferWindowOpen } from '../../game/market.ts'
 import { worldTransferTeams, worldWageBill } from '../../game/world.ts'
 import { previewContractRenewal } from '../../game/wages.ts'
-import { boardEffectiveWageCap, isBoardBudgetActive, isBoardWageCapReplacedByFfp } from '../../game/board.ts'
+import { availableClubOperatingFunds, boardEffectiveWageCap, isBoardBudgetActive, isBoardWageCapReplacedByFfp, transferBudgetAvailable } from '../../game/board.ts'
 import { previewGameFfp } from '../../game/ffp.ts'
 import { isLocalFreeAgentAvailable } from '../../game/free-market.ts'
 import { FREE_MARKET_REFRESH_LABEL } from '../../game/calendar.ts'
@@ -881,9 +881,15 @@ export function renderTransfer(): string {
           : marketTab()
   const eco = economyOf(game)
   const debtArrears = Math.max(0, Math.round(eco.transferDebtArrears ?? 0))
-  const canPayDebt = eco.balance >= debtArrears
+  const committedDebt = isOnlineMode() ? committedFunds(marketState.auctions, onlineState.user?.id ?? '', undefined, game) : 0
+  const availDebt = availableClubOperatingFunds(game, committedDebt)
+  const tbDebt = transferBudgetAvailable(game)
+  const canPayDebt = availDebt >= debtArrears
+  const debtFundsText = tbDebt > 0
+    ? `当前可用 ${availDebt.toLocaleString()}（转会预算 ${tbDebt.toLocaleString()} + 余额 ${eco.balance.toLocaleString()}${committedDebt > 0 ? ` - 竞拍占 ${committedDebt.toLocaleString()}` : ''}）`
+    : `当前余额 ${eco.balance.toLocaleString()}`
   const debtBanner = debtArrears > 0
-    ? `<div class="banner warn" role="alert">${icon('alert', 16)}<b>存在转会分期欠款 ${debtArrears.toLocaleString()}</b><span>还清前无法买人、追加预算或参与金币竞猜（当前余额 ${eco.balance.toLocaleString()}）。</span><button class="btn small primary" data-action="pay-transfer-debt-arrears" ${canPayDebt ? '' : `disabled title="余额不足，还差 ${(debtArrears - eco.balance).toLocaleString()}"`}>一键还清欠款</button></div>`
+    ? `<div class="banner warn" role="alert">${icon('alert', 16)}<b>存在转会分期欠款 ${debtArrears.toLocaleString()}</b><span>还清前无法买人、追加预算或参与金币竞猜（${debtFundsText}）。</span><button class="btn small primary" data-action="pay-transfer-debt-arrears" ${canPayDebt ? '' : `disabled title="可用资金不足，还差 ${Math.max(0, debtArrears - availDebt).toLocaleString()}"`}>一键还清欠款</button></div>`
     : ''
   const pendingCount = (game.transferOffers ?? []).filter((offer) => offer.status === 'pending').length + (game.offerOfficeDialog ? 1 : 0)
   const ledger = game.transferLedger

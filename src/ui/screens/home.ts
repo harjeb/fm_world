@@ -13,7 +13,7 @@ import { SQUAD_LIMIT } from '../../game/market.ts'
 import { isRetiringThisSeason } from '../../game/retirement.ts'
 import { trainingActionsTotal } from '../../game/training.ts'
 import { worldDivisionLabel, worldTierLabel } from '../../game/world.ts'
-import { BOARD_AMBITION_META, BOARD_CHOICE_MAX_ROUND, boardEffectiveWageCap, canSwitchCurrentBoardAmbition, ensureBoard, isBoardWageCapReplacedByFfp, refreshOffseasonBoardPreview, syncBoardLockState } from '../../game/board.ts'
+import { BOARD_AMBITION_META, BOARD_CHOICE_MAX_ROUND, availableClubOperatingFunds, boardEffectiveWageCap, canSwitchCurrentBoardAmbition, ensureBoard, isBoardWageCapReplacedByFfp, refreshOffseasonBoardPreview, syncBoardLockState, transferBudgetAvailable } from '../../game/board.ts'
 import { achievementSummary } from '../../game/achievements.ts'
 import { legendCupMetaById } from '../../game/data/legend-cup-teams.ts'
 import { isOnlineMode, onlineState, serverNow } from '../../online.ts'
@@ -204,8 +204,9 @@ function clubStatusPanel(): string {
   const hardCap = seasonIdx >= FFP_START_SEASON && !ffpEval ? boardEffectiveWageCap(game) : null
   const arrears = economy.ffpTaxArrears ?? 0
   const debtArrears = economy.transferDebtArrears ?? 0
+  const debtFunds = availableClubOperatingFunds(game)
   const debtPayBtn = debtArrears > 0
-    ? ` <button class="btn small primary" data-action="pay-transfer-debt-arrears" ${economy.balance >= debtArrears ? '' : `disabled title="余额不足，还差 ${(debtArrears - economy.balance).toLocaleString()}"`}>还清分期</button>`
+    ? ` <button class="btn small primary" data-action="pay-transfer-debt-arrears" ${debtFunds >= debtArrears ? '' : `disabled title="可用资金不足，还差 ${(debtArrears - debtFunds).toLocaleString()}"`}>还清分期</button>`
     : ''
   const balSub = arrears > 0 || debtArrears > 0
     ? `工资 ${wages.toLocaleString()}/轮${arrears > 0 ? ` · FFP欠税 ${arrears.toLocaleString()}` : ''}${debtArrears > 0 ? ` · 分期欠款 ${debtArrears.toLocaleString()}${debtPayBtn}` : ''}`
@@ -365,30 +366,40 @@ function inboxItems(): InboxItem[] {
   return items
 }
 
-/** 转会分期欠款置顶警示条：余额足够时一键还清，解除买人与竞猜限制。 */
+/** 转会分期欠款置顶警示条：转会预算与余额合计足够时一键还清，解除买人与竞猜限制。 */
 function transferDebtArrearsAlert(): string {
   const eco = economyOf(game)
   const owed = Math.max(0, Math.round(eco.transferDebtArrears ?? 0))
   if (owed <= 0) return ''
-  const canPay = eco.balance >= owed
+  const avail = availableClubOperatingFunds(game)
+  const tb = transferBudgetAvailable(game)
+  const canPay = avail >= owed
+  const fundsNote = tb > 0
+    ? `可用资金 <b class="num-text">${avail.toLocaleString()}</b>（转会预算 ${tb.toLocaleString()} + 余额 ${eco.balance.toLocaleString()}）`
+    : `当前余额 <b class="num-text">${eco.balance.toLocaleString()}</b>`
   return `<section class="offer-alert arrears-alert" role="alert">
     <div class="offer-alert-head">${icon('alert', 18)}<b>转会分期欠款 ${owed.toLocaleString()}：还清前限制买人、追加预算与金币竞猜</b>
-      <span class="muted">当前余额 <b class="num-text">${eco.balance.toLocaleString()}</b>${canPay ? '，已足够一次还清' : `，还差 ${(owed - eco.balance).toLocaleString()}`}</span>
-      <button class="btn small primary" data-action="pay-transfer-debt-arrears" ${canPay ? '' : `disabled title="余额不足，还差 ${(owed - eco.balance).toLocaleString()}"`}>一键还清分期</button></div>
+      <span class="muted">${fundsNote}${canPay ? '，已足够一次还清' : `，还差 ${(owed - avail).toLocaleString()}`}</span>
+      <button class="btn small primary" data-action="pay-transfer-debt-arrears" ${canPay ? '' : `disabled title="可用资金不足，还差 ${(owed - avail).toLocaleString()}"`}>一键还清分期</button></div>
   </section>`
 }
 
-/** 欠薪时总览最上面的醒目提示：欠多少、球员只发挥一半、能不能马上补发。 */
+/** 欠薪时总览最上面的醒目提示：欠多少、球员只发挥一半、能不能马上补发（优先使用董事会转会预算）。 */
 function wageArrearsAlert(): string {
   const owed = wageArrearsOf(game)
   if (owed <= 0) return ''
   const balance = economyOf(game).balance
-  const canPay = balance >= owed
+  const avail = availableClubOperatingFunds(game)
+  const tb = transferBudgetAvailable(game)
+  const canPay = avail >= owed
+  const fundsLabel = tb > 0
+    ? `可用资金 <b class="num-text">${avail.toLocaleString()}</b>（转会预算 ${tb.toLocaleString()} + 余额 ${balance.toLocaleString()}）`
+    : `余额 <b class="num-text">${balance.toLocaleString()}</b>`
   return `<section class="offer-alert arrears-alert" role="alert">
     <div class="offer-alert-head">${icon('alert', 18)}<b>欠薪 ${owed.toLocaleString()}：球员只能发挥 ${Math.round(UNPAID_PERFORMANCE * 100)}%</b>
       <span class="muted">欠薪期间所有比赛属性减半，直到全部补发${isOnlineMode() ? '（联机按开球前 30 分钟锁定时的状态算）' : ''}</span>
       <button class="btn small danger" data-action="pay-wage-arrears" ${canPay ? '' : 'disabled'}>补发欠薪</button></div>
-    <p class="arrears-detail">余额 <b class="num-text">${balance.toLocaleString()}</b>${canPay ? '，够一次还清。' : `，还差 <b class="num-text">${(owed - balance).toLocaleString()}</b>。卖人、接受报价可以凑钱；下次发薪时余额够也会先自动补发。`}
+    <p class="arrears-detail">${fundsLabel}${canPay ? '，够一次还清。' : `，还差 <b class="num-text">${(owed - avail).toLocaleString()}</b>。卖人、接受报价可以凑钱；下次发薪时资金够也会先自动补发。`}
       <button class="link" data-action="go-transfer" data-tab="market">去卖人 ${icon('right', 12)}</button></p>
   </section>`
 }

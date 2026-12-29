@@ -83,7 +83,7 @@ import { classicJobId, refreshClassicCup } from './classic-cup-scheduler.ts'
 import { preserveStyleImprints } from './style-imprint-guard.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
-import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageArrears, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
+import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payClubWageBill, payWageArrears, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
 import { acceptSponsorBounty, declineSponsorBounty, ensureSponsorBountyOffers } from '../src/game/sponsor-bounty.ts'
 import { evaluateSeasonTycoonTakeovers, isTycoonActive, pruneExpiredTycoons, settleTycoonGrants, syncWorldTycoons } from '../src/game/ai-tycoon.ts'
 import { recordCupElimination, resolveDerbyInfo } from '../src/game/rivalry.ts'
@@ -92,7 +92,7 @@ import { dismissClubStaff, ensureStaffMarket, hireClubStaff, isStaffRoleId, rene
 import { isPositionFacilityId, positionComplexSnapshot, settlePositionComplex, startPositionWingUpgrade, unlockPositionBuilder } from '../src/game/position-complex.ts'
 import { rosterWageBill } from '../src/game/wages.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, evaluateClubFfp, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
-import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, checkWageCapForRenewal, chooseBoardAmbition, chooseBoardFocus, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardFocus, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
+import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, availableClubOperatingFunds, boardEffectiveWageCap, checkTransferBudget, checkWageCapForRenewal, chooseBoardAmbition, chooseBoardFocus, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardFocus, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { applyFinancialDistressSatisfaction, applySatisfactionDialogueAction, applySatisfactionRenewal, endSatisfactionMembership, enforceRelationshipStrikeStatus, ensureSatisfaction, forcedStrikeListingPrice, isPlayerOnRelationshipStrike, maxReleaseAskingPrice, relationshipStrikeIds, satisfactionDialogueOptionsFor, settleSatisfactionForOfficialMatch, settleSatisfactionSeasonEnd } from '../src/game/satisfaction-game.ts'
 import { satisfactionMatchEffects } from '../src/game/satisfaction-effects.ts'
@@ -2835,8 +2835,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (coached && due.round > economy.lastIncomeRound) {
           const lockedTeam = input.home.team.id === clubId ? input.home : input.away
           awardRoundIncome(game, due.round, lockedTeam.ffpSnapshot, result.record.playerStats)
-          // 先补欠薪再发本轮工资，钱不够的记成欠薪（欠薪期间球员只发挥一半，见 world.ts）。
-          if (game.season.index > 1) payWageBill(economy, worldWageBill(game))
+          // 先补欠薪再发本轮工资（优先扣董事会转会预算，不足再扣自有余额），钱不够的记成欠薪（欠薪期间球员只发挥一半，见 world.ts）。
+          if (game.season.index > 1) payClubWageBill(game, worldWageBill(game))
           const ffpEntry = settleGameRoundFfp(game, due.round, { evaluationOverride: lockedTeam.ffpSnapshot, clubId, accountId: account.id })
           if (!ffpEntry) {
             applyFinancialDistressSatisfaction(game, {
@@ -5828,7 +5828,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     ensureCards(game)
 
     // 1. 有钱先还欠薪与 FFP 欠税，避免满意度暴跌和罢工
-    if ((economy.wageArrears ?? 0) > 0 && economy.balance >= (economy.wageArrears ?? 0)) {
+    if ((economy.wageArrears ?? 0) > 0 && availableClubOperatingFunds(game) >= (economy.wageArrears ?? 0)) {
       if (payWageArrears(game).ok) changed = true
     }
     const ffpArrears = economy.ffpTaxArrears ?? 0
@@ -7466,8 +7466,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           }
           if (outcome.cost > 0) {
             const reserved = reservedAuctionFunds(agentAccount)
-            if (economyOf(staged).balance < reserved) {
-              await sendJson(400, { ok: false, error: `可用余额不足（当前有 ${reserved.toLocaleString()} 金币正被市场竞拍占用）`, revision: agentAccount.revision, game: agentState() }, true)
+            if (availableClubOperatingFunds(staged) < reserved) {
+              await sendJson(400, { ok: false, error: `可用资金不足（当前有 ${reserved.toLocaleString()} 金币正被市场竞拍占用）`, revision: agentAccount.revision, game: agentState() }, true)
               return
             }
           }
@@ -7519,8 +7519,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           const spend = (outcome.cost ?? 0) + (outcome.buyout ?? 0)
           if (spend > 0) {
             const reserved = reservedAuctionFunds(agentAccount)
-            if (economyOf(staged).balance < reserved) {
-              await sendJson(400, { ok: false, error: `可用余额不足（当前有 ${reserved.toLocaleString()} 金币正被市场竞拍占用）`, revision: agentAccount.revision, game: agentState() }, true)
+            if (availableClubOperatingFunds(staged) < reserved) {
+              await sendJson(400, { ok: false, error: `可用资金不足（当前有 ${reserved.toLocaleString()} 金币正被市场竞拍占用）`, revision: agentAccount.revision, game: agentState() }, true)
               return
             }
           }
@@ -7919,9 +7919,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           const t = now()
           const expConfig = SCOUT_EXPEDITION_LEVELS.find((item) => item.level === body.level)
           const expFee = expConfig ? effectiveScoutFee(agentAccount.game, expConfig.fee) : undefined
-          const committedFromBalance = Math.max(0, reservedAuctionFunds(agentAccount) - transferBudgetAvailable(agentAccount.game))
-          if (expFee !== undefined && economyOf(agentAccount.game).balance - committedFromBalance < expFee) {
-            await sendJson(400, { ok: false, error: '可用余额不足，其他领先的竞拍已占用部分资金', revision: agentAccount.revision, game: agentState() }, true)
+          if (expFee !== undefined && !checkTransferBudget(agentAccount.game, expFee, reservedAuctionFunds(agentAccount)).ok) {
+            await sendJson(400, { ok: false, error: '可用转会预算与余额不足，其他领先的竞拍已占用部分资金', revision: agentAccount.revision, game: agentState() }, true)
             return
           }
           const nextGame = structuredClone(agentAccount.game)
@@ -8430,9 +8429,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (url.pathname === '/api/transfer/pay-debt-arrears' && req.method === 'POST') {
       advanceAccount(account)
       const prevRev = account.revision
-      const res = payTransferDebtArrears(account.game)
+      const res = payTransferDebtArrears(account.game, reservedAuctionFunds(account))
       if (res.ok) syncAccountMutation(account, false, reqClientSource)
-      await sendSlimActionReply(res.ok ? 200 : 400, res, prevRev, ['economy'])
+      await sendSlimActionReply(res.ok ? 200 : 400, res, prevRev, ['economy', 'board'])
+      return
+    }
+
+    if (url.pathname === '/api/club/pay-wage-arrears' && req.method === 'POST') {
+      advanceAccount(account)
+      const prevRev = account.revision
+      const res = payWageArrears(account.game, reservedAuctionFunds(account))
+      if (res.ok) syncAccountMutation(account, false, reqClientSource)
+      await sendSlimActionReply(res.ok ? 200 : 400, res, prevRev, ['economy', 'board', 'satisfaction'])
       return
     }
 
@@ -9260,9 +9268,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!player || account.game.roster.some(p => p.id === playerId)) return json(res, 400, { error: '球员不在指定的球探目标中' })
       const baseFee = SCOUT_LEVELS.find(item => item.level === level)?.fee
       const fee = baseFee !== undefined ? effectiveScoutFee(account.game, baseFee) : undefined
-      const committedFromBalance = Math.max(0, reservedAuctionFunds(account) - transferBudgetAvailable(account.game))
-      if (fee !== undefined && economyOf(account.game).balance - committedFromBalance < fee) {
-        return json(res, 400, { error: '可用余额不足，其他领先的竞拍已占用部分资金' })
+      if (fee !== undefined && !checkTransferBudget(account.game, fee, reservedAuctionFunds(account)).ok) {
+        return json(res, 400, { error: '可用转会预算与余额不足，其他领先的竞拍已占用部分资金' })
       }
       const game = structuredClone(account.game)
       const outcome = startScouting(game, player, { source: source as 'club' | 'transfer' | 'market', ...(id ? { clubId: id } : {}) }, level, now())
@@ -9325,9 +9332,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       const expConfig = SCOUT_EXPEDITION_LEVELS.find((item) => item.level === level)!
       const expFee = effectiveScoutFee(account.game, expConfig.fee)
-      const committedFromBalance = Math.max(0, reservedAuctionFunds(account) - transferBudgetAvailable(account.game))
-      if (economyOf(account.game).balance - committedFromBalance < expFee) {
-        return json(res, 400, { error: '可用余额不足，其他领先的竞拍已占用部分资金' })
+      if (!checkTransferBudget(account.game, expFee, reservedAuctionFunds(account)).ok) {
+        return json(res, 400, { error: '可用转会预算与余额不足，其他领先的竞拍已占用部分资金' })
       }
       const t = now()
       const game = structuredClone(account.game)
@@ -9815,8 +9821,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       if (outcome.cost > 0) {
         const reserved = reservedAuctionFunds(account)
-        if (economyOf(staged).balance < reserved) {
-          await sendJson(400, { error: `可用余额不足（当前有 ${reserved.toLocaleString()} 金币正被市场竞拍占用）`, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+        if (availableClubOperatingFunds(staged) < reserved) {
+          await sendJson(400, { error: `可用资金不足（当前有 ${reserved.toLocaleString()} 金币正被市场竞拍占用）`, revision: account.revision, game: publicGame(account), serverTime: t }, true)
           return
         }
       }
@@ -9848,8 +9854,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         return
       }
       const reservedHire = reservedAuctionFunds(account)
-      if (outcome.cost > 0 && economyOf(staged).balance < reservedHire) {
-        await sendJson(400, { error: `可用余额不足（当前有 ${reservedHire.toLocaleString()} 金币正被市场竞拍占用）`, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+      if (outcome.cost > 0 && availableClubOperatingFunds(staged) < reservedHire) {
+        await sendJson(400, { error: `可用资金不足（当前有 ${reservedHire.toLocaleString()} 金币正被市场竞拍占用）`, revision: account.revision, game: publicGame(account), serverTime: t }, true)
         return
       }
       account.game = staged
@@ -9881,8 +9887,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         return
       }
       const reservedRenew = reservedAuctionFunds(account)
-      if (outcome.cost > 0 && economyOf(staged).balance < reservedRenew) {
-        await sendJson(400, { error: `可用余额不足（当前有 ${reservedRenew.toLocaleString()} 金币正被市场竞拍占用）`, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+      if (outcome.cost > 0 && availableClubOperatingFunds(staged) < reservedRenew) {
+        await sendJson(400, { error: `可用资金不足（当前有 ${reservedRenew.toLocaleString()} 金币正被市场竞拍占用）`, revision: account.revision, game: publicGame(account), serverTime: t }, true)
         return
       }
       account.game = staged
@@ -9914,8 +9920,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         return
       }
       const reservedDismiss = reservedAuctionFunds(account)
-      if (outcome.buyout > 0 && economyOf(staged).balance < reservedDismiss) {
-        await sendJson(400, { error: `可用余额不足（当前有 ${reservedDismiss.toLocaleString()} 金币正被市场竞拍占用）`, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+      if (outcome.buyout > 0 && availableClubOperatingFunds(staged) < reservedDismiss) {
+        await sendJson(400, { error: `可用资金不足（当前有 ${reservedDismiss.toLocaleString()} 金币正被市场竞拍占用）`, revision: account.revision, game: publicGame(account), serverTime: t }, true)
         return
       }
       account.game = staged
