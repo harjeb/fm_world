@@ -12,9 +12,10 @@ import type {
 } from './types.ts'
 import type { StyleId } from './pes/tactics.ts'
 
-export const POSITION_FACILITY_IDS: readonly PositionFacilityId[] = ['st', 'cb', 'cm', 'w', 'gk']
+export const POSITION_FACILITY_IDS: readonly PositionFacilityId[] = ['st', 'cb', 'cm', 'w', 'gk', 'conditioning']
 export const POSITION_FACILITY_MAX_LEVEL = 20
 export const POSITION_COMPLEX_UNLOCK_SEASON = 6
+export const CONDITIONING_WING_UNLOCK_SEASON = 8
 export const POSITION_COMPLEX_MAX_BUILDERS = 3
 /** 解锁第 2 支施工队 300 万，第 3 支施工队 500 万（永久生效）。 */
 export const POSITION_COMPLEX_BUILDER_COSTS: readonly number[] = [3_000_000, 5_000_000]
@@ -45,7 +46,7 @@ export interface PositionFacilityDef {
   id: PositionFacilityId
   name: string
   shortName: string
-  position: Position
+  position: Position | 'ALL'
   badge: string
   image: string
   unlockSeason: number
@@ -138,6 +139,23 @@ export const POSITION_FACILITIES: Readonly<Record<PositionFacilityId, PositionFa
       { level: 10, title: '远射预判', desc: '面对禁区外远射的扑救稳定性额外 +3%' },
       { level: 15, title: '制空出击', desc: '高空传中入小禁区时的出击摘球成功率 +5%' },
       { level: 20, title: '单刀门神', desc: '面对干净单刀极限扑救概率额外 +3.5%，脱手风险总计 -8%' },
+    ],
+  },
+  conditioning: {
+    id: 'conditioning',
+    name: '体能与恢复科学馆',
+    shortName: '体能馆',
+    position: 'ALL',
+    badge: 'ALL · 体能恢复',
+    image: 'assets/facilities/facility-wing-conditioning.jpg',
+    unlockSeason: CONDITIONING_WING_UNLOCK_SEASON,
+    shortDesc: '降低全队比赛体能消耗与末段疲劳掉速，优化中场回气与赛后自然恢复',
+    mainEffectLabel: '全队体能保持',
+    milestones: [
+      { level: 5, title: '末段抗衰', desc: '全队低体力跑动掉速与末段疲劳衰减幅度减免 12%（满级 20%）' },
+      { level: 10, title: '高压节能', desc: '高压逼抢 / 反抢 / 高防线 / 快节奏的额外战术耗体减免 25%' },
+      { level: 15, title: '中场回气', desc: '中场休息额外回气 +3%（5%→8%），正式赛赛后体能消耗 -6%（满级 -10%）' },
+      { level: 20, title: '科学恢复', desc: '赛后自然体能恢复速度 +15%，末段抗衰升至 20%、赛后耗体总计 -10%' },
     ],
   },
 }
@@ -422,12 +440,12 @@ export function startPositionWingUpgrade(
 
 /** 按 AI 战术风格与阵型确定子馆优先级顺序。 */
 function aiWingPriority(style?: StyleId, formationId?: FormationId): PositionFacilityId[] {
-  if (style === 'wingPlay' || style === 'fluidCounter') return ['w', 'st', 'cm', 'cb', 'gk']
-  if (style === 'highPress' || style === 'directCounter' || style === 'longBall') return ['st', 'cb', 'w', 'cm', 'gk']
-  if (style === 'catenaccio' || style === 'parkBus') return ['cb', 'gk', 'cm', 'st', 'w']
-  if (style === 'tikiTaka' || style === 'control' || style === 'verticalTiki') return ['cm', 'st', 'w', 'cb', 'gk']
-  if (formationId === '5-3-2' || formationId === '4-1-4-1') return ['cb', 'gk', 'w', 'cm', 'st']
-  return ['st', 'cm', 'cb', 'w', 'gk']
+  if (style === 'wingPlay' || style === 'fluidCounter') return ['w', 'st', 'conditioning', 'cm', 'cb', 'gk']
+  if (style === 'highPress' || style === 'directCounter' || style === 'longBall') return ['st', 'conditioning', 'cb', 'w', 'cm', 'gk']
+  if (style === 'catenaccio' || style === 'parkBus') return ['cb', 'gk', 'cm', 'conditioning', 'st', 'w']
+  if (style === 'tikiTaka' || style === 'control' || style === 'verticalTiki') return ['cm', 'st', 'w', 'conditioning', 'cb', 'gk']
+  if (formationId === '5-3-2' || formationId === '4-1-4-1') return ['cb', 'gk', 'w', 'conditioning', 'cm', 'st']
+  return ['st', 'cm', 'cb', 'w', 'conditioning', 'gk']
 }
 
 /**
@@ -506,6 +524,13 @@ export interface PositionComplexMatchBonus {
   gkLongShotSave: number
   gkCrossClaim: number
   gkOneVOneSave: number
+  // Conditioning (S8 全队通用体能与恢复科学馆)
+  conditioningLevel: number
+  conditioningDrainScale: number
+  conditioningLateFadeRelief: number
+  conditioningHighPressRelief: number
+  conditioningHalftimeRecovery: number
+  conditioningConditionLossScale: number
 }
 
 const ZERO_BONUS: PositionComplexMatchBonus = {
@@ -531,11 +556,54 @@ const ZERO_BONUS: PositionComplexMatchBonus = {
   gkLongShotSave: 0,
   gkCrossClaim: 0,
   gkOneVOneSave: 0,
+  conditioningLevel: 0,
+  conditioningDrainScale: 1,
+  conditioningLateFadeRelief: 0,
+  conditioningHighPressRelief: 0,
+  conditioningHalftimeRecovery: 0,
+  conditioningConditionLossScale: 1,
 }
 
 // Shared by the movement hot paths without allocating a full bonus object per tick.
 export function wingStaminaScale(level: number): number {
   return level >= 20 ? 0.93 : level >= 10 ? 0.96 : 1
+}
+
+/** S8 体能与恢复科学馆：主线性比赛体能消耗倍率（每级 -0.25%，满级 -5.0%）。 */
+export function conditioningStaminaDrainScale(level: number): number {
+  const lv = clampWingLevel(level)
+  return lv > 0 ? 1 - lv * 0.0025 : 1
+}
+
+/** S8 体能与恢复科学馆：LV5 末段抗衰（12%），LV20 升至 20%。 */
+export function conditioningLateFadeRelief(level: number): number {
+  const lv = clampWingLevel(level)
+  return lv >= 20 ? 0.20 : lv >= 5 ? 0.12 : 0
+}
+
+/** S8 体能与恢复科学馆：LV10 高压/快节奏/反抢/高防线额外战术耗体减免（25%）。 */
+export function conditioningHighPressRelief(level: number): number {
+  return clampWingLevel(level) >= 10 ? 0.25 : 0
+}
+
+/** S8 体能与恢复科学馆：LV15 中场休息额外回气（+3%，0..1 归一化体力）。 */
+export function conditioningHalftimeRecovery(level: number): number {
+  return clampWingLevel(level) >= 15 ? 0.03 : 0
+}
+
+/** S8 体能与恢复科学馆：正式赛赛后 condition 体能扣除倍率（LV15 为 0.94，LV20 为 0.90）。 */
+export function conditioningConditionLossScale(level: number): number {
+  const lv = clampWingLevel(level)
+  return lv >= 20 ? 0.90 : lv >= 15 ? 0.94 : 1
+}
+
+/** S8 体能与恢复科学馆：LV20 赛后自然体能恢复速度倍率（+15%，S8 前恒为 1）。 */
+export function conditioningRecoveryMultiplier(
+  complexOrLevels: PositionComplexState | Partial<Record<PositionFacilityId, number>> | undefined | null,
+  seasonIndex = CONDITIONING_WING_UNLOCK_SEASON,
+): number {
+  if (seasonIndex < CONDITIONING_WING_UNLOCK_SEASON) return 1
+  return positionWingLevel(complexOrLevels, 'conditioning') >= 20 ? 1.15 : 1
 }
 
 export function positionComplexBonusFor(
@@ -545,7 +613,8 @@ export function positionComplexBonusFor(
   if (!levels) return ZERO_BONUS
   const wing = wingForPosition(position)
   const lv = clampWingLevel(levels[wing])
-  if (lv <= 0) return ZERO_BONUS
+  const condLv = clampWingLevel(levels.conditioning)
+  if (lv <= 0 && condLv <= 0) return ZERO_BONUS
   const exec = lv * 0.0025 // 满级 +5.0%
   const m5 = lv >= 5
   const m10 = lv >= 10
@@ -574,6 +643,12 @@ export function positionComplexBonusFor(
     gkLongShotSave: wing === 'gk' && m10 ? 0.018 : 0,
     gkCrossClaim: wing === 'gk' && m15 ? 0.030 : 0,
     gkOneVOneSave: wing === 'gk' && m20 ? 0.022 : 0,
+    conditioningLevel: condLv,
+    conditioningDrainScale: conditioningStaminaDrainScale(condLv),
+    conditioningLateFadeRelief: conditioningLateFadeRelief(condLv),
+    conditioningHighPressRelief: conditioningHighPressRelief(condLv),
+    conditioningHalftimeRecovery: conditioningHalftimeRecovery(condLv),
+    conditioningConditionLossScale: conditioningConditionLossScale(condLv),
   }
 }
 

@@ -14,6 +14,7 @@ import { LINEUP_LOCK_MS } from '../src/game/season.ts'
 import { LEAGUE_REALTIME_MS, LOGIC_MATCH_SECONDS } from '../src/game/match/time.ts'
 import { RECENT_MATCHES } from '../src/game/transfer-rules.ts'
 import { settleCondition } from '../src/game/condition.ts'
+import { conditioningRecoveryMultiplier } from '../src/game/position-complex.ts'
 import { injuryUntil } from '../src/game/injury.ts'
 import { hasPreMatchRotation, repairSuspendedLineup, rotatePreMatch } from '../src/game/pre-match-rotation.ts'
 import { aiMatchLineup } from '../src/game/match/setup.ts'
@@ -162,7 +163,8 @@ export class MatchScheduler {
       }
       // 锁定到开球还有一段时间：快照里的体能按每小时的恢复结算到开球那一刻。
       for (const locked of [job.home, job.away]) {
-        for (const player of locked.team.players) settleCondition(player, kickoffAt, job.gameDayMs, this.shared.matchBook!.conditionAt[player.id])
+        const recMult = conditioningRecoveryMultiplier(locked.positionComplex, world.seasonIndex)
+        for (const player of locked.team.players) settleCondition(player, kickoffAt, job.gameDayMs, this.shared.matchBook!.conditionAt[player.id], recMult)
         // 没有教练的电脑球队（或超过 3 天未上线的 AI 接管球队）：锁定这一刻就按开球时的体能与伤停轮换
         // （体能低于 80 或受伤的先休息、停赛的不排），阵容连同快照一起冻结，战报里记的也是真正上场的名单。
         const ffpEligible = isFfpActive(world.seasonIndex, division.tier)
@@ -327,7 +329,8 @@ export class MatchScheduler {
         const discipline = this.shared.matchBook!.cupDiscipline?.[cup.id]
         for (const locked of [home, away]) {
           locked.suspended = Object.entries(discipline?.suspensions ?? {}).filter(([, ban]) => ban.matches > 0 && ban.atRound <= round.round).map(([playerId]) => playerId)
-          for (const player of locked.team.players) settleCondition(player, round.kickoffAt, world.divisions[0].gameDayMs, this.shared.matchBook!.conditionAt[player.id])
+          const recMult = conditioningRecoveryMultiplier(locked.positionComplex, world.seasonIndex)
+          for (const player of locked.team.players) settleCondition(player, round.kickoffAt, world.divisions[0].gameDayMs, this.shared.matchBook!.conditionAt[player.id], recMult)
           const clubTier = locked.ffpMeta?.tier ?? world.clubs.find((club) => club.id === locked.team.id)?.tier
           const ffpEligible = isFfpActive(world.seasonIndex, clubTier)
             && locked.team.players.length > 25
@@ -580,11 +583,18 @@ export class MatchScheduler {
     recordMatchDiscipline({ ...discipline, season: { round: job.round } }, { log: result.cards })
     for (const [id, until] of Object.entries(result.injuries)) book.injuries[id] = Math.max(book.injuries[id] ?? 0, until)
     // 只合并比赛产生的变化，绝不拿锁定时的整队/整个账号覆盖期间的训练、转会或经营。
-    for (const team of Object.values(this.shared.teams ?? {})) for (const player of team.players) {
-      if (!ids.has(player.id)) continue
-      // 先把休息恢复结算到开球，再扣这场的消耗（踢满 90 分钟 70 点，见 condition.ts）。
-      settleCondition(player, job.kickoffAt, job.gameDayMs, book.conditionAt[player.id])
-      player.condition = Math.max(1, Math.min(100, (player.condition ?? 100) - (result.conditionLoss[player.id] ?? 0)))
+    const complexByClub = new Map<string, typeof job.home.positionComplex>([
+      [job.home.team.id, job.home.positionComplex],
+      [job.away.team.id, job.away.positionComplex],
+    ])
+    for (const [teamId, team] of Object.entries(this.shared.teams ?? {})) {
+      const recMult = conditioningRecoveryMultiplier(complexByClub.get(teamId) ?? this.shared.aiClubs?.[teamId]?.economy?.positionComplex, job.season)
+      for (const player of team.players) {
+        if (!ids.has(player.id)) continue
+        // 先把休息恢复结算到开球，再扣这场的消耗（踢满 90 分钟 70 点，见 condition.ts）。
+        settleCondition(player, job.kickoffAt, job.gameDayMs, book.conditionAt[player.id], recMult)
+        player.condition = Math.max(1, Math.min(100, (player.condition ?? 100) - (result.conditionLoss[player.id] ?? 0)))
+      }
     }
     for (const id of ids) book.conditionAt[id] = job.kickoffAt
     for (const [side, locked] of [['home', job.home], ['away', job.away]] as const) {

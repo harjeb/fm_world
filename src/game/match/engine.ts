@@ -41,7 +41,12 @@ import { chooseShotFoot, chooseShotTarget, shotAimPoint, shotPositionText, shotT
 import { GOAL_Y, PITCH_LENGTH, PITCH_WIDTH, buildMatchTeam, opponentSide } from './team.ts'
 import { evaluateMatchPlan } from '../pes/match-plan.ts'
 import { accumulatePlanLoad, derivePlanIntensity, evaluateCustomMatchPlanRules, resolveCustomRuleAction } from '../pes/tactical-plan.ts'
-import { wingStaminaScale } from '../position-complex.ts'
+import {
+  conditioningHalftimeRecovery,
+  conditioningHighPressRelief,
+  conditioningStaminaDrainScale,
+  wingStaminaScale,
+} from '../position-complex.ts'
 import { abstractDeliveryGeometry, cornerDeliveryNote, deliverySpotByTarget, effectivePenaltyPlan, orderShootoutWithPlan, resolvePlannedTaker, type CornerDelivery, type DeliveryTarget, type FreeKickTarget } from '../pes/set-piece-plan.ts'
 import {
   activeRoutineFor,
@@ -998,7 +1003,11 @@ export class MatchEngine {
             + (pInst.possession.tempo === 'fast' ? 0.04 : pInst.possession.tempo === 'slow' ? -0.02 : 0)
           : 0
         const pressIntensity = 1 + (player.side === opp.side ? PRESS_LEVEL[opp.tactics.press] * 0.08 : 0) + (player.role === 'cm_destroyer' ? 0.06 : 0) + instStam
-        let drain = (moved * 0.028 + 0.018 * (dt / 4.1)) * pressIntensity * this.staminaFactor(player) * this.temperatureStaminaScale(player) / enduranceFactor
+        const condPressRelief = !this.legacyRules ? conditioningHighPressRelief(pTeam.positionComplex?.conditioning ?? 0) : 0
+        const effPressIntensity = condPressRelief > 0 && pressIntensity > 1
+          ? 1 + (pressIntensity - 1) * (1 - condPressRelief)
+          : pressIntensity
+        let drain = (moved * 0.028 + 0.018 * (dt / 4.1)) * effPressIntensity * this.staminaFactor(player) * this.temperatureStaminaScale(player) / enduranceFactor
         if (!this.legacyRules) drain *= 0.77
         if (player.skills.includes('iron_lung')) drain *= 1 - (0.05 + (skillTierMultiplier(player, 'iron_lung') - 1) * 0.25)
         if (this.state.rebalanceV2 && player.skills.includes('injury_prevention')) drain *= Math.max(0.85, 1 - 0.04 * skillTierMultiplier(player, 'injury_prevention'))
@@ -1342,6 +1351,7 @@ export class MatchEngine {
       this.state.tick = Math.round(halfLength * 10)
       this.state.half = 2
       this.state.action = null
+      this.applyConditioningHalftime()
       this.resetKickoffPositions('away')
       this.log('half', 'none', '上半场结束，双方交换半场。', {})
       return true
@@ -1489,13 +1499,33 @@ export class MatchEngine {
     return this.kernel.passTraitDelta(carrier, interceptor, type, pressure, dist, freeKick)
   }
 
+  private applyConditioningHalftime(): void {
+    if (this.legacyRules) return
+    for (const team of this.state.teams) {
+      const bonus = conditioningHalftimeRecovery(team.positionComplex?.conditioning ?? 0)
+      if (!(bonus > 0)) continue
+      for (const player of team.players) {
+        if (player.onPitch && !player.sentOff) {
+          player.stamina = Math.min(player.maxStamina, player.stamina + player.maxStamina * bonus)
+        }
+      }
+    }
+  }
+
   private staminaFactor(player: MatchPlayerState): number {
     const trait = TRAITS[player.traitId as BaseTraitId]
     const factor = trait?.effect === 'stamina' ? 1 - trait.value / 100 : 1
     if (this.legacyRules) return factor
     const team = this.getTeam(player.side)
     const wing = player.position === 'W' ? wingStaminaScale(team.positionComplex?.w ?? 0) : 1
-    return factor * wing * (team.planStaminaMul ?? 1)
+    const condLv = team.positionComplex?.conditioning ?? 0
+    const cond = conditioningStaminaDrainScale(condLv)
+    const rawPlanMul = team.planStaminaMul ?? 1
+    const pressRelief = conditioningHighPressRelief(condLv)
+    const planMul = pressRelief > 0 && rawPlanMul > 1
+      ? 1 + (rawPlanMul - 1) * (1 - pressRelief)
+      : rawPlanMul
+    return factor * wing * cond * planMul
   }
 
   private openPlay(): MatchLogEntry | null {
@@ -2148,7 +2178,11 @@ export class MatchEngine {
           + (pInst.possession.tempo === 'fast' ? 0.04 : pInst.possession.tempo === 'slow' ? -0.02 : 0)
         : 0
       const pressIntensity = 1 + (player.side === opp.side ? PRESS_LEVEL[opp.tactics.press] * 0.08 : 0) + (player.role === 'cm_destroyer' ? 0.06 : 0) + instStam
-      let drain = (move * 0.028 + idleCost) * pressIntensity * this.staminaFactor(player) * this.temperatureStaminaScale(player) / enduranceFactor
+      const condPressRelief = !this.legacyRules ? conditioningHighPressRelief(pTeam.positionComplex?.conditioning ?? 0) : 0
+      const effPressIntensity = condPressRelief > 0 && pressIntensity > 1
+        ? 1 + (pressIntensity - 1) * (1 - condPressRelief)
+        : pressIntensity
+      let drain = (move * 0.028 + idleCost) * effPressIntensity * this.staminaFactor(player) * this.temperatureStaminaScale(player) / enduranceFactor
       if (!this.legacyRules) drain *= 0.77 // 更密集的动作不应使终场体力按步数额外翻倍。
       if (player.skills.includes('iron_lung')) drain *= 1 - (0.05 + (skillTierMultiplier(player, 'iron_lung') - 1) * 0.25)
       if (this.state.rebalanceV2 && player.skills.includes('injury_prevention')) drain *= Math.max(0.85, 1 - 0.04 * skillTierMultiplier(player, 'injury_prevention'))
@@ -3985,6 +4019,7 @@ export class MatchEngine {
     if (this.state.half === 1 && this.state.clock >= halfLength) {
       this.state.clock = halfLength
       this.state.half = 2
+      this.applyConditioningHalftime()
       this.resetKickoffPositions('away')
       this.log('half', 'none', '上半场结束，双方交换半场。', {})
     } else if (this.state.half === 2 && this.state.clock >= periodEnd) {

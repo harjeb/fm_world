@@ -1,10 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import { HOUR_MS } from '../src/game/calendar.ts'
+import { settleCondition } from '../src/game/condition.ts'
 import { availableFacilityIds, economyOf, MAX_FACILITY_STAGE } from '../src/game/economy.ts'
 import { createInitialGame } from '../src/game/state.ts'
+import { applyMatchConditions, settleGameConditions } from '../src/game/season.ts'
+import { MatchEngine } from '../src/game/match/engine.ts'
+import { teamInputFromAI } from '../src/game/match/setup.ts'
+import { buildMatchTeam } from '../src/game/match/team.ts'
+import { PesEngine } from '../src/game/pes/engine.ts'
 import {
   advanceAiPositionComplex,
   availablePositionWings,
+  CONDITIONING_WING_UNLOCK_SEASON,
+  conditioningConditionLossScale,
+  conditioningHalftimeRecovery,
+  conditioningHighPressRelief,
+  conditioningLateFadeRelief,
+  conditioningRecoveryMultiplier,
+  conditioningStaminaDrainScale,
   isPositionComplexUnlocked,
   POSITION_FACILITIES,
   POSITION_FACILITY_IDS,
@@ -14,6 +27,7 @@ import {
   positionComplexActiveJobs,
   positionComplexBonusFor,
   positionComplexBuilders,
+  positionComplexMaxTotalLevel,
   positionComplexSnapshot,
   positionComplexTotalLevel,
   positionWingLevel,
@@ -21,28 +35,36 @@ import {
   startPositionWingUpgrade,
   unlockPositionBuilder,
 } from '../src/game/position-complex.ts'
+import { agentView, applyAgentAction } from '../server/agent.ts'
 import { renderClub } from '../src/ui/screens/club.ts'
 import { setGame, ui } from '../src/ui/state.ts'
 import type { AIClubState } from '../src/game/types.ts'
 
 describe('S6 绿茵专项训练综合体（Position Performance Complex）', () => {
-  it('费用与工期严格咬合：单馆 1 亿 / 200h，首批 5 馆全满 5 亿 / 1,000h（约 6 赛季）', () => {
-    expect(POSITION_FACILITY_IDS).toEqual(['st', 'cb', 'cm', 'w', 'gk'])
+  it('费用与工期严格咬合：单馆 1 亿 / 200h，首批 5 馆全满 5 亿 / 1,000h，S8 新增第 6 馆（体能与恢复科学馆）', () => {
+    expect(POSITION_FACILITY_IDS).toEqual(['st', 'cb', 'cm', 'w', 'gk', 'conditioning'])
     expect(POSITION_WING_COSTS).toHaveLength(POSITION_FACILITY_MAX_LEVEL)
     expect(POSITION_WING_HOURS).toHaveLength(POSITION_FACILITY_MAX_LEVEL)
     const wingCost = POSITION_WING_COSTS.reduce((a, b) => a + b, 0)
     const wingHours = POSITION_WING_HOURS.reduce((a, b) => a + b, 0)
     expect(wingCost).toBe(100_000_000)
     expect(wingHours).toBe(200)
-    expect(wingCost * POSITION_FACILITY_IDS.length).toBe(500_000_000)
-    expect(wingHours * POSITION_FACILITY_IDS.length).toBe(1000)
+    expect(wingCost * availablePositionWings(6).length).toBe(500_000_000)
+    expect(wingHours * availablePositionWings(6).length).toBe(1000)
+    expect(wingCost * availablePositionWings(8).length).toBe(600_000_000)
+    expect(wingHours * availablePositionWings(8).length).toBe(1200)
   })
 
-  it('S5 未解锁，S6 一次性开放全部 5 座位置专项馆且不暴露未上线场馆', () => {
+  it('S5 未解锁，S6-S7 仅开放 5 座位置专项馆不剧透 S8 体能馆，S8 起开放体能与恢复科学馆', () => {
     expect(isPositionComplexUnlocked(5)).toBe(false)
     expect(availablePositionWings(5)).toEqual([])
     expect(isPositionComplexUnlocked(6)).toBe(true)
     expect(availablePositionWings(6)).toEqual(['st', 'cb', 'cm', 'w', 'gk'])
+    expect(availablePositionWings(7)).toEqual(['st', 'cb', 'cm', 'w', 'gk'])
+    expect(positionComplexMaxTotalLevel(7)).toBe(100)
+    expect(CONDITIONING_WING_UNLOCK_SEASON).toBe(8)
+    expect(availablePositionWings(8)).toEqual(['st', 'cb', 'cm', 'w', 'gk', 'conditioning'])
+    expect(positionComplexMaxTotalLevel(8)).toBe(120)
   })
 
   it('单施工队互斥、工资安全线校验与到期完工结算', () => {
@@ -166,7 +188,7 @@ describe('S6 绿茵专项训练综合体（Position Performance Complex）', () 
       setGame(game)
       const html = renderClub()
       expect(html).toContain('绿茵专项训练综合体')
-      for (const id of POSITION_FACILITY_IDS) {
+      for (const id of availablePositionWings(6)) {
         expect(html).toContain(POSITION_FACILITIES[id].name)
       }
       expect(html).not.toContain('定位球战术专精馆')
@@ -234,5 +256,155 @@ describe('S6 绿茵专项训练综合体（Position Performance Complex）', () 
     expect(positionWingLevel(game.economy.positionComplex, 'cb')).toBe(1)
     expect(positionWingLevel(game.economy.positionComplex, 'cm')).toBe(1)
     expect(positionComplexActiveJobs(game.economy.positionComplex)).toHaveLength(0)
+  })
+
+  it('S8 体能与恢复科学馆：解锁门控、UI/Agent 展示、AI 同步建设与数值系数全档位校验', () => {
+    const game = createInitialGame(80801, '体能科学队')
+    const t0 = 1_850_000_000_000
+    game.economy.balance = 30_000_000
+
+    // S7 未解锁：升级被拒、快照不暴露、Agent 视图隐藏、恢复倍率恒为 1
+    game.season.index = 7
+    expect(startPositionWingUpgrade(game, 'conditioning', t0).ok).toBe(false)
+    expect(agentView(game, t0).economy.positionComplex.wings.map((w) => w.id)).toEqual(['st', 'cb', 'cm', 'w', 'gk'])
+    expect(conditioningRecoveryMultiplier({ conditioning: 20 }, 7)).toBe(1)
+    expect(positionComplexSnapshot({ ...game.economy, positionComplex: { levels: { conditioning: 20 } } }, 7)).toBeUndefined()
+
+    // S8 解锁：可开工升级、Agent 视图暴露、UI 渲染卡片
+    game.season.index = 8
+    expect(agentView(game, t0).economy.positionComplex.wings.map((w) => w.id)).toEqual(['st', 'cb', 'cm', 'w', 'gk', 'conditioning'])
+    const up = applyAgentAction(game, { action: 'upgrade_position_complex', wing: 'conditioning' }, t0)
+    expect(up.ok, up.error).toBe(true)
+    settlePositionComplex(game.economy, t0 + 2 * HOUR_MS)
+    expect(positionWingLevel(game.economy.positionComplex, 'conditioning')).toBe(1)
+    expect(positionComplexSnapshot(game.economy, 8)).toEqual({ conditioning: 1 })
+
+    const prevTab = ui.clubTab
+    const prevCollapse = ui.facilityCollapsed
+    try {
+      ui.clubTab = 'facilities'
+      ui.facilityCollapsed = { basic: true, complex: false }
+      setGame(game)
+      const html = renderClub()
+      expect(html).toContain('体能与恢复科学馆')
+      expect(html).toContain('data-position-wing="conditioning"')
+      expect(html).toContain('全队体能保持')
+    } finally {
+      ui.clubTab = prevTab
+      ui.facilityCollapsed = prevCollapse
+    }
+
+    // 阶梯系数检查（LV0 严格中性，LV5/10/15/20 逐档生效且全位置共享）
+    expect(conditioningStaminaDrainScale(0)).toBe(1)
+    expect(conditioningStaminaDrainScale(20)).toBeCloseTo(0.95, 6)
+    expect(conditioningLateFadeRelief(4)).toBe(0)
+    expect(conditioningLateFadeRelief(5)).toBe(0.12)
+    expect(conditioningLateFadeRelief(20)).toBe(0.20)
+    expect(conditioningHighPressRelief(9)).toBe(0)
+    expect(conditioningHighPressRelief(10)).toBe(0.25)
+    expect(conditioningHalftimeRecovery(14)).toBe(0)
+    expect(conditioningHalftimeRecovery(15)).toBe(0.03)
+    expect(conditioningConditionLossScale(14)).toBe(1)
+    expect(conditioningConditionLossScale(15)).toBe(0.94)
+    expect(conditioningConditionLossScale(20)).toBe(0.90)
+    expect(conditioningRecoveryMultiplier({ conditioning: 19 }, 8)).toBe(1)
+    expect(conditioningRecoveryMultiplier({ conditioning: 20 }, 8)).toBe(1.15)
+
+    const bonus = positionComplexBonusFor({ conditioning: 20 }, 'CM')
+    expect(bonus.conditioningLevel).toBe(20)
+    expect(bonus.conditioningDrainScale).toBeCloseTo(0.95, 6)
+    expect(bonus.conditioningLateFadeRelief).toBe(0.20)
+    expect(bonus.conditioningHighPressRelief).toBe(0.25)
+    expect(bonus.conditioningHalftimeRecovery).toBe(0.03)
+    expect(bonus.conditioningConditionLossScale).toBe(0.90)
+
+    // S8 高压风格 AI 会自动将体能馆纳入建设
+    const ai: AIClubState = {
+      economy: {
+        balance: 50_000_000, fans: 40_000,
+        stadium: 20, academy: 20, medical: 20, shop: 20, sponsor: 20, psychology: 20, tactics: 20, analytics: 20, weather: 20,
+        lastIncomeRound: 1,
+      },
+      trainingCount: 0,
+      lastAdvanceRound: 1,
+    }
+    let clock = t0
+    for (let step = 0; step < 8; step++) {
+      advanceAiPositionComplex(ai, 8, clock, 3_000_000, 'highPress', '4-3-3')
+      clock += 24 * HOUR_MS
+    }
+    settlePositionComplex(ai.economy, clock)
+    expect(positionWingLevel(ai.economy.positionComplex, 'conditioning')).toBeGreaterThanOrEqual(1)
+  })
+
+  it('S8 体能与恢复科学馆：赛后体能扣除减免、自然恢复加速以及双引擎比赛内体能保持生效', () => {
+    // 1. 赛后自然恢复速度：LV20 提供 +15%（每小时 15 -> 17.25）
+    const pBase = { condition: 40, recoveryAt: 1_000_000 }
+    const pCond = { condition: 40, recoveryAt: 1_000_000 }
+    settleCondition(pBase, 1_000_000 + HOUR_MS)
+    settleCondition(pCond, 1_000_000 + HOUR_MS, undefined, undefined, conditioningRecoveryMultiplier({ conditioning: 20 }, 8))
+    expect(pBase.condition).toBeCloseTo(55, 5)
+    expect(pCond.condition).toBeCloseTo(57.25, 5)
+
+    // 单机整队结算（settleGameConditions）按赛季门控生效
+    const gLocal = createInitialGame(80802)
+    gLocal.season.index = 8
+    gLocal.economy.positionComplex = { levels: { conditioning: 20 } }
+    gLocal.roster[0].condition = 40
+    gLocal.roster[0].recoveryAt = 2_000_000
+    settleGameConditions(gLocal, 2_000_000 + HOUR_MS)
+    expect(gLocal.roster[0].condition).toBeCloseTo(57.25, 5)
+
+    // 2. 赛后正式赛体能扣除：LV20 减免 10%（70 -> 63）
+    const gLossBase = createInitialGame(80803)
+    const gLossCond = createInitialGame(80803)
+    gLossBase.roster[0].condition = 100
+    gLossCond.roster[0].condition = 100
+    const stats = [{
+      playerId: `home:${gLossBase.roster[0].id}`,
+      sourceId: gLossBase.roster[0].id,
+      side: 'home' as const,
+      name: gLossBase.roster[0].name,
+      position: gLossBase.roster[0].positions.GK > 0 ? 'GK' as const : 'CM' as const,
+      minutes: 90,
+      goals: 0, assists: 0, shots: 0, passes: 0, passesCompleted: 0, tackles: 0, interceptions: 0, dribbles: 0, dribblesCompleted: 0, distance: 0,
+    }]
+    applyMatchConditions(gLossBase, stats, [{}, {}], null)
+    applyMatchConditions(gLossCond, stats, [{ positionComplex: { conditioning: 20 } }, {}], null)
+    expect(gLossBase.roster[0].condition).toBeCloseTo(30, 5)
+    expect(gLossCond.roster[0].condition).toBeCloseTo(37, 5)
+
+    // 3. FAST 引擎：同种子高压战术下，满级体能馆全队剩余体力高于 0 级对照组
+    const gMatch = createInitialGame(80804)
+    const sampleTeam = structuredClone(gMatch.aiTeams[0])
+    sampleTeam.lineup.tacticalStyle = 'highPress'
+    const mkInput = (conditioning: number) => {
+      const base = teamInputFromAI(sampleTeam, undefined, { preserveLineupTactics: true })
+      return conditioning > 0 ? { ...base, positionComplex: { conditioning } } : base
+    }
+    const fast0 = new MatchEngine({ home: mkInput(0), away: mkInput(0), seed: 88001, durationSeconds: 900 })
+    const fast20 = new MatchEngine({ home: mkInput(20), away: mkInput(0), seed: 88001, durationSeconds: 900 })
+    fast0.simulate()
+    fast20.simulate()
+    const avgStam = (eng: MatchEngine) => {
+      const ps = eng.state.teams[0].players.filter((p) => p.onPitch && p.position !== 'GK')
+      return ps.reduce((s, p) => s + p.stamina / p.maxStamina, 0) / ps.length
+    }
+    expect(avgStam(fast20)).toBeGreaterThan(avgStam(fast0))
+
+    // 4. PES 2D 引擎：同种子高压战术下，满级体能馆主队全队终场平均体力显著高于 0 级对照组
+    const pes0 = new PesEngine({ home: mkInput(0), away: mkInput(0), seed: 88002, durationSeconds: 900 })
+    const pes20 = new PesEngine({ home: mkInput(20), away: mkInput(0), seed: 88002, durationSeconds: 900 })
+    pes0.simulate()
+    pes20.simulate()
+    const avgPesStam = (eng: PesEngine) => {
+      const ps = eng.state.teams[0].players.filter((p) => p.onPitch && p.position !== 'GK')
+      return ps.reduce((s, p) => s + p.stamina / p.maxStamina, 0) / ps.length
+    }
+    expect(avgPesStam(pes20)).toBeGreaterThan(avgPesStam(pes0))
+
+    // 验证 buildMatchTeam 保留 conditioning 快照
+    const built = buildMatchTeam(mkInput(15), 'home')
+    expect(built.positionComplex).toEqual({ conditioning: 15 })
   })
 })

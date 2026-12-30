@@ -16,6 +16,7 @@ import { prepareMatchInjuries } from '../src/game/injury.ts'
 import { facilityLevel, isFacilityAvailable } from '../src/game/economy.ts'
 import { LEAGUE_REALTIME_MS, LOGIC_MATCH_SECONDS, matchPlaybackRealSeconds } from '../src/game/match/time.ts'
 import { matchConditionLoss } from '../src/game/condition.ts'
+import { conditioningConditionLossScale } from '../src/game/position-complex.ts'
 import { effectiveMatchConditionFactor } from '../src/game/pes/tactical-plan.ts'
 import { recordPesTrace } from '../src/game/pes/trace.ts'
 import type { SeasonCupId, SeasonCupStage } from '../src/game/season-cups.ts'
@@ -250,8 +251,12 @@ export function computeMatchJobWithTrace(
   const conditionLoss: Record<string, number> = {}
   const appearances: Record<string, number> = Object.fromEntries([...job.home.team.players, ...job.away.team.players].map((player) => [player.id, 0]))
   const envCondBase = matchEnvironmentPhysics(job.environment).conditionLossScale
-  const homeFactor = effectiveMatchConditionFactor(state.teams[0]) * effectiveTemperatureConditionScale(envCondBase, job.home.weatherStage, true)
-  const awayFactor = effectiveMatchConditionFactor(state.teams[1]) * effectiveTemperatureConditionScale(envCondBase, job.away.weatherStage, false)
+  const homeFactor = effectiveMatchConditionFactor(state.teams[0])
+    * effectiveTemperatureConditionScale(envCondBase, job.home.weatherStage, true)
+    * conditioningConditionLossScale(job.home.positionComplex?.conditioning ?? 0)
+  const awayFactor = effectiveMatchConditionFactor(state.teams[1])
+    * effectiveTemperatureConditionScale(envCondBase, job.away.weatherStage, false)
+    * conditioningConditionLossScale(job.away.positionComplex?.conditioning ?? 0)
   for (const stat of record.playerStats) {
     const id = stat.sourceId ?? stat.playerId.split(':').slice(1).join(':')
     // 踢满 90 分钟掉 70 点（见 condition.ts），叠加比赛计划与高温环境体能倍率，和单机结算同一个算法。

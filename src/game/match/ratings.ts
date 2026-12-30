@@ -16,6 +16,7 @@ import { derivedRng } from '../rng.ts'
 import { legendMultiplier } from '../legend-bonus.ts'
 import { COACH_BOND_ATTR_MULTIPLIER } from '../legend-coach-bond.ts'
 import { homeAtmosphereBonus } from '../economy.ts'
+import { conditioningLateFadeRelief } from '../position-complex.ts'
 import { isHighIntensityTactics } from '../age-profile.ts'
 import { opponentSide, skillTierMultiplier } from './team.ts'
 import { clamp, progressOf, wideZone } from './pitch.ts'
@@ -156,7 +157,10 @@ export class MatchRatings {
   }
 
   eff(player: MatchPlayerState, key: Parameters<typeof effectiveAttr>[3], ctx: MatchEventContext = {}): number {
-    const ratio = player.stamina / Math.max(1, player.maxStamina)
+    const rawRatio = player.stamina / Math.max(1, player.maxStamina)
+    const condLv = this.teamOf(player.side)?.positionComplex?.conditioning ?? 0
+    const fadeRelief = condLv > 0 ? conditioningLateFadeRelief(condLv) : 0
+    const ratio = fadeRelief > 0 ? Math.min(1, rawRatio + (1 - rawRatio) * fadeRelief * 0.5) : rawRatio
     const gk = player.position === 'GK'
     // 内部机制（见 legend-coach-bond.ts）：教练磨合名单里的球员在比赛中放大全部主属性，
     // 并允许突破常规上限（MAX_ATTR_RATING 同倍率抬高）；隐藏属性不受影响。不上任何界面。

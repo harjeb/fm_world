@@ -1814,7 +1814,7 @@ export type EconomyState = {
   lastIncomeRound: number
 }
 
-export type PositionFacilityId = 'st' | 'cb' | 'cm' | 'w' | 'gk'
+export type PositionFacilityId = 'st' | 'cb' | 'cm' | 'w' | 'gk' | 'conditioning'
 
 export type PositionFacilityUpgradeJob = {
   wing: PositionFacilityId

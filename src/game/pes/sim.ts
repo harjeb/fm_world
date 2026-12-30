@@ -19,7 +19,13 @@
  * 本阶段**不接结算内核**：传球、射门、抢断的成败仍由 pes2d 自己的几何与概率决定（自由运行）。阶段 3 才把接触点交给 resolution.ts。
  */
 import * as imprint from '../match/imprint-play.ts'
-import { wingStaminaScale } from '../position-complex.ts'
+import {
+  conditioningHalftimeRecovery,
+  conditioningHighPressRelief,
+  conditioningLateFadeRelief,
+  conditioningStaminaDrainScale,
+  wingStaminaScale,
+} from '../position-complex.ts'
 import { derivedRng, PCG32 } from '../rng.ts'
 import { PES_BALANCE } from './balance-tuning.ts'
 import type { ContactModel, PassKind, PassVerdict, ShotRequest, ShotVerdict } from './contact.ts'
@@ -662,7 +668,11 @@ export class PesMatch {
     // 场地（泥/沙/雪）让起步更吃力，场地适应技能按档位减免；低温再折减跑动极速（受全天候基地减免）。
     const team = this.teams[p.ti]
     const tempPace = effectiveTemperatureMoveScale(this.envPhysics.paceScale, team?.weatherStage, !!team?.weatherHomeAdvantage)
-    return base * (0.78 + 0.22 * p.stamina) * this.environmentScale(p) * tempPace
+    const fadeRelief = conditioningLateFadeRelief(team?.positionComplex?.conditioning ?? 0)
+    const staminaSpeed = fadeRelief > 0
+      ? 1 - 0.22 * (1 - fadeRelief) * (1 - p.stamina)
+      : 0.78 + 0.22 * p.stamina
+    return base * staminaSpeed * this.environmentScale(p) * tempPace
   }
 
   /** 场地适应：环境起步惩罚 × 球员适应技能减免 × 俱乐部全天候基地 × 主场适应加深；标准草皮返回 1。 */
@@ -5025,7 +5035,16 @@ export class PesMatch {
       if (v2Stam.possession.tempo === 'fast') tacticalStamMul += 0.03
       else if (v2Stam.possession.tempo === 'slow') tacticalStamMul -= 0.01
     }
-    const stamMul = (t.tactics.staminaMul ?? 1) * tempStam * tacticalStamMul
+    const condLv = t.positionComplex?.conditioning ?? 0
+    const condPressRelief = conditioningHighPressRelief(condLv)
+    if (condPressRelief > 0 && tacticalStamMul > 1) {
+      tacticalStamMul = 1 + (tacticalStamMul - 1) * (1 - condPressRelief)
+    }
+    const baseTactStam = t.tactics.staminaMul ?? 1
+    const effBaseTactStam = condPressRelief > 0 && baseTactStam > 1
+      ? 1 + (baseTactStam - 1) * (1 - condPressRelief)
+      : baseTactStam
+    const stamMul = effBaseTactStam * tempStam * tacticalStamMul
     if (this.rules.fatigue === 'distance') {
       // 按跑动距离消耗、耐力越高越慢（对齐现有引擎，计划 3.3 / 4.7）。
       // 以 D = 900 为基准，D 不同时按 900 / D 缩放：跑完整场的体力曲线与 D 无关。
@@ -5047,7 +5066,7 @@ export class PesMatch {
             : 1)
         : 1
       const wide = p.role === 'LB' || p.role === 'RB' || p.role === 'LW' || p.role === 'RW' || p.role === 'W'
-      const complexStam = wide ? wingStaminaScale(this.teams[p.ti].positionComplex?.w ?? 0) : 1
+      const complexStam = (wide ? wingStaminaScale(t.positionComplex?.w ?? 0) : 1) * conditioningStaminaDrainScale(condLv)
       if (spd < 0.8) p.stamina = clamp01(p.stamina + 2e-4 * dt)
       else p.stamina = clamp01(p.stamina - moved * this.rules.fatiguePerMeter * v2Scale * roleDrain * complexStam * offBallEcon * skillDrain * stamMul * (900 / (P.HALF * 2)) * (0.6 + 0.4 * (spd / 5) ** 2) / ef)
     } else {
@@ -5429,12 +5448,13 @@ export class PesMatch {
       this.time = this.spec.HALF
       for (const t of this.teams) {
         t.dir = t.dir === 1 ? -1 : 1
+        const halfRecovery = 0.05 + conditioningHalftimeRecovery(t.positionComplex?.conditioning ?? 0)
         for (const p of t.players) {
           const hw = this.homeWorld(p)
           p.pos.x = hw.x
           p.pos.y = hw.y
           p.vel.x = p.vel.y = 0
-          p.stamina = clamp01(p.stamina + 0.05)
+          p.stamina = clamp01(p.stamina + halfRecovery)
         }
       }
       this.event('half', -1)

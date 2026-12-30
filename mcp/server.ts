@@ -683,8 +683,8 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     region: z.enum(['balanced', 'south_america', 'west_europe', 'north_east_europe', 'africa', 'gk_cradle']).describe('目标大区 ID：balanced / south_america / west_europe / north_east_europe / africa / gk_cradle'),
   }, (args) => action('set_youth_scout_region', args))
 
-  register('upgrade_position_complex', '扩建 S6 绿茵专项训练综合体', 'S6 起开启一座位置专项馆（st 锋线 / cb 防线 / cm 中场 / w 两翼 / gk 门将，最高 20 级）施工扩建。并发上限取决于已解锁施工队数（默认 1 支，最多 3 支），直接消耗俱乐部现金（不占普通设施预算与 FFP 工资帽），进度与费用见 get_state.economy.positionComplex。', {
-    wing: z.enum(['st', 'cb', 'cm', 'w', 'gk']).describe('专项馆 ID：st 锋线 / cb 防线 / cm 中场 / w 两翼 / gk 门将'),
+  register('upgrade_position_complex', '扩建绿茵专项训练综合体', 'S6 起开启一座位置专项馆（st 锋线 / cb 防线 / cm 中场 / w 两翼 / gk 门将），S8 起新增体能与恢复科学馆（conditioning），最高 20 级。并发上限取决于已解锁施工队数（默认 1 支，最多 3 支），直接消耗俱乐部现金（不占普通设施预算与 FFP 工资帽），进度与费用见 get_state.economy.positionComplex。', {
+    wing: z.enum(['st', 'cb', 'cm', 'w', 'gk', 'conditioning']).describe('专项馆 ID：st 锋线 / cb 防线 / cm 中场 / w 两翼 / gk 门将 / conditioning 体能与恢复（S8 起）'),
   }, (args) => action('upgrade_position_complex', args))
 
   register('unlock_position_builder', '解锁额外综合体施工队', '消耗俱乐部现金永久解锁第 2 支（300 万）或第 3 支（500 万）绿茵专项训练综合体施工队，可同时扩建多座专项馆。', {}, () => action('unlock_position_builder'))

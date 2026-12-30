@@ -89,7 +89,7 @@ import { evaluateSeasonTycoonTakeovers, isTycoonActive, pruneExpiredTycoons, set
 import { recordCupElimination, resolveDerbyInfo } from '../src/game/rivalry.ts'
 import { isYouthScoutRegionId, setYouthScoutRegion } from '../src/game/youth-regions.ts'
 import { dismissClubStaff, ensureStaffMarket, hireClubStaff, isStaffRoleId, renewClubStaff, staffAwayComposureBonus, staffInjuryDurationMultiplier, staffInjuryRiskMultiplier } from '../src/game/club-staff.ts'
-import { isPositionFacilityId, positionComplexSnapshot, settlePositionComplex, startPositionWingUpgrade, unlockPositionBuilder } from '../src/game/position-complex.ts'
+import { conditioningRecoveryMultiplier, isPositionFacilityId, positionComplexSnapshot, settlePositionComplex, startPositionWingUpgrade, unlockPositionBuilder } from '../src/game/position-complex.ts'
 import { rosterWageBill } from '../src/game/wages.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, evaluateClubFfp, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
 import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, availableClubOperatingFunds, boardEffectiveWageCap, checkTransferBudget, checkWageCapForRenewal, chooseBoardAmbition, chooseBoardFocus, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardFocus, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
@@ -6164,19 +6164,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const clubId = ownedClubId(account)
     if (!clubId || account.game.world?.clubs.find((club) => club.id === 'player')?.squadKey !== clubId) return false
     const book = sharedWorld.matchBook!
+    const recMult = conditioningRecoveryMultiplier(account.game.economy?.positionComplex, serverSeason())
     let changed = false
-    for (const player of account.game.roster) if (settleCondition(player, now(), sharedGameDayMs(), book.conditionAt[player.id])) changed = true
+    for (const player of account.game.roster) if (settleCondition(player, now(), sharedGameDayMs(), book.conditionAt[player.id], recMult)) changed = true
     return changed
   }
 
   /** 无主 AI 球队的体能结算到现在（有教练的球队走账号，见 settleAccountConditions）。 */
   function settleSharedConditions(): void {
     const book = sharedWorld.matchBook!
+    const seasonIdx = serverSeason()
     const changedClubIds: string[] = []
     for (const [clubId, team] of Object.entries(sharedWorld.teams ?? {})) {
       if (sharedWorld.owners[clubId]) continue
+      const recMult = conditioningRecoveryMultiplier(sharedWorld.aiClubs?.[clubId]?.economy?.positionComplex, seasonIdx)
       let clubChanged = false
-      for (const player of team.players) if (settleCondition(player, now(), sharedGameDayMs(), book.conditionAt[player.id])) clubChanged = true
+      for (const player of team.players) if (settleCondition(player, now(), sharedGameDayMs(), book.conditionAt[player.id], recMult)) clubChanged = true
       if (clubChanged) changedClubIds.push(clubId)
     }
     // 无主 AI 的隐藏体能变化可按时钟确定性重算，低优先级增量落盘，仅更新变动的 AI 球队分节。

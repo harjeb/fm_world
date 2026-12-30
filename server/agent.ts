@@ -36,9 +36,9 @@ import { isPlayerAutoRenew, previewContractRenewal, rosterWageBill, setPlayerAut
 import {
   POSITION_COMPLEX_UNLOCK_SEASON,
   POSITION_FACILITIES,
-  POSITION_FACILITY_IDS,
   POSITION_COMPLEX_MAX_BUILDERS,
   POSITION_FACILITY_MAX_LEVEL,
+  availablePositionWings,
   isPositionComplexUnlocked,
   isPositionFacilityId,
   nextPositionBuilderCost,
@@ -826,7 +826,7 @@ function economyView(game: GameState, now = Date.now()) {
       nextBuilderCost,
       activeJob,
       activeJobs,
-      wings: POSITION_FACILITY_IDS.map((wingId) => {
+      wings: availablePositionWings(seasonIndex).map((wingId) => {
         const def = POSITION_FACILITIES[wingId]
         const rawLv = positionWingLevel(complexState, wingId)
         const finishedJob = allJobs.find((j) => j.wing === wingId && j.finishAt <= now)
@@ -3109,7 +3109,10 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     }
     case 'upgrade_position_complex': {
       const wing = text(body.wing)
-      if (!isPositionFacilityId(wing)) return { ok: false, error: '无效的专项训练场馆（支持 st / cb / cm / w / gk）' }
+      if (!isPositionFacilityId(wing)) {
+        const supported = availablePositionWings(game.season.index).join(' / ') || 'st / cb / cm / w / gk'
+        return { ok: false, error: `无效的专项训练场馆（支持 ${supported}）` }
+      }
       settlePositionComplex(game.economy, now)
       const result = startPositionWingUpgrade(game, wing, now, rosterWageBill(game.roster))
       return result.ok ? { ok: true, result: { ...result, positionComplex: economyView(game, now).positionComplex } } : result

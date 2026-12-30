@@ -14,6 +14,7 @@ import { ENERGY_RECOVERY_PER_GAME_DAY } from './training.ts'
 import { RECENT_MATCHES } from './transfer-rules.ts'
 import { settleSquadEnergy, shiftEnergyClock } from './energy.ts'
 import { applyConditionLoss, settleConditions, shiftConditionClock } from './condition.ts'
+import { conditioningConditionLossScale, conditioningRecoveryMultiplier } from './position-complex.ts'
 import { settleYouth, recordYouthMatch, shiftYouthClock } from './youth.ts'
 import { settleCompletedLiveSwissMatch } from './events/draft-cup.ts'
 import { type MatchPlanId } from './pes/match-plan.ts'
@@ -331,8 +332,19 @@ export function matchdayCountdown(game: GameState, now = Date.now()): string {
  * 自动补算多轮比赛时按每轮的开球时间逐轮结算，再结算到现在，所以不会把比赛之后的休息算到比赛之前。
  */
 export function settleGameConditions(game: GameState, at: number): boolean {
-  const players = [...game.roster, ...game.aiTeams.flatMap((team) => team?.players ?? [])]
-  const rested = settleConditions(players, at, game.season?.gameDayMs ?? GAME_DAY_MS)
+  const gameDayMs = game.season?.gameDayMs ?? GAME_DAY_MS
+  const seasonIndex = game.season?.index ?? 1
+  let rested = settleConditions(
+    game.roster,
+    at,
+    gameDayMs,
+    conditioningRecoveryMultiplier(game.economy?.positionComplex, seasonIndex),
+  )
+  for (const team of game.aiTeams) {
+    if (!team?.players?.length) continue
+    const aiMult = conditioningRecoveryMultiplier(game.aiClubs?.[team.id]?.economy?.positionComplex, seasonIndex)
+    if (settleConditions(team.players, at, gameDayMs, aiMult)) rested = true
+  }
   const youthChanged = !game.shared && settleYouth(game, at)
   return rested || youthChanged
 }
@@ -499,8 +511,8 @@ export function applyMatchConditions(
   game: GameState,
   stats: MatchRecord['playerStats'],
   teams?: readonly [
-    { matchPlan?: MatchPlanId; planConditionFactor?: number; weatherStage?: number; weatherHomeAdvantage?: boolean },
-    { matchPlan?: MatchPlanId; planConditionFactor?: number; weatherStage?: number; weatherHomeAdvantage?: boolean },
+    { matchPlan?: MatchPlanId; planConditionFactor?: number; weatherStage?: number; weatherHomeAdvantage?: boolean; positionComplex?: Partial<Record<import('./types.ts').PositionFacilityId, number>> },
+    { matchPlan?: MatchPlanId; planConditionFactor?: number; weatherStage?: number; weatherHomeAdvantage?: boolean; positionComplex?: Partial<Record<import('./types.ts').PositionFacilityId, number>> },
   ],
   environment?: MatchEnvironment | null,
 ): void {
@@ -508,8 +520,12 @@ export function applyMatchConditions(
   for (const player of game.roster) all.set(player.id, player)
   for (const team of game.aiTeams) for (const player of team.players) all.set(player.id, player)
   const envCondBase = matchEnvironmentPhysics(environment).conditionLossScale
-  const homeFactor = effectiveMatchConditionFactor(teams?.[0]) * effectiveTemperatureConditionScale(envCondBase, teams?.[0]?.weatherStage, !!teams?.[0]?.weatherHomeAdvantage)
-  const awayFactor = effectiveMatchConditionFactor(teams?.[1]) * effectiveTemperatureConditionScale(envCondBase, teams?.[1]?.weatherStage, !!teams?.[1]?.weatherHomeAdvantage)
+  const homeFactor = effectiveMatchConditionFactor(teams?.[0])
+    * effectiveTemperatureConditionScale(envCondBase, teams?.[0]?.weatherStage, !!teams?.[0]?.weatherHomeAdvantage)
+    * conditioningConditionLossScale(teams?.[0]?.positionComplex?.conditioning ?? 0)
+  const awayFactor = effectiveMatchConditionFactor(teams?.[1])
+    * effectiveTemperatureConditionScale(envCondBase, teams?.[1]?.weatherStage, !!teams?.[1]?.weatherHomeAdvantage)
+    * conditioningConditionLossScale(teams?.[1]?.positionComplex?.conditioning ?? 0)
   for (const stat of stats) {
     const id = stat.sourceId ?? stat.playerId.split(':').slice(1).join(':')
     const player = all.get(id)

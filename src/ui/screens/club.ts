@@ -690,6 +690,7 @@ const POSITION_WING_ICONS: Readonly<Record<PositionFacilityId, IconName>> = {
   cm: 'tactics',
   w: 'training',
   gk: 'lock',
+  conditioning: 'cross',
 }
 
 function facilityPanel(section: 'basic' | 'complex', title: string, body: string, aside: string, collapsed = ui.facilityCollapsed[section]): string {

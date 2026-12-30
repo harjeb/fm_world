@@ -42,11 +42,17 @@ export function conditionSettleMs(gameDayMs = GAME_DAY_MS): number {
 }
 
 /**
- * 把这名球员的体能恢复结算到 now：每过完整 20 分钟恢复 5 点，不足一个周期留到下次。
+ * 把这名球员的体能恢复结算到 now：每过完整 20 分钟恢复 5 点（可受 S8 体能与恢复科学馆倍率加成），不足一个周期留到下次。
  * 第一次结算只记时间（旧存档不倒补）；也可以传 since 指定从哪个时间开始算（比如上一场比赛的开球时间）。
  * 返回体能或结算时间有没有变化。
  */
-export function settleCondition(player: Pick<Player, 'condition' | 'recoveryAt'>, now: number, gameDayMs = GAME_DAY_MS, since?: number): boolean {
+export function settleCondition(
+  player: Pick<Player, 'condition' | 'recoveryAt'>,
+  now: number,
+  gameDayMs = GAME_DAY_MS,
+  since?: number,
+  recoveryMultiplier = 1,
+): boolean {
   if (!Number.isFinite(now)) return false
   const last = player.recoveryAt ?? since
   if (last === undefined || !Number.isFinite(last)) {
@@ -59,16 +65,22 @@ export function settleCondition(player: Pick<Player, 'condition' | 'recoveryAt'>
   if (steps <= 0) return player.recoveryAt !== last
   player.recoveryAt = last + steps * step
   const prev = player.condition ?? MAX_CONDITION
-  const gained = (steps * CONDITION_RECOVERY_PER_GAME_DAY) / CONDITION_SETTLES_PER_GAME_DAY
+  const mult = Number.isFinite(recoveryMultiplier) && recoveryMultiplier > 0 ? recoveryMultiplier : 1
+  const gained = (steps * CONDITION_RECOVERY_PER_GAME_DAY * mult) / CONDITION_SETTLES_PER_GAME_DAY
   const next = Math.max(MIN_CONDITION, Math.min(MAX_CONDITION, prev + gained))
   player.condition = next
   return next !== prev
 }
 
 /** 一批球员都结算到 now。返回有没有谁变了。 */
-export function settleConditions(players: Iterable<Pick<Player, 'condition' | 'recoveryAt'>>, now: number, gameDayMs = GAME_DAY_MS): boolean {
+export function settleConditions(
+  players: Iterable<Pick<Player, 'condition' | 'recoveryAt'>>,
+  now: number,
+  gameDayMs = GAME_DAY_MS,
+  recoveryMultiplier = 1,
+): boolean {
   let changed = false
-  for (const player of players) if (settleCondition(player, now, gameDayMs)) changed = true
+  for (const player of players) if (settleCondition(player, now, gameDayMs, undefined, recoveryMultiplier)) changed = true
   return changed
 }
 
