@@ -2531,6 +2531,7 @@ export type AIClubState = {
   skillRefreshSeason?: number
   achievements?: AchievementState
   achievementShopPoints?: number
+  sponsorBounty?: import('./sponsor-bounty.ts').SponsorBountyState
   youthEliteGuidanceTickets?: number
   youthRefreshTickets?: number
   cosmetics?: ClubCosmeticsState

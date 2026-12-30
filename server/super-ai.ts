@@ -18,6 +18,7 @@ import { POSITION_LABELS } from '../src/game/data/attributes.ts'
 import { FORMATION_LIST, FORMATIONS, isLegacyFormation } from '../src/game/data/formations.ts'
 import { ROLES_BY_POSITION } from '../src/game/data/roles.ts'
 import { FFP_START_SEASON, aiFfpAllowsSigning, evaluateClubFfp } from '../src/game/ffp.ts'
+import { acceptAISponsorBounty, ensureAISponsorBountyOffers, pickBestAISponsorBounty } from '../src/game/sponsor-bounty.ts'
 import { legendCoachForClub } from '../src/game/legend-coaches.ts'
 import { sellerSquadError } from '../src/game/market.ts'
 import { SHOUT_KINDS, SHOUT_META } from '../src/game/match/shouts.ts'
@@ -239,8 +240,8 @@ const unifiedSystemPrompt = (manager: ReturnType<typeof superAiPersonality>, clu
   `1. 阵容与位置：必须是合法 11 人制阵型，首发 11 人且恰好 1 名门将（GK 位置仅限 GK 属性 > 0 的球员）。可为每位首发指定与该槽位大位置匹配的职责 role（见 options.rolesByPosition，留空用阵型默认职责）。球员在目标位置熟练度 ≥ ${PLAYABLE_PROFICIENCY} 为完全胜任，低于 65 属性会明显折损。替补最多 ${BENCH_SIZE} 人且尽量覆盖各线，切勿重复 ID 或放入伤员/停赛球员。`,
   '2. 体能与轮换：squad[].cond 已推算至本场开球时刻的预计体能（injured 亦按开球时刻判定）。nextMatch.schedule 给出未来 8 小时内的赛程密度，密集赛程时优先合理轮休。restBelow（40–85）决定赛前自动轮换阈值；manager.defaults 和 manager.suggestedTraining 仅是本轮建议。',
   `3. 场边喊话与传奇教练：每场最多预约 ${SUPER_AI_MAX_SHOUTS} 次喊话，最晚第 ${SUPER_AI_LAST_SHOUT_MINUTE} 分钟，相邻两次间隔至少 12 分钟；指定 targetPlayerId 时须为预计首发成员。可设 autoShout=true 让引擎自动补位喊话。`,
-  `4. 转会与 FFP 同权：所有报价与竞拍走普通 AI 相同的资金上限与每日/赛季买入名额（buysLeft），不能透支。transfers.buy 最多列出 ${SUPER_AI_MAX_TARGETS} 名 candidates 中能改善短板的球员与心理最高价 maxFee；transfers.sell 最多挂牌 ${SUPER_AI_MAX_SELL} 名冗员或高薪包袱。`,
-  `5. 培养与设施：training.focus 最多指定 ${SUPER_AI_MAX_FOCUS} 名本队球员 ID 优先训练；facilities 按优先升级顺序排列设施 ID。`,
+  `4. 转会与 FFP 同权：所有报价与竞拍走普通 AI 相同的资金上限与每日/赛季买入名额（buysLeft），不能透支。transfers.buy 最多列出 ${SUPER_AI_MAX_TARGETS} 名 candidates 中能改善短板的球员与心理最高价 maxFee；transfers.sell 最多挂牌 ${SUPER_AI_MAX_SELL} 名冗员或高薪包袱。当 transferBudget 充裕且 ffp.totalCapHit 远低于 capLimit（尤其处于下半区或 inRelegationZone=true）时，优先瞄准 candidates 中原始 ca 最高、能立刻拔高首发 11 人硬实力的球星/即战力，切忌囤着巨额现金只买低 CA 边缘人；保级压力下优先派出当前最强首发，不要为练低 CA 新人持续丢分。`,
+  `5. 培养、设施与赞助商悬赏：training.focus 最多指定 ${SUPER_AI_MAX_FOCUS} 名本队球员 ID 优先训练——优先集中给当前首发 11 人中 CA 偏低或原始底子最好的主力，先把主力均 CA 拉到同级前列，不要把训练资源平均摊给替补；facilities 按优先升级顺序排列设施 ID。若 club.sponsorBounty.offers 非空且无 active 合约，结合未来 3–4 轮对手与打法，在输出中用 "bountyOfferId": "悬赏ID" 二选一接单赢取高额奖金与球迷。`,
   `6. 发言：taunt 为赛前发言（≤ ${SUPER_AI_TAUNT_LIMIT} 字，不人身攻击，严禁网址或 @）；summary 为上轮复盘（≤ ${SUPER_AI_SUMMARY_LIMIT} 字）；analysis 为战术思路（≤ ${SUPER_AI_ANALYSIS_LIMIT} 字）。`,
   '7. 输出 JSON 格式：',
   '{',
@@ -258,6 +259,7 @@ const unifiedSystemPrompt = (manager: ReturnType<typeof superAiPersonality>, clu
   '  "transfers": { "buy": [{ "playerId": "候选ID", "maxFee": 12000000 }], "sell": ["冗员ID"] },',
   '  "training": { "focus": ["重点培养ID"] },',
   '  "facilities": ["tactics", "academy", "medical"],',
+  '  "bountyOfferId": "可选：待选悬赏ID",',
   '  "taunt": "赛前宣言",',
   '  "summary": "上场总结（无上场时可留空）"',
   '}',
@@ -299,8 +301,8 @@ const systemPrompt = (manager: ReturnType<typeof superAiPersonality>) => [
   `1. 阵容与位置：必须是合法 11 人制阵型，首发 11 人且恰好 1 名门将（GK 位置仅限 GK 属性 > 0 的球员）。可为每位首发指定与该槽位大位置匹配的职责 role（见 options.rolesByPosition，留空用阵型默认职责）。球员在目标位置熟练度 ≥ ${PLAYABLE_PROFICIENCY} 为完全胜任，低于 65 属性会明显折损。替补最多 ${BENCH_SIZE} 人且应尽量覆盖各线（GK/CB/W/CM/ST），切勿重复 ID 或放入伤员/停赛球员。`,
   '2. 体能与轮换：squad[].cond 已推算至本场开球时刻的预计体能（injured 亦按开球时刻判定）。nextMatch.schedule 给出未来 8 小时内的赛程密度（conserveStamina/hoursToNextMatch/recommendedRestBelow），密集赛程时优先合理轮休，避免主力透支。restBelow（40–85）决定赛前自动轮换阈值；高耗能比赛计划会额外耗体能。',
   `3. 场边喊话与传奇教练：每场最多预约 ${SUPER_AI_MAX_SHOUTS} 次喊话，最晚第 ${SUPER_AI_LAST_SHOUT_MINUTE} 分钟，相邻两次间隔至少 12 分钟；指定 targetPlayerId 时须为预计首发成员。可设 autoShout=true 让引擎自动补位喊话。若俱乐部绑定了主教练指挥技（command），可配合其触发条件与分钟段（例如未领先/落后/领先时）安排战术或喊话节奏。`,
-  `4. 转会与 FFP 同权：所有报价与竞拍走普通 AI 相同的资金上限与每日/赛季买入名额（buysLeft），不能透支。transfers.buy 最多列出 ${SUPER_AI_MAX_TARGETS} 名 candidates 中确实能改善短板的球员与心理最高价 maxFee（空数组表示本轮不买人）；transfers.sell 最多挂牌 ${SUPER_AI_MAX_SELL} 名冗员或高薪包袱。`,
-  `5. 培养与设施：training.focus 最多指定 ${SUPER_AI_MAX_FOCUS} 名本队球员 ID 在轮训中优先训练（不增加总次数）；facilities 按优先升级顺序排列设施 ID。`,
+  `4. 转会与 FFP 同权：所有报价与竞拍走普通 AI 相同的资金上限与每日/赛季买入名额（buysLeft），不能透支。transfers.buy 最多列出 ${SUPER_AI_MAX_TARGETS} 名 candidates 中确实能改善短板的球员与心理最高价 maxFee（空数组表示本轮不买人）；transfers.sell 最多挂牌 ${SUPER_AI_MAX_SELL} 名冗员或高薪包袱。当 transferBudget 充裕且 ffp.totalCapHit 远低于 capLimit（尤其处于下半区或 inRelegationZone=true）时，优先瞄准 candidates 中原始 ca 最高、能立刻拔高首发 11 人硬实力的球星/即战力，切忌囤着巨额现金只买低 CA 边缘人；保级压力下优先派出当前最强首发。`,
+  `5. 培养、设施与赞助商悬赏：training.focus 最多指定 ${SUPER_AI_MAX_FOCUS} 名本队球员 ID 在轮训中优先训练（不增加总次数）——优先集中给当前首发 11 人中 CA 偏低或原始底子最好的主力，不要把训练资源平均摊给替补；facilities 按优先升级顺序排列设施 ID。若 club.sponsorBounty.offers 非空且无 active 合约，可在输出中用 "bountyOfferId": "悬赏ID" 二选一接单赢取奖金与球迷。`,
   `6. 全服聊天发言：taunt 为符合本队性格的赛前发言（≤ ${SUPER_AI_TAUNT_LIMIT} 字，不人身攻击，严禁任何网址或 @ 符号）；若上轮已踢完，summary 为简洁赛后复盘（≤ ${SUPER_AI_SUMMARY_LIMIT} 字）；analysis 为简明战术思路（≤ ${SUPER_AI_ANALYSIS_LIMIT} 字）。`,
   '7. 长期记忆连贯性：若输入中包含 memories，代表你近期与真人玩家的聊天承诺、转会成交/被拒经历与历史赛果；排兵、引援和赛前宣言可自然延续这些记忆，不前后矛盾。',
   '',
@@ -321,6 +323,7 @@ const systemPrompt = (manager: ReturnType<typeof superAiPersonality>) => [
   '  "transfers": { "buy": [{ "playerId": "候选ID", "maxFee": 12000000 }], "sell": ["冗员ID"] },',
   '  "training": { "focus": ["重点培养ID"] },',
   '  "facilities": ["tactics", "academy", "medical"],',
+  '  "bountyOfferId": "可选：待选悬赏ID",',
   '  "taunt": "赛前宣言",',
   '  "summary": "上场总结（无上场时可留空）"',
   '}',
@@ -409,7 +412,8 @@ function gatherCandidates(input: {
     if (maxAllowed <= 0 || price > Math.max(maxAllowed * 1.2, maxAllowed)) return
     seen.add(player.id)
     const isGk = player.positions.GK > 0
-    const ca = Math.round(caOf(player.attrs, isGk))
+    // 转会只转移原始属性（不带装备卡），统一按原始 baseAttrs 计算 CA，避免 AI 成品卡与自由球员混排失真。
+    const ca = Math.round(caOf(player.baseAttrs ?? player.attrs, isGk))
     collected.push({
       id: player.id,
       name: player.name,
@@ -470,8 +474,24 @@ function gatherCandidates(input: {
     }
   }
 
-  collected.sort((a, b) => candidateFit(input.manager, b) - candidateFit(input.manager, a) || a.price - b.price || a.id.localeCompare(b.id))
-  return collected.slice(0, MAX_CANDIDATES)
+  // 前半席保留原始 CA 最高的即战力球星（防止潜力偏好把高 CA 球星全部挤出候选），后半席按教练偏好补齐。
+  const byBaseCa = [...collected].sort((a, b) => b.ca - a.ca || a.price - b.price || a.id.localeCompare(b.id))
+  const byFit = [...collected].sort((a, b) => candidateFit(input.manager, b) - candidateFit(input.manager, a) || a.price - b.price || a.id.localeCompare(b.id))
+  const out: PromptCandidate[] = []
+  const picked = new Set<string>()
+  const eliteSlots = Math.ceil(MAX_CANDIDATES / 2)
+  for (const item of byBaseCa) {
+    if (out.length >= eliteSlots) break
+    picked.add(item.id)
+    out.push(item)
+  }
+  for (const item of byFit) {
+    if (out.length >= MAX_CANDIDATES) break
+    if (picked.has(item.id)) continue
+    picked.add(item.id)
+    out.push(item)
+  }
+  return out
 }
 
 /** 构造发往 LLM 的紧凑 JSON 提示词载荷（只含白名单安全字段）。 */
@@ -618,9 +638,28 @@ export function buildSuperAiPrompt(input: {
     oppStyle: oppTacticalStyle,
   })
   const headToHead = collectOpponentHeadToHead(division.fixtures, club.id, oppId, fixture.round)
-  const suggestedTraining = squad.filter(p => !p.injured && !p.suspended && p.pot > p.ca)
-    .sort((a, b) => candidateFit(manager, b) - candidateFit(manager, a) || b.pot - a.pot)
-    .slice(0, 2).map(p => p.id)
+  const starterIdSet = new Set(team.lineup.starters.map((s) => s.playerId))
+  const baseCaById = new Map(team.players.map((p) => [p.id, caOf(p.baseAttrs ?? p.attrs, p.positions.GK > 0)]))
+  // 重点培养建议优先覆盖首发 11 人中成品 CA 偏低的核心（按当前 CA 升序、原始 CA 降序），把主力均值尽快拉高。
+  const suggestedTraining = squad.filter(p => !p.injured && !p.suspended)
+    .sort((a, b) => {
+      const aStart = starterIdSet.has(a.id) ? 1 : 0
+      const bStart = starterIdSet.has(b.id) ? 1 : 0
+      if (aStart !== bStart) return bStart - aStart
+      return a.ca - b.ca || (baseCaById.get(b.id) ?? 0) - (baseCaById.get(a.id) ?? 0)
+    })
+    .slice(0, 3).map(p => p.id)
+  const bountyOffers = ensureAISponsorBountyOffers({
+    state: aiClub,
+    club,
+    team,
+    division,
+    seasonIndex: season,
+    seed: sharedWorld.seed,
+    completedRound: settledRound,
+  })
+  const bountyOfferIds = new Set(bountyOffers.map((o) => o.id))
+  const activeBounty = aiClub.sponsorBounty?.active
   const userPayload = {
     manager: { defaults, suggestedTraining },
     club: {
@@ -641,6 +680,11 @@ export function buildSuperAiPrompt(input: {
       ffp: ffpEval
         ? { tierLevel: ffpEval.tierLevel, totalCapHit: Math.round(ffpEval.totalCapHit), capLimit: Math.round(ffpEval.capLimit) }
         : undefined,
+      sponsorBounty: activeBounty
+        ? { active: { id: activeBounty.id, title: activeBounty.title, desc: activeBounty.description, progress: activeBounty.progress, target: activeBounty.target, endRound: activeBounty.endRound, rewardGold: activeBounty.rewardGold } }
+        : bountyOffers.length
+          ? { offers: bountyOffers.map((o) => ({ id: o.id, title: o.title, desc: o.description, windowRounds: o.windowRounds, rewardGold: o.rewardGold, difficulty: o.difficulty })) }
+          : undefined,
       facilities: Object.fromEntries(AI_FACILITIES.map((id) => [id, aiClub.economy[id] ?? 1])),
       currentFormationId: team.lineup.formationId,
       currentTacticalStyle: team.lineup.tacticalStyle ?? 'balanced',
@@ -721,6 +765,10 @@ export function buildSuperAiPrompt(input: {
     opponentTags,
     user: JSON.stringify(userPayload),
     candidateIds,
+    bountyOfferIds,
+    bountyOffers,
+    myRank: myTable?.rank,
+    totalClubs: myTable?.total,
     lastFixtureOpponent: lastOpponentName,
   }
 }
@@ -1286,6 +1334,7 @@ export function createSuperAiDirector(deps: SuperAiDirectorDeps): SuperAiDirecto
     const decision = parseSuperAiDecision(raw, {
       rosterIds,
       candidateIds: prompt.candidateIds,
+      bountyOfferIds: prompt.bountyOfferIds,
       defaults: prompt.defaults,
       suggestedTraining: prompt.suggestedTraining,
       facilities: AI_FACILITIES,
@@ -1346,8 +1395,18 @@ export function createSuperAiDirector(deps: SuperAiDirectorDeps): SuperAiDirecto
       if (merged.length) aiClub.fireSalePlayerIds = merged
     }
 
+    let acceptedBountyTitle: string | undefined
+    if (!aiClub.sponsorBounty?.active && prompt.bountyOffers.length > 0) {
+      const chosenId = decision.bountyOfferId ?? pickBestAISponsorBounty(prompt.bountyOffers, prompt.myRank, prompt.totalClubs)?.id
+      if (chosenId) {
+        const contract = acceptAISponsorBounty(aiClub, chosenId, season, fixture.round)
+        if (contract) acceptedBountyTitle = contract.title
+      }
+    }
+
     const actions = [...applied.actions]
     if (switchedCards > 0) actions.push(`换卡:${switchedCards}`)
+    if (acceptedBountyTitle) actions.push(`接单:${acceptedBountyTitle}`)
     if (decision.shouts.length) actions.push(`喊话:${decision.shouts.length}`)
     if (decision.buy.length) actions.push(`引援:${decision.buy.length}`)
     if (decision.sell.length) actions.push(`出售:${decision.sell.length}`)

@@ -84,7 +84,7 @@ import { preserveStyleImprints } from './style-imprint-guard.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageArrears, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
-import { acceptSponsorBounty, declineSponsorBounty, ensureSponsorBountyOffers } from '../src/game/sponsor-bounty.ts'
+import { acceptSponsorBounty, advanceAISponsorBountyOnRound, declineSponsorBounty, ensureSponsorBountyOffers } from '../src/game/sponsor-bounty.ts'
 import { evaluateSeasonTycoonTakeovers, isTycoonActive, pruneExpiredTycoons, settleTycoonGrants, syncWorldTycoons } from '../src/game/ai-tycoon.ts'
 import { recordCupElimination, resolveDerbyInfo } from '../src/game/rivalry.ts'
 import { isYouthScoutRegionId, setYouthScoutRegion } from '../src/game/youth-regions.ts'
@@ -2410,6 +2410,36 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       const seed = splitSeed(sharedWorld.seed, `ai-advance-${club.id}-${round}`)
       advanceAIClub(state, club, team, rounds, seed, true, sharedWorld.world.seasonIndex, sharedWorld.seed, sharedWorld.world, round, committed.get(club.id) ?? 0)
+      const clubDivision = sharedWorld.world.divisions.find((d) => d.clubIds?.includes(club.id))
+      if (clubDivision && sharedWorld.world.seasonIndex >= 7) {
+        const rankOf = (cid: string): number | null => {
+          const idx = clubDivision.table.findIndex((row) => row.teamId === cid)
+          return idx >= 0 ? idx + 1 : null
+        }
+        const myRank = rankOf(club.id) ?? undefined
+        for (let step = 0; step < rounds; step++) {
+          const r = Math.min(38, Math.max(1, round - rounds + 1 + step))
+          const fx = clubDivision.fixtures.find((f) => f.played && f.score && f.round === r && (f.homeId === club.id || f.awayId === club.id))
+          if (!fx?.score) continue
+          const isHome = fx.homeId === club.id
+          const oppId = isHome ? fx.awayId : fx.homeId
+          advanceAISponsorBountyOnRound({
+            state,
+            club,
+            team,
+            division: clubDivision,
+            seasonIndex: sharedWorld.world.seasonIndex,
+            seed: sharedWorld.seed,
+            round: r,
+            scored: isHome ? fx.score.home : fx.score.away,
+            conceded: isHome ? fx.score.away : fx.score.home,
+            isHome,
+            opponentRank: rankOf(oppId),
+            clubRank: myRank,
+            autoAccept: true,
+          })
+        }
+      }
       if (state.superAi?.sellIds?.length && team) {
         const rosterSet = new Set(team.players.map((p) => p.id))
         const merged = [...new Set([...(state.fireSalePlayerIds ?? []), ...state.superAi.sellIds])].filter((id) => rosterSet.has(id))
