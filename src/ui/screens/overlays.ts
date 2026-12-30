@@ -50,7 +50,8 @@ import { renderStyleImprintPicker, styleImprintSummary } from '../style-imprint-
 import { playerBackJersey } from '../kit-showcase.ts'
 import { hasPendingSatisfactionAttention, renderSatisfactionPanel } from '../satisfaction-view.ts'
 import { fmRich } from '../fm-text.ts'
-import { latestTalentHiddenDeltas, renderTalentGrantHistory, renderTalentWatchLine } from '../talent-view.ts'
+import { latestTalentHiddenDeltas, renderChiefScoutBriefing, renderDirectorMarketWatchLine, renderTalentGrantHistory, renderTalentWatchLine } from '../talent-view.ts'
+import { resolveChiefScoutIntel } from '../../game/chief-scout-intel.ts'
 
 const HIDDEN_GRADE_TONE: Record<HiddenCeilingGrade, string> = {
   ordinary: 'dim',
@@ -259,7 +260,11 @@ export function renderDetailOverlay(): string {
   const player = transferPreview ? untrainedPlayer(source) : source
   const transferClub = transferPreview && isBuyTab ? aiTransferOffers({ ...game, aiTeams: worldTransferTeams(game) }).find(item => item.player.id === player.id)?.team.id : undefined
   const showsScoutControls = !owned && ui.screen === 'transfer' && (ui.transferTab === 'free' || Boolean(transferClub))
+  const scoutIntel = resolveChiefScoutIntel(game)
   const watchHtml = showsScoutControls ? '' : renderTalentWatchLine(player)
+  const directorWatchHtml = !owned && scoutIntel?.marketWatchIds.includes(player.id)
+    ? renderDirectorMarketWatchLine(true, scoutIntel.stars)
+    : ''
   const gk = player.positions.GK > 0
   const youthMember = ui.screen === 'youth' ? [...(game.youth?.members ?? []), ...(game.youth?.intake.candidates ?? [])].find(m => m.player.id === player.id) : undefined
   const detailOwned = owned && !youthMember
@@ -272,6 +277,7 @@ export function renderDetailOverlay(): string {
       <h1 class="profile-name-row">${esc(player.name)}${loanBadge(player)}${inCampYouth ? `<button type="button" class="youth-rename-btn" data-action="youth-rename" data-player="${esc(player.id)}" title="修改球员名字" aria-label="修改${esc(player.name)}的名字">${icon('edit', 14)}</button>` : ''}${youthBadge(player)}${playerNotForSale ? ` ${tag('非卖品', 'gold')}` : ''}${retiringThisSeason ? ` ${tag('本季末退役', 'bad')}` : ''} <small>${esc(player.enName)}</small></h1>
       <p class="muted">球员详情 · ${[countryLabel(player), player.era === 'random' ? '' : player.era, gk ? '门将' : '外场'].filter(Boolean).map(esc).join(' · ')}</p>
       ${watchHtml}
+      ${directorWatchHtml}
     </div></div>
     ${jersey ? `<div class="kit-show-profile-side">${jersey}${caBlock}</div>` : caBlock}
   </header>`
@@ -388,6 +394,7 @@ export function renderDetailOverlay(): string {
           </section>
         </div>
         ${detailOwned && !isYouthTrainee(player) ? renderOwnAnalyticsPanel(player) : ''}
+        ${detailOwned && !isYouthTrainee(player) ? renderChiefScoutBriefing(scoutIntel?.briefings[player.id]) : ''}
         ${renderTalentGrantHistory(player, { canSeeExactHiddenDelta: owned })}
         ${owned && player.history?.length ? `<section class="profile-history"><h3>${worn ? `${esc(cardName(worn))}的培养记录` : '培养记录'}</h3><div class="log compact">${player.history.slice(-8).reverse().map((entry) => `<div class="log-row"><div class="log-head"><b>${esc(entry.title)}</b></div><p>${esc(trainingLogText(entry, gk))}</p></div>`).join('')}</div></section>` : ''}
       </div>

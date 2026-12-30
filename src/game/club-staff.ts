@@ -131,8 +131,18 @@ export const STAFF_ROLE_META: Readonly<Record<StaffRoleId, StaffRoleMeta>> = {
   chief_scout: {
     id: 'chief_scout',
     title: '球探总监',
-    shortDesc: '缩短球探考察耗时，提升高潜识别精度',
-    effectLabel: (stars) => `考察耗时 -${Math.round(SCOUT_TIME_CUT_BY_STARS[stars] * 100)}% · 识别精度 +${Math.round(SCOUT_PRECISION_IMPROVE_BY_STARS[stars] * 100)}%`,
+    shortDesc: '缩短考察耗时、提升精度，并按星级提供队内小妖潜能评估与 3★+ 自由市场总监私推',
+    effectLabel: (stars) => {
+      const base = `考察耗时 -${Math.round(SCOUT_TIME_CUT_BY_STARS[stars] * 100)}% · 识别精度 +${Math.round(SCOUT_PRECISION_IMPROVE_BY_STARS[stars] * 100)}%`
+      const talentPerk = stars >= 5
+        ? '突破课题详解 + 市场高准私推'
+        : stars === 4
+          ? '历练窗口评估 + 市场私推'
+          : stars === 3
+            ? '队内突破方向 + 市场私推'
+            : '队内新秀潜能风向'
+      return `${base} · ${talentPerk}`
+    },
   },
   physio_director: {
     id: 'physio_director',
@@ -380,6 +390,11 @@ export function staffSellPriceMultiplier(game: Pick<GameState, 'staff' | 'season
 /** Current assistant level, or zero if inactive. */
 export function staffAssistantStars(game: Pick<GameState, 'staff' | 'season' | 'world'>): number {
   return activeStaffOf(game, 'assistant_coach')?.stars ?? 0
+}
+
+/** Current active chief scout stars (0..5). */
+export function staffChiefScoutStars(game: Pick<GameState, 'staff' | 'season' | 'world'>): number {
+  return activeStaffOf(game, 'chief_scout')?.stars ?? 0
 }
 
 /**

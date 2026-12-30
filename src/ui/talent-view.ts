@@ -1,5 +1,6 @@
 import { ALL_ATTRIBUTES, POSITIONS, type AttrKey, type DetailedPosition, type DetailedPositionTable, type Player, type Position, type PositionTable } from '../game/types.ts'
 import type { TalentGrant } from '../game/talent-types.ts'
+import type { ChiefScoutTalentBriefing } from '../game/chief-scout-intel.ts'
 import { mainDetailedPosition } from '../game/detailed-positions.ts'
 import { attrLabel, esc } from './format.ts'
 
@@ -71,6 +72,50 @@ export function renderTalentWatchLine(subject: TalentWatchSubject | undefined | 
   if (!comment) return ''
   if (options.compact) return '<span class="talent-watch talent-watch-compact talent-watch-badge">★ 值得跟踪</span>'
   return `<div class="talent-watch talent-watch-full" role="note"><span class="talent-watch-star" aria-hidden="true">★</span><span>${esc(comment)}</span></div>`
+}
+
+export function renderDirectorMarketWatchLine(recommended: boolean, stars: number): string {
+  if (!recommended || stars < 3) return ''
+  return `<div class="director-watch-full" role="note"><span class="director-watch-gem" aria-hidden="true">◆</span><span><b>球探总监私推（${stars}★）</b>· 总监结合球探网建议重点留意这名适龄新秀的成长潜质（仅本俱乐部可见，非必中保证）</span></div>`
+}
+
+export function renderChiefScoutBriefing(briefing: ChiefScoutTalentBriefing | undefined | null): string {
+  if (!briefing) return ''
+  const starText = '★'.repeat(briefing.stars)
+  const statusPill = briefing.status === 'promising'
+    ? '<span class="csb-pill is-promising">潜能追踪</span>'
+    : briefing.status === 'observing'
+      ? '<span class="csb-pill is-observing">样本观察中</span>'
+      : '<span class="csb-pill is-clear">空间明晰</span>'
+  const details: string[] = []
+  if (briefing.status === 'observing') {
+    const pct = Math.max(0, Math.min(100, Math.round((briefing.observedMinutes / Math.max(1, briefing.requiredObservationMinutes)) * 100)))
+    details.push(`<div class="csb-row"><span class="csb-k">正式赛观察样本</span><span class="csb-v"><b>${briefing.observedMinutes} / ${briefing.requiredObservationMinutes}</b> 分钟（${pct}%）</span></div>`)
+  } else if (briefing.status === 'promising') {
+    if (briefing.directionLabel) {
+      details.push(`<div class="csb-row"><span class="csb-k">突破方向（3★）</span><span class="csb-v"><b class="csb-dir">${esc(briefing.directionLabel)}</b> · ${esc(briefing.directionHint ?? '')}</span></div>`)
+    }
+    if (briefing.ageWindowText) {
+      details.push(`<div class="csb-row"><span class="csb-k">年龄窗口（4★）</span><span class="csb-v">${esc(briefing.ageWindowText)}</span></div>`)
+    }
+    if (briefing.minutesBandText) {
+      details.push(`<div class="csb-row"><span class="csb-k">历练节奏（4★）</span><span class="csb-v"><b class="csb-band is-${briefing.minutesBand ?? 'early'}">${esc(briefing.minutesBandLabel ?? '')}</b> · ${esc(briefing.minutesBandText)}</span></div>`)
+    }
+    if (briefing.specificTask) {
+      const minText = briefing.minutesProgress
+        ? `（累计正式赛 ${briefing.minutesProgress.current} / ${briefing.minutesProgress.required} 分钟${briefing.minutesProgress.met ? ' · 已达标' : ''}）`
+        : ''
+      details.push(`<div class="csb-row is-task"><span class="csb-k">突破课题（5★）</span><span class="csb-v"><b>${esc(briefing.specificTask)}</b>${briefing.taskProgress ? ` · ${esc(briefing.taskProgress)}` : ''}${esc(minText)}</span></div>`)
+    }
+  }
+  return `<section class="profile-history chief-scout-briefing is-${briefing.status}" data-chief-scout-briefing>
+    <div class="csb-head">
+      <h3>球探总监潜能评估 <span class="csb-stars" aria-label="${briefing.stars} 星">${starText}</span></h3>
+      ${statusPill}
+    </div>
+    <p class="csb-headline"><b>${esc(briefing.headline)}</b> — ${esc(briefing.summary)}</p>
+    ${details.length ? `<div class="csb-rows">${details.join('')}</div>` : ''}
+  </section>`
 }
 
 function validGrants(grants: readonly TalentGrant[] | undefined): TalentGrant[] {

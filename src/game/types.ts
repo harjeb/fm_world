@@ -2208,6 +2208,8 @@ export type AchievementState = {
 export type GameState = {
   /** Offline only. Online assignments live exclusively on SharedWorld. */
   localTalents?: import('./talents.ts').TalentLedger
+  /** 球探总监小妖潜能情报投影（仅运行时按星级派生，联机由服务端下发并在存档提交时剥离）。 */
+  chiefScoutIntel?: import('./chief-scout-intel.ts').ChiefScoutIntel
   talentNews?: { id: string; name: string; player: string; at: number }[]
   youthEliteGuidanceTickets?: number
   youthRefreshTickets?: number

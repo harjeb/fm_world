@@ -30,7 +30,7 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 
 ### 球员与阵容
 
-- `get_player` — 查看球员详情，含风格烙印与可选路线（`styleImprint` / `eligibleStyleImprints`）、满意度与可沟通选项（`satisfactionDetail`）、运动科学实验室上限报告（`analyticsCeilings`）及培养历史；隐藏属性当前值不返回。
+- `get_player` — 查看球员详情，含风格烙印与可选路线（`styleImprint` / `eligibleStyleImprints`）、满意度与可沟通选项（`satisfactionDetail`）、运动科学实验室上限报告（`analyticsCeilings`）、**球探总监潜能观察简报**（`chiefScoutBriefing`，雇佣在职球探总监后对本队 ≤24 岁年轻球员展示；需累计公开正式赛 ≥ 270 分钟防秒验，按 1–2★ 风向标 / 3★ 突破方向 / 4★ 年龄窗口与历练节奏 / 5★ 单条突破课题与进度逐档解锁，不泄露总条数或未觉醒奖励数值；3★+ 总监同时会在 `market.freeAgents[].player.directorWatch` 提供仅本账号可见的高信噪比自由市场私推标记）及培养历史；隐藏属性当前值不返回。
   - `playerId`
 
 - `select_style_imprint` — **S5 球员风格烙印（21 条实战经验进化路线）**：第 5 赛季起为本队正式球员选定或更换一条风格烙印（对应位置熟练度须 ≥ 85，可选列表见 `roster[].eligibleStyleImprints` 与 `state.styleImprints`）。

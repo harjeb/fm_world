@@ -30,6 +30,7 @@ function restorePublicFields(player: Player, original?: Player): void {
 
 export function preserveTalents(previous: GameState, incoming: GameState): void {
   delete incoming.localTalents
+  delete incoming.chiefScoutIntel
   incoming.talentNews = previous.talentNews
   const originals = new Map([...previous.freeStars, ...previous.roster].map(p => [p.id, p]))
   for (const p of [...incoming.roster, ...(incoming.freeStars ?? []), ...(incoming.market?.listings.map(l => l.player) ?? [])]) {

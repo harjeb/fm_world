@@ -247,6 +247,7 @@ import {
   setYouthScoutRegion,
   youthRegionSwitchCost,
 } from '../src/game/youth-regions.ts'
+import { resolveChiefScoutIntel, type ChiefScoutIntel } from '../src/game/chief-scout-intel.ts'
 import {
   CLUB_STAFF_MIN_SEASON,
   STAFF_ROLE_META,
@@ -259,6 +260,7 @@ import {
   renewClubStaff,
   staffAwayComposureBonus,
   staffBuyPriceMultiplier,
+  staffChiefScoutStars,
   staffInjuryDurationMultiplier,
   staffInjuryRiskMultiplier,
   staffScoutPrecisionMultiplier,
@@ -446,6 +448,8 @@ export type AgentOptions = {
   resolveScoutPlayer?: ScoutPlayerResolver
   /** 联机时领先竞拍占用的资金，用于校验董事会滑块下限与档位下调。 */
   committedAuctions?: () => number
+  /** 联机时由服务端权威计算的球探总监小妖潜能情报投影。 */
+  chiefScoutIntel?: () => ChiefScoutIntel | undefined
   clubId?: () => string | undefined
   accountId?: string
   teamsById?: () => Record<string, AITeam> | undefined
@@ -871,9 +875,10 @@ function economyView(game: GameState, now = Date.now()) {
   }
 }
 
-function playerDetailView(player: GameState['roster'][number], game: GameState, now: number) {
+function playerDetailView(player: GameState['roster'][number], game: GameState, now: number, intel?: ChiefScoutIntel) {
   return {
     ...playerView(player, game, now, true),
+    chiefScoutBriefing: intel?.briefings[player.id] ?? null,
     autoTraining: autoTrainingView(game, player.id),
     analyticsCeilings: ownPlayerAnalyticsReport(game, player),
     satisfactionDetail: satisfactionFullView(game, player.id),
@@ -1177,6 +1182,7 @@ function clubStaffView(game: GameState) {
     })),
     activeBonuses: {
       awayComposureBonus: staffAwayComposureBonus(game),
+      chiefScoutStars: staffChiefScoutStars(game),
       scoutingTimeMultiplier: staffScoutingTimeMultiplier(game),
       scoutPrecisionMultiplier: staffScoutPrecisionMultiplier(game),
       injuryDurationMultiplier: staffInjuryDurationMultiplier(game),
@@ -1655,6 +1661,8 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     }
   })
   const lineupCheck = validateLineup(game.roster, game.lineup)
+  const scoutIntel = options.chiefScoutIntel ? options.chiefScoutIntel() : resolveChiefScoutIntel(game)
+  const directorWatchSet = new Set(scoutIntel?.marketWatchIds ?? [])
   const slots = lineupSlots(game.roster, game.lineup)
   return {
     club: { name: game.clubName, seed: game.seed, version: game.version },
@@ -1852,7 +1860,13 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
         status: terms.status, ageBand: terms.ageBand, minutesShare: Math.round(terms.minutesShare * 100) / 100, requiredPremium: terms.requiredPremium,
         ...(swapOnly ? { swapOnly: true } : {}),
       })),
-      freeAgents: game.freeStars.map((player) => ({ player: playerView(untrainedPlayer(player), game, now), price: bestMarketValue(game, player) })),
+      freeAgents: game.freeStars.map((player) => {
+        const pView = playerView(untrainedPlayer(player), game, now)
+        return {
+          player: directorWatchSet.has(player.id) ? { ...pView, directorWatch: true } : pView,
+          price: bestMarketValue(game, player),
+        }
+      }),
       listings: (game.market?.listings ?? []).map(({ player, price }) => ({ player: playerView(untrainedPlayer(player), game, now), price })),
     },
     // AI 俱乐部发来的报价：pending 的要在 expiresAt 前用 respond_offer 回复，过期算拒绝；仅超高价（轮换/替补 ≥ 1.6 倍，主力 ≥ 1.8 倍）被拒球员会短暂不满 4 小时（精力恢复降至 50%）。
@@ -1912,7 +1926,10 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
         playersWithConcerns,
       }
     })(),
-    roster: game.roster.map((player) => playerView(player, game, now, true)),
+    roster: game.roster.map((player) => ({
+      ...playerView(player, game, now, true),
+      ...(scoutIntel?.briefings[player.id] ? { chiefScoutBriefing: scoutIntel.briefings[player.id] } : {}),
+    })),
     lineup: game.lineup,
     autoSubs: game.autoSubs ?? emptyAutoSubs(),
     autoSubErrors: validateAutoSubPlan(game.roster, game.lineup, game.autoSubs ?? emptyAutoSubs()),
@@ -2540,7 +2557,8 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     case 'youth_action': return applyYouthAction(game, body.youth, now)
     case 'get_player': {
       const player = game.roster.find((item) => item.id === text(body.playerId))
-      return player ? { ok: true, result: playerDetailView(player, game, now) } : { ok: false, error: '球员不存在' }
+      const intel = options.chiefScoutIntel ? options.chiefScoutIntel() : resolveChiefScoutIntel(game)
+      return player ? { ok: true, result: playerDetailView(player, game, now, intel) } : { ok: false, error: '球员不存在' }
     }
     case 'get_world_club': {
       const clubId = text(body.clubId || body.teamId)

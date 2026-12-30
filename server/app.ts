@@ -89,6 +89,7 @@ import { evaluateSeasonTycoonTakeovers, isTycoonActive, pruneExpiredTycoons, set
 import { recordCupElimination, resolveDerbyInfo } from '../src/game/rivalry.ts'
 import { isYouthScoutRegionId, setYouthScoutRegion } from '../src/game/youth-regions.ts'
 import { dismissClubStaff, ensureStaffMarket, hireClubStaff, isStaffRoleId, renewClubStaff, staffAwayComposureBonus, staffInjuryDurationMultiplier, staffInjuryRiskMultiplier } from '../src/game/club-staff.ts'
+import { buildChiefScoutIntel } from '../src/game/chief-scout-intel.ts'
 import { conditioningRecoveryMultiplier, isPositionFacilityId, positionComplexSnapshot, settlePositionComplex, startPositionWingUpgrade, unlockPositionBuilder } from '../src/game/position-complex.ts'
 import { rosterWageBill } from '../src/game/wages.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, evaluateClubFfp, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
@@ -5621,6 +5622,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return projected
   }
 
+  function chiefScoutIntelFor(account: Account) {
+    return buildChiefScoutIntel(account.game, {
+      ledger: sharedWorld.talentLedger,
+      marketPool: market.pool,
+      appearances: sharedWorld.matchBook?.appearances,
+      viewerSalt: `${account.id}:${sharedWorld.seed}`,
+    })
+  }
+
   function projectGame(account: Account, options: boolean | ProjectOptions = false): GameState {
     const lazyCup = typeof options === 'boolean' ? options : options.lazyCup === true
     const slim = typeof options === 'boolean' ? false : options.slim === true
@@ -5638,6 +5648,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     delete publicTrainingGame.trainingStarts
     delete publicTrainingGame.completedTrainingRounds
     delete game.localTalents
+    const scoutIntel = chiefScoutIntelFor(account)
+    if (scoutIntel) game.chiefScoutIntel = scoutIntel
+    else delete game.chiefScoutIntel
     if (game.freeStars?.some(p => p.talentGrants?.length)) game.freeStars = game.freeStars.map(publicTalentPlayer)
     delete game.coachBond
     // Pending reports are deliberately incomplete on the wire, although GameState's
@@ -6880,10 +6893,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   function withSharedMarket<T extends { market: { freeAgents: unknown[] } }>(view: T, account: Account): T {
     const anchor = { world: account.game.world, createdAt: account.game.createdAt }
     const onAuctionNow = (id: string) => market.auctions.some((item) => item.playerId === id)
+    const directorWatchSet = new Set(chiefScoutIntelFor(account)?.marketWatchIds ?? [])
     view.market.freeAgents = market.pool.filter((player) => onAuctionNow(player.id) || sharedAvailable(player, now())).map((player) => {
       const auction = market.auctions.find((item) => item.playerId === player.id)
+      const pView = playerView(untrainedPlayer(player), account.game, now())
       return {
-        player: playerView(untrainedPlayer(player), account.game, now()),
+        player: directorWatchSet.has(player.id) ? { ...pView, directorWatch: true } : pView,
         price: minimumBid(player, auction, valuationSeasonOf(account.game)),
       }
     })
@@ -7372,6 +7387,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ratingsById: () => boardRatingsByClubId(),
         resolveMatchRecord: (record) => hydrateAccountMatchRecord(agentAccount.id, record),
         resolveLiveMatchState: (live, base, t) => liveTraceMatchState(live, base, leagueMatchClock(live, t)),
+        chiefScoutIntel: () => chiefScoutIntelFor(agentAccount),
       }
       const agentState = () => {
         const live = !agentAccount.game.activeMatch ? liveMatchFor(agentAccount) : undefined
