@@ -44,6 +44,9 @@ export class PesEngine {
         offside: source.offside,
         noInjuries: source.noInjuries,
         environment: source.environment,
+        spec: source.pitchSpec,
+        rules: source.pesRules,
+        brawlMeta: source.brawlMeta,
       })
   }
 

@@ -17,6 +17,7 @@ import { ensureShop } from '../shop.ts'
 import type { AITeam, Fixture, GameState, SeasonState, TierId, WorldState } from '../types.ts'
 
 export const MATCH_PREDICTION_MIN_SEASON = 7
+export const MATCH_PREDICTION_MAX_SEASON = 7
 
 export type PredictionSlotId = 'day' | 'night'
 export type MatchPredictionOutcome = 'home' | 'draw' | 'away'
@@ -207,7 +208,8 @@ export interface PredictionLeaderboardSnapshot {
 }
 
 export function isMatchPredictionUnlocked(seasonIndex = 1): boolean {
-  return Math.floor(seasonIndex) >= MATCH_PREDICTION_MIN_SEASON
+  const s = Math.floor(seasonIndex)
+  return s >= MATCH_PREDICTION_MIN_SEASON && s <= MATCH_PREDICTION_MAX_SEASON
 }
 
 export function beijingDateKey(at: number): string {

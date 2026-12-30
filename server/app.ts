@@ -76,6 +76,7 @@ import { DAY_MS, GAME_DAY_MS, kickoffAtForRound, postseasonStartAt, roundsKicked
 import { S4_YOUTH_COMPENSATION_SEASON, grantS4YouthCompensation, isYouthTrainee, publicYouthOrigin, publicYouthScouting, recordYouthMatch, recoverLegacyPromotedYouthDevelopment, repairLegacyYouthAttributes, repairLegacyYouthPlayer, settleAIYouthGrowthForClub, settleYouth, observeYouthFacility, type YouthOriginSource } from '../src/game/youth.ts'
 import { applyYouthAction, clubPlayersForYouthNaming } from '../src/game/youth-actions.ts'
 import { applySeasonEventAction, isSeasonEventModeEnabled } from '../src/game/events/season-events.ts'
+import { sanitizeMutationBrawlState } from '../src/game/events/mutation-brawl.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
 import { awardStyleImprintXp, selectStyleImprint } from '../src/game/style-imprint.ts'
 import { activeClassicFixtures, applyClassicCupAction, CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON, CLASSIC_FINISH_REWARDS, classicEntryOf, classicTableOf, createClassicCup, projectClassicCup, type ClassicFinish } from '../src/game/events/classic-cup.ts'
@@ -5648,6 +5649,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     delete publicTrainingGame.trainingStarts
     delete publicTrainingGame.completedTrainingRounds
     delete game.localTalents
+    if (original.seasonEvents?.mutationBrawl) {
+      game.seasonEvents = {
+        ...original.seasonEvents,
+        mutationBrawl: sanitizeMutationBrawlState(original.seasonEvents.mutationBrawl),
+      }
+    }
     const scoutIntel = chiefScoutIntelFor(account)
     if (scoutIntel) game.chiefScoutIntel = scoutIntel
     else delete game.chiefScoutIntel
@@ -9986,7 +9993,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true)
         return
       }
-      if (body.action === 'draft_live_start') game.ui = { screen: 'match' }
+      if (body.action === 'draft_live_start' || body.action === 'brawl_live_start') game.ui = { screen: 'match' }
       // 异步幽灵防守战报回写（绝不扣防守方 MMR，仅记录防守拦截荣誉）
       const finishedPitchMatch = game.seasonEvents?.pitchCards?.activeMatch
       if (

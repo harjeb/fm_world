@@ -2379,6 +2379,7 @@ export class PesMatch {
     }
     const blocked = depth <= 0 || blockers > 0
     const keeper = opps.find((o) => o.role === 'GK')
+    const clearRange = this.rules.longShotBoost ? 36 * K : 28 * K
     return {
       distance,
       depth,
@@ -2386,7 +2387,7 @@ export class PesMatch {
       defenders,
       blockers,
       keeperDistance: keeper ? dist(p.pos, keeper.pos) : Infinity,
-      clear: distance <= 28 * K && angle >= 0.25 && !blocked,
+      clear: distance <= clearRange && angle >= 0.25 && !blocked,
     }
   }
 
@@ -2567,6 +2568,9 @@ export class PesMatch {
       }
       if (d <= 16.5 * K && (laneView.tackleUrgency > 0.45 || laneView.chaseUrgency > 0.55)) {
         difficulty *= 0.68
+      }
+      if (this.rules.longShotBoost && d > 16.5 * K) {
+        difficulty *= 0.45
       }
       return clamp01(this.rules.shotDecisionCaution) * clamp01(difficulty)
     }
@@ -4080,6 +4084,7 @@ export class PesMatch {
   }
 
   private isOffside(team: PesTeam, player: PesPlayer): boolean {
+    if (!this.rules.offside) return false
     if (player.role === 'GK') return false
     if (player.pos.x * team.dir < 0.1) return false
     const oppTeam = this.other(team)

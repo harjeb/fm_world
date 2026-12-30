@@ -17,6 +17,7 @@ import { applyConditionLoss, settleConditions, shiftConditionClock } from './con
 import { conditioningConditionLossScale, conditioningRecoveryMultiplier } from './position-complex.ts'
 import { settleYouth, recordYouthMatch, shiftYouthClock } from './youth.ts'
 import { settleCompletedLiveSwissMatch } from './events/draft-cup.ts'
+import { BRAWL_LIVE_CUP_ID, settleCompletedBrawlLiveMatch } from './events/mutation-brawl.ts'
 import { type MatchPlanId } from './pes/match-plan.ts'
 import { effectiveMatchConditionFactor } from './pes/tactical-plan.ts'
 import { expireOffers, localMarketClubs, pendingOffers, runLocalTransfers, withdrawCompetingAIOffers } from './transfers.ts'
@@ -1165,6 +1166,8 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
         record.score,
         tally.scorers,
       )
+    } else if (active.context.cupId === BRAWL_LIVE_CUP_ID) {
+      settleCompletedBrawlLiveMatch(game, record, now)
     } else {
       applyPveResult(game, record, active.context)
     }

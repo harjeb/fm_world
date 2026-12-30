@@ -6690,6 +6690,116 @@ document.addEventListener('click', async (event) => {
       render()
       return
     }
+    case 'brawl-start-period':
+    case 'brawl-choose-archetype':
+    case 'brawl-pick-ringer':
+    case 'brawl-auto-recommend':
+    case 'brawl-sim-round':
+    case 'brawl-abandon-period':
+    case 'brawl-claim-book': {
+      let body: SeasonEventActionBody
+      let okMsg = '操作已完成。'
+      if (action === 'brawl-start-period') {
+        body = { action: 'brawl_start_period' }
+        okMsg = '新一期绿茵变异大乱斗已开启！先看首轮词条，再从 3 支荒诞流派队中选 1 支。'
+      } else if (action === 'brawl-choose-archetype') {
+        const archetypeId = actionEl.dataset.archetype as import('../game/events/mutation-brawl.ts').BrawlArchetypeId
+        body = { action: 'brawl_choose_archetype', archetypeId }
+        okMsg = '流派队已锁定！可以微调阵容或直接开战。'
+      } else if (action === 'brawl-pick-ringer') {
+        const templateId = actionEl.dataset.template ?? ''
+        body = { action: 'brawl_pick_ringer', templateId }
+        okMsg = '变异奇兵已入队！别忘了把它换上首发。'
+      } else if (action === 'brawl-auto-recommend') {
+        body = { action: 'brawl_set_lineup', autoRecommend: true }
+        okMsg = '已按本轮变异词条自动适配推荐阵型与战术风格。'
+      } else if (action === 'brawl-sim-round') {
+        body = { action: 'brawl_sim_round' }
+        okMsg = '本轮绿茵变异大乱斗已结算！'
+      } else if (action === 'brawl-abandon-period') {
+        if (!confirm('确认放弃当前未完赛的乱斗期次吗？（将消耗本期资格）')) return
+        body = { action: 'brawl_abandon_period' }
+        okMsg = '已放弃当前乱斗期次。'
+      } else {
+        const bookId = actionEl.dataset.bookId as import('../game/types.ts').SkillBookId | undefined
+        body = { action: 'brawl_claim_book', bookId }
+        okMsg = '绿茵变异大乱斗彩书奖励已发放到账！'
+      }
+      try {
+        if (isOnlineMode()) await seasonEventActionOnline(body)
+        else {
+          const r = commitOfflineTransaction(() => applySeasonEventAction(game, body, Date.now()))
+          if (!r.ok) throw new Error(r.error)
+        }
+        ui.draftSwapPlayerId = null
+        ui.notice = okMsg
+      } catch (err) {
+        ui.notice = err instanceof Error ? err.message : '乱斗操作失败'
+      }
+      render()
+      return
+    }
+    case 'brawl-swap-player': {
+      const pid = actionEl.dataset.player
+      if (!pid) return
+      if (!ui.draftSwapPlayerId) {
+        ui.draftSwapPlayerId = pid
+        render()
+        return
+      }
+      if (ui.draftSwapPlayerId === pid) {
+        ui.draftSwapPlayerId = null
+        render()
+        return
+      }
+      const pair: [string, string] = [ui.draftSwapPlayerId, pid]
+      ui.draftSwapPlayerId = null
+      const body: SeasonEventActionBody = { action: 'brawl_set_lineup', swapPlayerIds: pair }
+      try {
+        if (isOnlineMode()) await seasonEventActionOnline(body)
+        else {
+          const r = commitOfflineTransaction(() => applySeasonEventAction(game, body, Date.now()))
+          if (!r.ok) throw new Error(r.error)
+        }
+      } catch (err) {
+        ui.notice = err instanceof Error ? err.message : '换人失败'
+      }
+      render()
+      return
+    }
+    case 'brawl-live-start': {
+      const body: SeasonEventActionBody = { action: 'brawl_live_start' }
+      try {
+        if (isOnlineMode()) await seasonEventActionOnline(body)
+        else {
+          const r = commitOfflineTransaction(() => applySeasonEventAction(game, body, Date.now()))
+          if (!r.ok) throw new Error(r.error)
+        }
+        openFriendly({ ok: true }, { remoteSave: !isOnlineMode() })
+      } catch (err) {
+        ui.notice = err instanceof Error ? err.message : '无法开启 2D 实时乱斗'
+        render()
+      }
+      return
+    }
+    case 'brawl-pixel-replay': {
+      const id = actionEl.dataset.record
+      if (!id) return
+      const period = game.seasonEvents?.mutationBrawl?.activePeriod
+      const record = period?.roundHistory.find((r) => r.record?.id === id)?.record
+      if (!record) return
+      const seq = ++pixelRequest
+      try {
+        const { openPixel } = await import('./pixel/player.ts')
+        if (seq !== pixelRequest) return
+        pixelSession?.close()
+        const close = openPixel(record, undefined, () => { pixelSession = undefined })
+        pixelSession = { id, close }
+      } catch {
+        ui.notice = '无法打开像素高光播放器。'
+      }
+      return
+    }
     case 'start-legend-challenge': {
       const teamId = actionEl.dataset.team
       if (!teamId || ui.completing) break
@@ -7974,6 +8084,25 @@ document.addEventListener('change', async (event) => {
       if (checked) draft.autoShout = true
       else delete draft.autoShout
     })
+    return
+  }
+  if (target.id === 'brawl-formation-select' || target.id === 'brawl-style-select') {
+    const val = (target as HTMLSelectElement).value
+    const body: SeasonEventActionBody = target.id === 'brawl-formation-select'
+      ? { action: 'brawl_set_lineup', formationId: val as import('../game/types.ts').ElevenFormationId }
+      : { action: 'brawl_set_lineup', tacticalStyle: val as import('../game/pes/tactics.ts').StyleId }
+    void (async () => {
+      try {
+        if (isOnlineMode()) await seasonEventActionOnline(body)
+        else {
+          const r = commitOfflineTransaction(() => applySeasonEventAction(game, body, Date.now()))
+          if (!r.ok) throw new Error(r.error)
+        }
+      } catch (err) {
+        ui.notice = err instanceof Error ? err.message : '调整乱斗阵容失败'
+      }
+      render()
+    })()
     return
   }
   if (target.id === 'match-shout-target') {

@@ -296,6 +296,16 @@ import {
   type PlayerPredictionPick,
 } from '../src/game/events/match-prediction.ts'
 import {
+  BRAWL_GRADE_REWARDS,
+  BRAWL_MODIFIERS,
+  BRAWL_REWARD_BOOKS,
+  isMutationBrawlUnlocked,
+  MUTATION_BRAWL_MIN_SEASON,
+  MUTATION_BRAWL_PERIODS,
+  MUTATION_BRAWL_ROUNDS,
+  publicMutationBrawlView,
+} from '../src/game/events/mutation-brawl.ts'
+import {
   ageValueMultiplier,
   ageValueStage,
   ageValueStageLabel,
@@ -1446,6 +1456,18 @@ function seasonEventsView(game: GameState, now: number) {
       }
     })(),
     matchPrediction: matchPredictionSummaryView(game),
+    mutationBrawl: {
+      unlocked: isMutationBrawlUnlocked(seasonIndex),
+      minSeason: MUTATION_BRAWL_MIN_SEASON,
+      periodsLimit: MUTATION_BRAWL_PERIODS,
+      roundsPerPeriod: MUTATION_BRAWL_ROUNDS,
+      gradeRewards: BRAWL_GRADE_REWARDS,
+      rewardBooks: BRAWL_REWARD_BOOKS.map((id) => ({ id, name: bookName(id), effect: skillEffectText(id, 'rainbow') })),
+      modifiersCatalog: Object.values(BRAWL_MODIFIERS).map(({ id, name, group, badge, summary, tacticalTip, bountyLabel }) => ({
+        id, name, group, badge, summary, tacticalTip, bountyLabel,
+      })),
+      state: publicMutationBrawlView(ev?.mutationBrawl),
+    },
   }
 }
 

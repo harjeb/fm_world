@@ -481,6 +481,10 @@ const RESERVED_DECALS = {
   kd_feather: { name: '轻盈之羽', parts: [
     'M50 6C66 22 70 48 60 72L52 80L52 96H48L48 80L40 72C30 48 34 22 50 6Z M49.2 20V78H50.8V20Z',
   ] },
+  kd_brawl_arc: { name: '狂乱电弧', parts: [
+    'M16 74C24 44 42 24 72 16L62 34L84 28C72 52 54 70 28 84L38 64Z',
+    poly([[52, 18], [34, 52], [49, 52], [44, 82], [68, 44], [53, 44]]),
+  ] },
 } satisfies Record<string, KitDecalDef>
 
 /** 新手赠送的贴花：所有俱乐部默认拥有。 */

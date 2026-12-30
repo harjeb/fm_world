@@ -643,12 +643,26 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     z.object({ action: z.literal('draft_live_start') }),
     z.object({ action: z.literal('draft_claim_reward'), bookId: z.string().min(1).optional() }),
     z.object({ action: z.literal('classic_claim_reward'), seasonIndex: z.number().int().min(5).optional().describe('要领奖的经典国家队杯赛季号；省略默认当前赛季') }),
+    z.object({ action: z.literal('brawl_start_period') }),
+    z.object({ action: z.literal('brawl_choose_archetype'), archetypeId: z.enum(['sky_fortress', 'artillery', 'lightning', 'iron_press', 'tiki_scalpel']) }),
+    z.object({
+      action: z.literal('brawl_set_lineup'),
+      formationId: z.enum(['4-4-2', '4-3-3', '4-2-3-1', '3-5-2', '5-3-2', '4-1-4-1', '3-4-3', '4-1-2-1-2', '4-4-1-1', '3-4-2-1']).optional(),
+      tacticalStyle: z.enum(['control', 'highPress', 'tikiTaka', 'verticalTiki', 'wingPlay', 'longBall', 'fluidCounter', 'directCounter', 'catenaccio', 'parkBus', 'blank']).optional(),
+      autoRecommend: z.boolean().optional(),
+      swapPlayerIds: z.tuple([z.string().min(1), z.string().min(1)]).optional(),
+    }),
+    z.object({ action: z.literal('brawl_sim_round') }),
+    z.object({ action: z.literal('brawl_live_start') }),
+    z.object({ action: z.literal('brawl_pick_ringer'), templateId: z.string().min(1), dropPlayerId: z.string().min(1).optional() }),
+    z.object({ action: z.literal('brawl_abandon_period') }),
+    z.object({ action: z.literal('brawl_claim_book'), bookId: z.enum(['lg_super_long_shot', 'lg_bicycle']).optional() }),
     z.object({ action: z.literal('start_stage'), mode: z.literal('penalty'), stage: z.number().int().min(1).max(9), playerId: z.string().min(1) }),
     z.object({ action: z.literal('clear_stage'), mode: z.literal('penalty'), stage: z.number().int().min(1).max(9), playerId: z.string().min(1) }),
     z.object({ action: z.literal('claim_book'), mode: z.literal('penalty'), bookId: z.string().min(1).optional() }),
   ])
 
-  register('season_event_action', '参与赛季活动（S6 绿茵牌局 / S5 经典杯领奖 / S4 星秀轮抽杯 / S3 十二码之夜）', '读取 get_state.seasonEvents 后操作赛季活动。S6 开放「绿茵牌局」（pitch_cards_claim_daily_packs / pitch_cards_open_pack / pitch_cards_craft_card / pitch_cards_save_deck / pitch_cards_start / pitch_cards_move / pitch_cards_forfeit / pitch_cards_dismiss_match / pitch_cards_claim_book）；排行榜与全卡牌图鉴请使用 get_pitch_cards_leaderboard / get_pitch_cards_catalog；S5 经典国家队杯报名与调阵请使用 get_classic_cup / classic_cup_action，完赛后用 classic_claim_reward 领奖；S4 开放「星秀轮抽杯」。', {
+  register('season_event_action', '参与赛季活动（S8 绿茵变异大乱斗 / S6 绿茵牌局 / S5 经典杯领奖 / S4 星秀轮抽杯 / S3 十二码之夜）', '读取 get_state.seasonEvents 后操作赛季活动。S8 开放「绿茵变异大乱斗」（brawl_start_period / brawl_choose_archetype / brawl_set_lineup / brawl_sim_round / brawl_live_start / brawl_pick_ringer / brawl_abandon_period / brawl_claim_book）；S7「每日赛事预测」在 S8 起关闭；S6 开放「绿茵牌局」；S5 经典国家队杯请使用 get_classic_cup / classic_cup_action 与 classic_claim_reward；S4 开放「星秀轮抽杯」。', {
     event: seasonEventSchema,
   }, (args) => action('season_event_action', args))
 

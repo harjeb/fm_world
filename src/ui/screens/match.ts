@@ -40,6 +40,7 @@ import { officialEnvironmentSummary } from '../../game/match/official-environmen
 import { environmentTooltip } from '../format.ts'
 import { morph } from '../morph.ts'
 import { matchEnvironmentSummary } from '../../game/match/environment.ts'
+import { BRAWL_MODIFIERS, type MutationModifierId } from '../../game/events/mutation-brawl.ts'
 
 /** 比赛双方的队服色：自己用俱乐部主色，对手撞色时换备用色。 */
 export function matchKits(engine: GameEngine): MatchKits {
@@ -535,6 +536,16 @@ export function renderMatch(): string {
       ${ui.coachPanel && !active.preplayed ? coachPanel(engine) : ''}
       <div class="match-grid">
         <div class="match-main">
+          ${state.brawlMeta ? `<div class="banner info compact split brawl-match-hud" style="margin-bottom:8px">
+            <div>
+              <b>⚡ 绿茵变异大乱斗${active.context.round ? ` · 第 ${active.context.round} 轮` : ''}</b>
+              <span>${state.brawlMeta.modifiers.map((id) => {
+                const def = BRAWL_MODIFIERS[id as MutationModifierId]
+                return def ? `「${esc(def.name)}」${esc(def.badge)}` : esc(id)
+              }).join('  ·  ')}${state.brawlMeta.pitchDims ? `（球场 ${state.brawlMeta.pitchDims.length}×${state.brawlMeta.pitchDims.width}m · 门宽 ${(state.brawlMeta.pitchDims.goalHalf * 2).toFixed(1)}m）` : ''}</span>
+            </div>
+            ${state.brawlMeta.doubleClutchAfterClock !== undefined ? tag('80\'+ 绝杀进球 ×2', 'gold') : tag('对称变异规则', 'info')}
+          </div>` : ''}
           <div class="pitch-stage">
             <div class="scoreboard pitch-scoreboard">
               <div class="score-team home${homeSuperAi ? ' is-super-ai' : ''}">${crestWithKit(crest({ ...kits.homeCosmetics, name: home.name, color: kits.home }, 42), { color: kits.home, kit: kits.homeCosmetics, name: home.name }, 'score-home')}<div class="score-team-text">${scoreTeamName(homeName, homeSuperAi, home.id)}<small>${active.context.homeAway === 'home' ? '你' : '对手'}${homeSuperAi ? superAiScoreSub() : ''}</small>${active.context.homeAway === 'away' ? opponentCoach : ''}</div></div>

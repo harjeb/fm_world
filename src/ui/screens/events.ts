@@ -1,6 +1,7 @@
 import '../events.css'
 import { renderClassicCup } from './classic-cup.ts'
 import { renderMatchPredictionScreen } from './match-prediction.ts'
+import { renderMutationBrawlScreen } from './mutation-brawl.ts'
 import { renderPitchCardsScreen } from './pitch-cards.ts'
 import type { ElevenFormationId, Position, SkillBookId } from '../../game/types.ts'
 import { caOf } from '../../game/ca.ts'
@@ -76,6 +77,11 @@ const EVENT_TITLES: Record<SeasonEventMode, { name: string; tag: string; desc: s
   match_prediction: {
     name: '每日赛事预测',
     tag: '每日 2 期 · 14:00 & 22:00',
+    desc: '',
+  },
+  mutation_brawl: {
+    name: '绿茵变异大乱斗',
+    tag: '4 轮变异规则积分赛',
     desc: '',
   },
 }
@@ -572,6 +578,7 @@ export function renderSeasonEvents(): string {
   if (ui.pitchCardsPracticeOpen && featuredEventForSeason(game.season.index) !== 'pitch_cards') {
     return renderPitchCardsScreen({ showBackToEvents: true })
   }
+  if (featuredEventForSeason(game.season.index) === 'mutation_brawl') return renderMutationBrawlScreen()
   if (featuredEventForSeason(game.season.index) === 'match_prediction') return renderMatchPredictionScreen()
   if (featuredEventForSeason(game.season.index) === 'pitch_cards') return renderPitchCardsScreen()
   if (featuredEventForSeason(game.season.index) === 'classic') return renderClassicCup()

@@ -45,6 +45,21 @@ import {
 } from './pitch-cards/index.ts'
 
 import { MATCH_PREDICTION_MIN_SEASON } from './match-prediction.ts'
+import {
+  abandonBrawlPeriod,
+  chooseBrawlArchetype,
+  claimBrawlBookReward,
+  ensureMutationBrawlState,
+  isMutationBrawlUnlocked,
+  MUTATION_BRAWL_MIN_SEASON,
+  pickBrawlRinger,
+  simulateBrawlRound,
+  startBrawlLiveMatch,
+  startBrawlPeriod,
+  updateBrawlLineup,
+  type BrawlArchetypeId,
+  type MutationBrawlState,
+} from './mutation-brawl.ts'
 
 export const EVENT_DAILY_LIMIT = 4
 export const EVENT_STAGE_COUNT = 9
@@ -53,7 +68,7 @@ export const STAGE_3_REWARD_COINS = 350_000
 export const STAGE_6_REWARD_COINS = 650_000
 export const DUPLICATE_ALL_BOOKS_SHOP_POINTS = 300
 
-export type SeasonEventMode = 'penalty' | 'draft' | 'classic' | 'pitch_cards' | 'match_prediction'
+export type SeasonEventMode = 'penalty' | 'draft' | 'classic' | 'pitch_cards' | 'match_prediction' | 'mutation_brawl'
 
 /** 正式挑战使用同一名对手；不读取俱乐部阵容或门将属性。 */
 export const PENALTY_EVENT_KEEPER = {
@@ -87,11 +102,12 @@ export interface SeasonEventsState {
   draftBestRankRewarded?: number
   draftBookChosen?: SkillBookId
   pitchCards?: PitchCardLadderState
+  mutationBrawl?: MutationBrawlState
 }
 
 export const SEASON_EVENTS_MIN_SEASON = 3
 export const DRAFT_EVENT_MIN_SEASON = 4
-export const ENABLED_SEASON_EVENT_MODES: readonly SeasonEventMode[] = ['penalty', 'draft', 'classic', 'pitch_cards', 'match_prediction']
+export const ENABLED_SEASON_EVENT_MODES: readonly SeasonEventMode[] = ['penalty', 'draft', 'classic', 'pitch_cards', 'match_prediction', 'mutation_brawl']
 
 export function isSeasonEventsOpen(game: GameState): boolean {
   return (game.season?.index ?? 1) >= SEASON_EVENTS_MIN_SEASON
@@ -99,6 +115,7 @@ export function isSeasonEventsOpen(game: GameState): boolean {
 
 export function featuredEventForSeason(seasonIndex: number): SeasonEventMode {
   const s = Math.floor(seasonIndex)
+  if (s >= MUTATION_BRAWL_MIN_SEASON) return 'mutation_brawl'
   if (s >= MATCH_PREDICTION_MIN_SEASON) return 'match_prediction'
   if (s >= PITCH_CARDS_MIN_SEASON) return 'pitch_cards'
   if (s >= CLASSIC_CUP_MIN_SEASON) return 'classic'
@@ -698,9 +715,26 @@ export type SeasonEventActionBody =
   | { action: 'pitch_cards_forfeit' }
   | { action: 'pitch_cards_dismiss_match' }
   | { action: 'pitch_cards_claim_book'; bookId?: SkillBookId }
+  | { action: 'brawl_start_period' }
+  | { action: 'brawl_choose_archetype'; archetypeId: BrawlArchetypeId }
+  | { action: 'brawl_pick_ringer'; templateId: string; dropPlayerId?: string }
+  | {
+      action: 'brawl_set_lineup'
+      formationId?: import('../types.ts').ElevenFormationId
+      tacticalStyle?: import('../pes/tactics.ts').StyleId
+      autoRecommend?: boolean
+      swapPlayerIds?: [string, string]
+      lineup?: import('../types.ts').Lineup
+    }
+  | { action: 'brawl_sim_round' }
+  | { action: 'brawl_live_start' }
+  | { action: 'brawl_abandon_period' }
+  | { action: 'brawl_claim_book'; bookId?: SkillBookId }
 
 function seasonModeClosedError(seasonIndex: number): string {
   const featured = featuredEventForSeason(seasonIndex)
+  if (featured === 'mutation_brawl') return '本季活动为「绿茵变异大乱斗」'
+  if (featured === 'match_prediction') return '本季活动为「每日赛事预测」'
   if (featured === 'pitch_cards') return '本季活动为「绿茵牌局」异步卡牌天梯'
   if (featured === 'classic') return '本季活动为经典国家队杯'
   return featured === 'draft'
@@ -866,9 +900,63 @@ export function applySeasonEventAction(
       const ladder = ensurePitchCards(game, now)
       return claimPitchCardBookReward(game, ladder, body.bookId)
     }
+    case 'brawl_start_period': {
+      if (!isMutationBrawlUnlocked(seasonIndex) || !isSeasonEventModeEnabled('mutation_brawl', seasonIndex)) {
+        return { ok: false, error: `绿茵变异大乱斗将于第 ${MUTATION_BRAWL_MIN_SEASON} 赛季开放` }
+      }
+      ensureSeasonEvents(game, now)
+      return startBrawlPeriod(game)
+    }
+    case 'brawl_choose_archetype': {
+      if (!isMutationBrawlUnlocked(seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const ev = ensureSeasonEvents(game, now)
+      ev.mutationBrawl = ensureMutationBrawlState(ev.mutationBrawl, seasonIndex)
+      return chooseBrawlArchetype(ev.mutationBrawl, body.archetypeId)
+    }
+    case 'brawl_pick_ringer': {
+      if (!isMutationBrawlUnlocked(seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const ev = ensureSeasonEvents(game, now)
+      ev.mutationBrawl = ensureMutationBrawlState(ev.mutationBrawl, seasonIndex)
+      return pickBrawlRinger(ev.mutationBrawl, body.templateId, body.dropPlayerId)
+    }
+    case 'brawl_set_lineup': {
+      if (!isMutationBrawlUnlocked(seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const ev = ensureSeasonEvents(game, now)
+      ev.mutationBrawl = ensureMutationBrawlState(ev.mutationBrawl, seasonIndex)
+      return updateBrawlLineup(ev.mutationBrawl, {
+        formationId: body.formationId,
+        tacticalStyle: body.tacticalStyle,
+        autoRecommend: body.autoRecommend,
+        swapPlayerIds: body.swapPlayerIds,
+        lineup: body.lineup,
+      })
+    }
+    case 'brawl_sim_round': {
+      if (!isMutationBrawlUnlocked(seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const ev = ensureSeasonEvents(game, now)
+      ev.mutationBrawl = ensureMutationBrawlState(ev.mutationBrawl, seasonIndex)
+      return simulateBrawlRound(game, ev.mutationBrawl, now)
+    }
+    case 'brawl_live_start': {
+      if (!isMutationBrawlUnlocked(seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const ev = ensureSeasonEvents(game, now)
+      ev.mutationBrawl = ensureMutationBrawlState(ev.mutationBrawl, seasonIndex)
+      return startBrawlLiveMatch(game, ev.mutationBrawl, now)
+    }
+    case 'brawl_abandon_period': {
+      if (!isMutationBrawlUnlocked(seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const ev = ensureSeasonEvents(game, now)
+      ev.mutationBrawl = ensureMutationBrawlState(ev.mutationBrawl, seasonIndex)
+      return abandonBrawlPeriod(ev.mutationBrawl, now)
+    }
+    case 'brawl_claim_book': {
+      const ev = ensureSeasonEvents(game, now)
+      if (!ev.mutationBrawl) return { ok: false, error: '尚未参与绿茵变异大乱斗' }
+      return claimBrawlBookReward(game, ev.mutationBrawl, body.bookId)
+    }
     default:
       return { ok: false, error: '不支持的活动操作' }
   }
 }
 
-export { draftThemeForSeason, PITCH_CARDS_MIN_SEASON }
+export { draftThemeForSeason, PITCH_CARDS_MIN_SEASON, MUTATION_BRAWL_MIN_SEASON }

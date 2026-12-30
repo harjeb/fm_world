@@ -170,6 +170,28 @@ export const makePitch11 = (duration = 5400): PitchSpec =>
  */
 export const makeGamePitch = (duration = 900): PitchSpec => makePitch11(duration)
 
+/** S8 绿茵变异大乱斗专用球场规格构造：按 105×68 标准比例派生禁区与中圈，支持超级大球门与笼式小场。 */
+export function makeBrawlPitch(
+  duration = 900,
+  overrides: Partial<Pick<PitchOptions, 'length' | 'width' | 'goalHalf' | 'goalHeight'>> = {},
+): PitchSpec {
+  const length = overrides.length ?? 105
+  const width = overrides.width ?? 68
+  const lx = length / 105
+  const wy = width / 68
+  return makePitchSpec({
+    length,
+    width,
+    goalHalf: overrides.goalHalf ?? 3.66,
+    goalHeight: overrides.goalHeight ?? 2.44,
+    penDepth: Number((16.5 * lx).toFixed(2)),
+    penWidth: Number((40.32 * wy).toFixed(2)),
+    circle: Number((9.15 * lx).toFixed(2)),
+    duration,
+    k: lx,
+  })
+}
+
 export interface PesPlayer {
   /** 全场唯一序号：主队 0..n-1，客队 n..2n-1 */
   pid: number
@@ -460,6 +482,8 @@ export interface PesRules {
   keeperPuntProtection?: boolean
   /** Apply defensive depth to classic sliders as well as explicit team instructions. */
   sliderLineDepth?: boolean
+  /** S8 绿茵变异大乱斗「重炮美学夜」：放宽远射射程与决策惩罚。旧快照缺省保持原行为。 */
+  longShotBoost?: boolean
 }
 
 export const NATIVE_RULES: PesRules = { fatigue: 'native', fatiguePerMeter: 2.0e-4, cross: false, offside: true, penalties: false }

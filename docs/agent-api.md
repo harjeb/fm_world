@@ -413,10 +413,19 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
   - `play`：联机异步推进比赛（支持 `segment: true` 在第 30′ / 60′ 节点暂停并传 `mentality`、`out`、`sub` 临场调整）。
   - `quit`：提前结束当前挑战。
 
-### 赛季活动（S7 每日赛事预测 / S6 绿茵牌局 / S5 02 经典国家队杯 / S4 星秀轮抽杯 / S3 十二码之夜）
+### 赛季活动（S8 绿茵变异大乱斗 / S7 每日赛事预测 / S6 绿茵牌局 / S5 02 经典国家队杯 / S4 星秀轮抽杯 / S3 十二码之夜）
 
 第 3 赛季起开放赛季活动，状态在 `state.seasonEvents` 返回：
-- **S7 起开放「每日赛事预测」（`seasonEvents.matchPrediction`）**：每日白昼档（14:00，13:30 封盘）与夜场档（22:00，21:30 封盘）两期纯 AI 焦点战竞猜，每期从冠军/精英/先锋各精选 1 场势均力敌对阵（共 3 场），支持胜平负（必选）+ 总进球区间（`0-1` / `2-3` / `4+`，可选）双维度及 3 档单场注码（`0` 免费档 / `50,000` 轻注 / `150,000` 重注；存在欠薪、FFP 欠税或转会分期欠款时仅可使用免费档；不计入 FFP 收入预扣）。三场全中或六项全中额外发放金币、商店点券、青训招募刷新券及限定称号。
+- **S8 起开放「绿茵变异大乱斗」（`featuredMode: "mutation_brawl"`，`seasonEvents.mutationBrawl`）**：每赛季 3 期、每期 8 队 × 4 轮不重复积分乱斗（第 1–3 轮单词条，第 4 轮物理场地 + 规则计分双词条叠加；完全隔离主俱乐部资产与体能；S8 起同时关闭 S7 每日赛事预测）。动作全部通过 `season_event_action`（参数放在 `event` 对象内）：
+  - `brawl_start_period` — 开启新一期乱斗并锁定种子（每季最多 3 期）。
+  - `brawl_choose_archetype` — 开局 3 选 1 荒诞流派队（`archetypeId`: `"sky_fortress" | "artillery" | "lightning" | "iron_press" | "tiki_scalpel"`）。
+  - `brawl_pick_ringer` — 赛间先看下轮词条，再 3 选 1 招变异奇兵（`templateId`，可选 `dropPlayerId`）。
+  - `brawl_set_lineup` — 调整 18 人活动阵容与战术（可选 `formationId` / `tacticalStyle` / `autoRecommend: true` / `swapPlayerIds: [idA, idB]` / `lineup`）。
+  - `brawl_sim_round` — 快速模拟本轮乱斗并结算积分与高光赏金。
+  - `brawl_live_start` — 开启本轮 2D 实时观赛（可用 `advance_match` / `match_shout` / `play_match` 推进结算）。
+  - `brawl_abandon_period` — 显式放弃当前未完赛期次。
+  - `brawl_claim_book` — 达到 `2×B` 或 `1×A/S` 后领取彩书二选一（`bookId`: `"lg_super_long_shot"` | `"lg_bicycle"`；两本全有折算 300 点）。
+- **S7 限时活动「每日赛事预测」（`seasonEvents.matchPrediction`，仅 S7 开放，S8 起关闭）**：每日白昼档（14:00，13:30 封盘）与夜场档（22:00，21:30 封盘）两期纯 AI 焦点战竞猜，每期从冠军/精英/先锋各精选 1 场势均力敌对阵（共 3 场），支持胜平负（必选）+ 总进球区间（`0-1` / `2-3` / `4+`，可选）双维度及 3 档单场注码（`0` 免费档 / `50,000` 轻注 / `150,000` 重注；存在欠薪、FFP 欠税或转会分期欠款时仅可使用免费档；不计入 FFP 收入预扣）。三场全中或六项全中额外发放金币、商店点券、青训招募刷新券及限定称号。
   - `get_match_predictions` — 只读。返回本赛季近期盘口 `slates`（每场赔率、排名、近况、赛前简报、封盘时间 `lockAt` 及已结算赛果）、己方预测单 `tickets`、命中统计 `stats`、欠款限制 `freeOnlyReason` 及联机全服神预测榜 `leaderboard`。
   - `submit_match_prediction` — 封盘前提交或修改预测单：`slateId`、`picks: [{ matchId, outcome: "home" | "draw" | "away", goalsBand?: "0-1" | "2-3" | "4+", stake: 0 | 50000 | 150000 }]`（1–3 场，联机校验竞拍占用金）。
 - **S6 起开放「绿茵牌局」（`featuredMode: "pitch_cards"`，`seasonEvents.pitchCards`）**：异步 6 回合三路（左 0 / 中 1 / 右 2）同时翻牌卡牌天梯，与俱乐部体力伤停完全隔离。`seasonEvents.pitchCards.state` 返回卡组、收藏、卡包、牌尘、MMR/段位（D–S）、每日免费包与胜场包进度、防守战报、上局战报 `lastSummary` 及当前对局 `activeMatch`（含三路实时战力 `laneScores`、己方手牌明细 `player.handCards`、对手分段 `opponentMmr` 与是否真人牌组 `opponentIsHuman`；**防作弊原则：`activeMatch.opponent` 仅返回手牌/牌库张数与已翻开牌，绝不泄露对手未亮出手牌**）。

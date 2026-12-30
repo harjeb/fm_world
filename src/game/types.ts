@@ -1417,6 +1417,12 @@ export type ShotChanceDetail = {
   reason: string
 }
 
+export type MatchBrawlMeta = {
+  modifiers: string[]
+  doubleClutchAfterClock?: number
+  pitchDims?: { length: number; width: number; goalHalf: number; goalHeight: number }
+}
+
 export type GoalDetail = {
   playerId: string
   playerName: string
@@ -1640,6 +1646,8 @@ export type MatchRecord = {
   keyEvents: MatchLogEntry[]
   commentary?: CommentaryEntry[]
   goalDetails?: GoalDetail[]
+  /** S8 绿茵变异大乱斗元信息（供像素高光与战报渲染大球门与双倍绝杀角标）。 */
+  brawlMeta?: MatchBrawlMeta
   decisionStats?: { recognized: number; missed: number; choices: Record<string, number>; missedChances?: number; missedChanceExamples?: string[] }
   instructions: MatchInstruction[]
   lineup: Lineup

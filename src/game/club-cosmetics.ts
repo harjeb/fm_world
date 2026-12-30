@@ -23,6 +23,7 @@ export const CLUB_TITLES: Readonly<Record<string, ClubTitleDef>> = {
   event_pitch_cards_saint: { name: '绿茵牌圣', source: '绿茵牌局 · 传奇牌圣段位' },
   event_prediction_master: { name: '神机妙算', source: '每日赛事预测 · 累计 10 次三场全中' },
   event_prediction_prophet: { name: '绿茵预言家', source: '每日赛事预测 · 单期胜平负与进球 6/6 全中' },
+  event_brawl_chaos_lord: { name: '混沌主宰', source: '绿茵变异大乱斗 · 单期 S 档巅峰完赛' },
 }
 
 export const KIT_PATTERNS = KIT_PATTERN_CATALOG

@@ -79,6 +79,8 @@ export type MatchEnvironment = PitchEnvironment & {
   version: typeof MATCH_ENVIRONMENT_VERSION
   /** S6+ 正式比赛气温（整数 °C）；缺省时按舒适温度处理，保证 S1–S5 与旧回放不变。 */
   temperature?: number
+  /** S8 绿茵变异大乱斗专用物理参数覆盖；缺省时常规比赛逐位零变化。 */
+  brawlOverrides?: Partial<MatchEnvironmentPhysics>
 }
 
 /** 无风 · 晴 · 草皮。缺省环境，所有倍率为 1。 */
@@ -237,7 +239,8 @@ export function isStandardMatchEnvironment(environment?: MatchEnvironment | null
     || (environment.windSpeed <= 0.1
       && environment.weather === 'clear'
       && environment.surface === 'grass'
-      && !hasTemperatureEffect(environment))
+      && !hasTemperatureEffect(environment)
+      && !environment.brawlOverrides)
 }
 
 /** 环境 → 全场物理参数。无风草皮晴天且温度舒适返回全 1，保证旧比赛逐位不变。 */
@@ -245,11 +248,12 @@ export function matchEnvironmentPhysics(environment?: MatchEnvironment | null): 
   if (isStandardMatchEnvironment(environment)) return { ...NEUTRAL_PHYSICS }
   const env = environment!
   const vector = WIND_VECTOR[env.windDir]
-  const speed = Math.max(0, Math.min(24, env.windSpeed))
+  const allowHighWind = Boolean(env.brawlOverrides && env.windSpeed > 24)
+  const speed = Math.max(0, allowHighWind ? Math.min(40, env.windSpeed) : Math.min(24, env.windSpeed))
   const temperatureBand = temperatureBandOf(env.temperature)
   const weatherReception = env.weather === 'rain' ? 0.95 : env.weather === 'snow' ? 0.97 : 1
   const tempReception = temperatureBand === 'freezing' ? 0.96 : temperatureBand === 'cold' ? 0.98 : 1
-  return {
+  const base: MatchEnvironmentPhysics = {
     windX: speed > 0.1 ? vector.x * speed : 0,
     windY: speed > 0.1 ? vector.y * speed : 0,
     windAccel: speed > 0.1 ? WIND_ACCEL_PER_MPS : 0,
@@ -274,6 +278,7 @@ export function matchEnvironmentPhysics(environment?: MatchEnvironment | null): 
     accelScale: temperatureBand === 'freezing' ? 0.92 : temperatureBand === 'cold' ? 0.96 : 1,
     injuryScale: temperatureBand === 'freezing' || temperatureBand === 'scorching' ? 1.15 : 1,
   }
+  return env.brawlOverrides ? { ...base, ...env.brawlOverrides } : base
 }
 
 /**

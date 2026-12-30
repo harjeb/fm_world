@@ -206,6 +206,8 @@ export interface PesGameOptions {
   rules?: Partial<PesRules>
   /** 场地；默认 11 人制的游戏场地（makeGamePitch） */
   spec?: PitchSpec
+  /** S8 绿茵变异大乱斗元信息。 */
+  brawlMeta?: import('../types.ts').MatchBrawlMeta
   /** 战术实验埋点（只观察，不改行为） */
   metrics?: boolean
   /** 覆盖首版九项的实验参数 */
@@ -319,6 +321,9 @@ export class PesGame {
     if (rules.rebalanceV2) game.rebalanceV2 = true
     if (source.environment) {
       game.environment = structuredClone(source.environment)
+    }
+    if (source.brawlMeta) {
+      game.brawlMeta = structuredClone(source.brawlMeta)
     }
     if (source.shootoutOffset) game.shootoutOffset = { ...source.shootoutOffset }
     if (source.knockout && source.extraTimeVersion === 1) game.extraTimeVersion = 1

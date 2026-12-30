@@ -407,6 +407,8 @@ export type MatchState = {
   appliedShoutIds?: string[]
   /** 新引擎（rulesVersion 4）的物理比赛存档；现有引擎没有这一项。 */
   pes?: unknown
+  /** S8 绿茵变异大乱斗元信息（大球门/小场/双倍绝杀时刻）。 */
+  brawlMeta?: import('../types.ts').MatchBrawlMeta
 }
 
 export type MatchTeamInput = {
@@ -487,6 +489,10 @@ export type MatchEngineOptions = {
   rulesVersion?: number
   /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮，行为与旧比赛一致。 */
   environment?: import('./environment.ts').MatchEnvironment
+  /** S8 绿茵变异大乱斗：可选自定义场地规格与物理规则覆盖。 */
+  pitchSpec?: import('../pes/spec.ts').PitchSpec
+  pesRules?: Partial<import('../pes/spec.ts').PesRules>
+  brawlMeta?: import('../types.ts').MatchBrawlMeta
 }
 
 export type StepResult = {
