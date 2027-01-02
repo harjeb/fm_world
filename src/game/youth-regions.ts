@@ -1,6 +1,6 @@
 import { ALL_ATTRIBUTES, type AttrKey, type Attributes, type BaseTraitId, type DetailedPosition, type GameState, type Player } from './types.ts'
 import type { YouthState } from './youth.ts'
-import { availableClubOperatingFunds, spendTransferFunds, transferBudgetAvailable } from './board.ts'
+import { availableClubOperatingFunds, spendTransferFunds, transferBudgetAvailable } from './board-budget.ts'
 import { caCeilingOf } from './ca.ts'
 import { attrLimit, isMainAttr } from './scale.ts'
 import { derivedRng, hashString } from './rng.ts'

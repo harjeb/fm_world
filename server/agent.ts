@@ -2861,7 +2861,25 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
         ? body.event
         : undefined
       const result = applySeasonEventAction(game, payload, now)
-      return result.ok ? { ok: true, result } : result
+      if (!result.ok) return result
+      const eventAction = typeof (payload as { action?: unknown } | undefined)?.action === 'string'
+        ? (payload as { action: string }).action
+        : ''
+      if (eventAction.startsWith('brawl_')) {
+        return {
+          ok: true,
+          result: {
+            ok: true,
+            mutationBrawl: publicMutationBrawlView(game.seasonEvents?.mutationBrawl),
+            ...('rewards' in result ? { rewards: result.rewards } : {}),
+            ...('roundRecord' in result ? { roundRecord: result.roundRecord } : {}),
+            ...('periodFinished' in result ? { periodFinished: result.periodFinished } : {}),
+            ...('bookId' in result ? { bookId: result.bookId } : {}),
+            ...('shopPointsFallback' in result ? { shopPointsFallback: result.shopPointsFallback } : {}),
+          },
+        }
+      }
+      return { ok: true, result }
     }
     case 'get_pitch_cards_catalog': {
       return {
@@ -3282,7 +3300,7 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     }
     case 'pay_wage_arrears': {
       // 欠薪期间球员只发挥一半；余额够时一次补清（和总览的「补发欠薪」按钮一样）。
-      const result = payWageArrears(game)
+      const result = payWageArrears(game, options.committedAuctions?.() ?? 0)
       return result.ok ? { ok: true, result } : result
     }
     case 'buy_free_agent':
@@ -3379,7 +3397,7 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       return res.ok ? { ok: true, result: res } : res
     }
     case 'pay_transfer_debt_arrears': {
-      const res = payTransferDebtArrears(game)
+      const res = payTransferDebtArrears(game, options.committedAuctions?.() ?? 0)
       return res.ok ? { ok: true, result: res } : res
     }
     case 'board_extra_budget': {

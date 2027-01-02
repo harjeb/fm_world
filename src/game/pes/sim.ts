@@ -1809,9 +1809,10 @@ export class PesMatch {
     const laneView = boxFin ? this.analyzeBoxLanes(p, opps, finish) : null
     const effPress = laneView ? laneView.shotPress : press
     const longShotPref = Math.max(0, this.pref(p, 'longShot'))
+    const longShotRangeBonus = this.rules.longShotBoost ? 8 : 0
     const maxShootDist = boxFin
-      ? ((finish.clear ? 29 : 22.5) + (shootPref > 0 ? shootPref * 1.5 : shootPref * 3) + longShotPref * 5.5) * K
-      : ((reb && !finish.clear ? 26 : 32) + shootPref * 6 + longShotPref * 5) * K
+      ? ((finish.clear ? 29 : 22.5) + longShotRangeBonus + (shootPref > 0 ? shootPref * 1.5 : shootPref * 3) + longShotPref * 5.5) * K
+      : ((reb && !finish.clear ? 26 : 32) + longShotRangeBonus + shootPref * 6 + longShotPref * 5) * K
     const shotScore = dGoal < maxShootDist ? this.shootValue(p, press, opps, finish, laneView ?? undefined) : 0
     const closeFinishDist = boxFin
       ? clamp(12.2 + shootPref * 1.1 + firstTime * 0.8, 10.5, 13.8) * K
@@ -2645,7 +2646,7 @@ export class PesMatch {
     const reb = !!this.rules.rebalanceV2
     if (this.rules.boxFinishing && this.v2 && this.rules.directFinishing === true) {
       const laneView = laneViewPre ?? this.analyzeBoxLanes(p, opps, view)
-      const maxShootDist = ((view.clear ? 28 : 22) + (shootPref > 0 ? shootPref * 1.0 : shootPref * 3) + Math.max(0, longShot) * 5.5) * K
+      const maxShootDist = ((view.clear ? 28 : 22) + (this.rules.longShotBoost ? 8 : 0) + (shootPref > 0 ? shootPref * 1.0 : shootPref * 3) + Math.max(0, longShot) * 5.5) * K
       if (depth <= 0 || d > maxShootDist) return 0
       const laneFactor = clamp01(0.24 + 0.76 * laneView.bestFieldOpen)
       let keeperFactor = laneView.openGoal ? 1.04 : lerp(0.68, 1.0, laneView.bestRayGkOpen)
@@ -2710,6 +2711,7 @@ export class PesMatch {
         const ay = Math.abs(p.pos.y)
         if (ay > 3 && ay < this.spec.PEN_W / 2 + 4) score *= 1 + 0.30 * curlShot
       }
+      if (this.rules.longShotBoost && d > 16.5 * K) score = score * 1.75 + 0.20
       return score * (1 - this.contestedShotPenalty(view, laneView.shotPress, laneView))
     }
     const maxShootDist = ((reb && !view.clear ? 26 : 32) + shootPref * 6 + Math.max(0, longShot) * 5) * K
@@ -5072,8 +5074,18 @@ export class PesMatch {
         : 1
       const wide = p.role === 'LB' || p.role === 'RB' || p.role === 'LW' || p.role === 'RW' || p.role === 'W'
       const complexStam = (wide ? wingStaminaScale(t.positionComplex?.w ?? 0) : 1) * conditioningStaminaDrainScale(condLv)
+      const condFadeRelief = conditioningLateFadeRelief(condLv)
+      let effSpd = spd
+      let effMoved = moved
+      if (condFadeRelief > 0) {
+        const rawStamSpd = 0.78 + 0.22 * p.stamina
+        const boostedStamSpd = 1 - 0.22 * (1 - condFadeRelief) * (1 - p.stamina)
+        const invBoost = rawStamSpd / Math.max(0.01, boostedStamSpd)
+        effSpd = spd * invBoost
+        effMoved = moved * invBoost
+      }
       if (spd < 0.8) p.stamina = clamp01(p.stamina + 2e-4 * dt)
-      else p.stamina = clamp01(p.stamina - moved * this.rules.fatiguePerMeter * v2Scale * roleDrain * complexStam * offBallEcon * skillDrain * stamMul * (900 / (P.HALF * 2)) * (0.6 + 0.4 * (spd / 5) ** 2) / ef)
+      else p.stamina = clamp01(p.stamina - effMoved * this.rules.fatiguePerMeter * v2Scale * roleDrain * complexStam * offBallEcon * skillDrain * stamMul * (900 / (P.HALF * 2)) * (0.6 + 0.4 * (effSpd / 5) ** 2) / ef)
     } else {
       const drain = 1.05e-4 * stamMul * (0.35 + (spd / 7.2) ** 3 * 1.5) * (1.35 - 0.5 * p.ab.stamina)
       p.stamina = clamp01(p.stamina + (spd > 3.0 ? -drain : 4.5e-5) * dt)

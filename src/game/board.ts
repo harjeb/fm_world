@@ -40,8 +40,26 @@ import { FFP_HEAVY_BOARD_TRUST_ROUNDS, FFP_START_SEASON, isFfpActive } from './f
 import { MIN_SQUAD } from './squad.ts'
 import { wageForPlayer, worldWageBill } from './wages.ts'
 import { hasDualD1, shouldUseDualD1 } from './world.ts'
-import { checkFacilityBudget, facilityBudgetAvailable, isBoardBudgetActive, spendFacilityBudget } from './board-budget.ts'
-export { checkFacilityBudget, facilityBudgetAvailable, isBoardBudgetActive, spendFacilityBudget } from './board-budget.ts'
+import {
+  availableClubOperatingFunds,
+  checkFacilityBudget,
+  facilityBudgetAvailable,
+  isBoardBudgetActive,
+  spendFacilityBudget,
+  spendTransferBudget,
+  spendTransferFunds,
+  transferBudgetAvailable,
+} from './board-budget.ts'
+export {
+  availableClubOperatingFunds,
+  checkFacilityBudget,
+  facilityBudgetAvailable,
+  isBoardBudgetActive,
+  spendFacilityBudget,
+  spendTransferBudget,
+  spendTransferFunds,
+  transferBudgetAvailable,
+} from './board-budget.ts'
 
 export const BOARD_INITIAL_CONFIDENCE = 60
 export const BOARD_MIN_CONFIDENCE = 15
@@ -378,20 +396,6 @@ export function syncBoardLockState(game: Pick<GameState, 'board' | 'season'>): b
 
 /* ---------- 预算与工资帽校验 & 记账 ---------- */
 
-export function transferBudgetAvailable(game: Pick<GameState, 'board' | 'season'>): number {
-  if (!isBoardBudgetActive(game)) return 0
-  return Math.max(0, game.board!.current!.transferBudget)
-}
-
-/** 董事会转会预算 + 俱乐部自有余额合计（扣除领先竞拍占用资金），用于买人、周薪、分期、教练组与球探等支出。 */
-export function availableClubOperatingFunds(
-  game: Pick<GameState, 'board' | 'season' | 'economy'>,
-  committedAuctions = 0,
-): number {
-  const balance = game.economy?.balance ?? economyOf(game as GameState).balance
-  return Math.max(0, transferBudgetAvailable(game) + Math.max(0, balance) - Math.max(0, committedAuctions))
-}
-
 /**
  * 校验转会买人/竞拍及合同类支出资金是否充足：
  * 董事会转会预算为独立专用池（与俱乐部余额互不冲突），优先扣除转会预算，不足或用完时自动使用俱乐部余额补足。
@@ -417,26 +421,6 @@ export function checkTransferBudget(
   const usableBudget = Math.max(0, availBudget - committed)
   const fromBudget = Math.min(usableBudget, Math.max(0, amount))
   return { ok: true, fromBudget, fromBalance: Math.max(0, amount) - fromBudget }
-}
-
-export function spendTransferBudget(game: Pick<GameState, 'board' | 'season'>, amount: number): void {
-  if (!isBoardBudgetActive(game)) return
-  const mandate = game.board!.current!
-  mandate.transferBudget = Math.max(0, mandate.transferBudget - Math.max(0, Math.round(amount)))
-}
-
-/** 买人、周薪、转会分期、教练组合同、球探等扣款：优先消耗独立转会预算（不扣余额），不足或用完时自动从俱乐部余额扣除差额。 */
-export function spendTransferFunds(
-  game: Pick<GameState, 'board' | 'season' | 'economy'>,
-  amount: number,
-): { fromBudget: number; fromBalance: number } {
-  const cost = Math.max(0, Math.round(amount))
-  const availBudget = transferBudgetAvailable(game)
-  const fromBudget = Math.min(availBudget, cost)
-  const fromBalance = cost - fromBudget
-  if (fromBudget > 0) spendTransferBudget(game, fromBudget)
-  if (fromBalance > 0) (game.economy ?? economyOf(game as GameState)).balance -= fromBalance
-  return { fromBudget, fromBalance }
 }
 
 /** 卖人收入已 100% 归入俱乐部自有余额（与独立转会预算池解耦，不再重复叠加，防止刷钱）。 */

@@ -1421,6 +1421,7 @@ export type MatchBrawlMeta = {
   modifiers: string[]
   doubleClutchAfterClock?: number
   pitchDims?: { length: number; width: number; goalHalf: number; goalHeight: number }
+  rawScore?: { home: number; away: number }
 }
 
 export type GoalDetail = {

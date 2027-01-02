@@ -165,6 +165,8 @@ export class PesSettlement implements ContactModel {
   private simV2 = false
   private normalShotGoalBase: number | undefined
   private rebalanceV2 = false
+  private brawlGoalScale: number | undefined
+  private brawlLongShotBoost = false
   readonly tracksStyleImprintReceptions: boolean
 
   constructor(source: PesSettlementInit | PesSettlementJSON) {
@@ -189,6 +191,8 @@ export class PesSettlement implements ContactModel {
       get normalShotGoalBase() { return self.normalShotGoalBase },
       get rebalanceV2() { return self.rebalanceV2 },
       get environment() { return self.game.environment },
+      get brawlGoalScale() { return self.brawlGoalScale },
+      get brawlLongShotBoost() { return self.brawlLongShotBoost },
       satisfactionVariance: (player, action) => satisfactionVariance(self.game.seed, player, action, self.game.step),
       positionComplexOf: (side) => self.game.teams[side === 'home' ? 0 : 1].positionComplex,
     })
@@ -245,6 +249,8 @@ export class PesSettlement implements ContactModel {
     this.simV2 = !!m.rules.simV2
     this.normalShotGoalBase = m.rules.normalShotGoalBase
     this.rebalanceV2 = !!m.rules.rebalanceV2
+    this.brawlGoalScale = m.spec.GOAL_HALF > 3.8 ? (m.spec.GOAL_HALF * m.spec.GOAL_H) / (3.66 * 2.44) : undefined
+    this.brawlLongShotBoost = !!m.rules.longShotBoost
     if (this.rebalanceV2) this.game.rebalanceV2 = true
     const byId = new Map<string, MatchPlayerState>()
     for (const team of this.game.teams) for (const player of [...team.players, ...team.bench]) byId.set(player.id, player)

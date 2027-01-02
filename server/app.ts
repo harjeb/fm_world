@@ -76,7 +76,7 @@ import { DAY_MS, GAME_DAY_MS, kickoffAtForRound, postseasonStartAt, roundsKicked
 import { S4_YOUTH_COMPENSATION_SEASON, grantS4YouthCompensation, isYouthTrainee, publicYouthOrigin, publicYouthScouting, recordYouthMatch, recoverLegacyPromotedYouthDevelopment, repairLegacyYouthAttributes, repairLegacyYouthPlayer, settleAIYouthGrowthForClub, settleYouth, observeYouthFacility, type YouthOriginSource } from '../src/game/youth.ts'
 import { applyYouthAction, clubPlayersForYouthNaming } from '../src/game/youth-actions.ts'
 import { applySeasonEventAction, isSeasonEventModeEnabled } from '../src/game/events/season-events.ts'
-import { sanitizeMutationBrawlState } from '../src/game/events/mutation-brawl.ts'
+import { BRAWL_LIVE_CUP_ID, publicMutationBrawlView, sanitizeMutationBrawlState, settleCompletedBrawlLiveMatch } from '../src/game/events/mutation-brawl.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
 import { awardStyleImprintXp, selectStyleImprint } from '../src/game/style-imprint.ts'
 import { activeClassicFixtures, applyClassicCupAction, CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON, CLASSIC_FINISH_REWARDS, classicEntryOf, classicTableOf, createClassicCup, projectClassicCup, type ClassicFinish } from '../src/game/events/classic-cup.ts'
@@ -2229,7 +2229,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   function refreshPredictions(): boolean {
-    if (!isMatchPredictionUnlocked(sharedWorld.world.seasonIndex)) return false
+    const hasUnsettled = (sharedWorld.predictions ?? []).some((s) => !s.settledAt)
+    if (!isMatchPredictionUnlocked(sharedWorld.world.seasonIndex) && !hasUnsettled) return false
     const list = sharedWorld.predictions ?? (sharedWorld.predictions = [])
     const humanClubIds = new Set(Object.keys(sharedWorld.owners))
     const { changed } = refreshWorldPredictionSlates({
@@ -5686,7 +5687,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   function chiefScoutIntelFor(account: Account) {
     return buildChiefScoutIntel(account.game, {
-      ledger: sharedWorld.talentLedger,
+      ledger: currentTalentLedger() ?? sharedWorld.talentLedger,
       marketPool: market.pool,
       appearances: sharedWorld.matchBook?.appearances,
       viewerSalt: `${account.id}:${sharedWorld.seed}`,
@@ -10034,7 +10035,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         body.action === 'clear_stage' ||
         body.action === 'claim_book' ||
         body.action === 'classic_claim_reward' ||
-        (typeof body.action === 'string' && (body.action.startsWith('draft_') || body.action.startsWith('pitch_cards_')))
+        (typeof body.action === 'string' && (body.action.startsWith('draft_') || body.action.startsWith('pitch_cards_') || body.action.startsWith('brawl_')))
       const onlyServerAdvanced = stageAction && baseRevision >= (account.lastUserRevision ?? account.revision) && baseRevision < account.revision
       if (!Number.isSafeInteger(body.baseRevision) || (!exact && !onlyServerAdvanced)) {
         await sendJson(409, { error: '活动状态已变化，请刷新后重试', revision: account.revision, game: publicGame(account) }, true)
@@ -10088,7 +10089,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       persistAccount(account)
       if (!await confirmAccountCommit(account)) return json(res, 503, { error: '服务器保存尚未确认，请刷新检查，勿重复操作' })
       broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
-      await sendJson(200, { ...outcome, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+      let replyOutcome: Record<string, unknown> = outcome as unknown as Record<string, unknown>
+      if (typeof body.action === 'string' && body.action.startsWith('brawl_')) {
+        const { state: _state, period: _period, ...rest } = replyOutcome
+        replyOutcome = {
+          ...rest,
+          mutationBrawl: publicMutationBrawlView(account.game.seasonEvents?.mutationBrawl),
+        }
+      }
+      await sendJson(200, { ...replyOutcome, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
       return
     }
 
@@ -10812,6 +10821,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       body.game.classicCupFinishes = structuredClone(account.game.classicCupFinishes)
       body.game.coachBond = structuredClone(account.game.coachBond)
       // Preserve authoritative seasonEvents, while allowing a server-started live 2D draft match to settle its fixture score
+      const finishingBrawlLive =
+        account.game.activeMatch?.context.cupId === BRAWL_LIVE_CUP_ID &&
+        !body.game.activeMatch &&
+        account.game.seasonEvents?.mutationBrawl?.activePeriod?.phase === 'live'
       if (
         account.game.activeMatch?.context.cupId === 'season-event-draft' &&
         !body.game.activeMatch &&
@@ -11035,6 +11048,29 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (body.game.world) body.game.clubName = account.game.clubName
       // 伤病是服务器记录的：旧客户端根本不知道这个字段，保存时清空也不能把已知伤病抹掉。
       preserveRewardAuthority(account.game, body.game, now(), sharedWorld.matchBook!.healedInjuries)
+      if (finishingBrawlLive) {
+        const prevActive = account.game.activeMatch!
+        const livePeriod = body.game.seasonEvents?.mutationBrawl?.activePeriod
+        const matchedRecord = (body.game.challengeHistory ?? []).find(
+          (item) =>
+            item.cupId === BRAWL_LIVE_CUP_ID &&
+            item.round === livePeriod?.round &&
+            item.seed === prevActive.context.seed &&
+            !previousChallengesById.has(item.id),
+        )
+        if (matchedRecord && livePeriod?.phase === 'live') {
+          economyOf(body.game).balance = economyOf(account.game).balance
+          const settledRecord = structuredClone(matchedRecord)
+          if (settleCompletedBrawlLiveMatch(body.game, settledRecord, now())) {
+            matchedRecord.score = { ...settledRecord.score }
+            if (settledRecord.brawlMeta) matchedRecord.brawlMeta = structuredClone(settledRecord.brawlMeta)
+          } else {
+            livePeriod.phase = 'prep'
+          }
+        } else if (livePeriod?.phase === 'live') {
+          livePeriod.phase = 'prep'
+        }
+      }
       const peakKitUnlocked = syncPeakKitRewards(body.game)
       const legendProgressCorrected = preserveLegendProgress(account.game, body.game)
       const legendMasteryUnlocked = syncLegendMasteryRewards(body.game)
@@ -11300,7 +11336,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ...(slimPut ? { baseRevision, patchComplete: !missedServerRevision, patch: { ...(playerPatch ? { players: playerPatch } : {}), trainingPoints: account.game.trainingPoints ?? 0 } } : {}),
         ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases || shirtNumbersRestored || imprintsRestored || hallOfFameRestored ||
           legendProgressCorrected || legendMasteryUnlocked || peakProgressCorrected || peakRewardClamped || ceilingBreakClamped || peakKitUnlocked ||
-          satisfactionRenewed || contractRenewalCorrected ? { resync: true } : {}),
+          satisfactionRenewed || contractRenewalCorrected || finishingBrawlLive ? { resync: true } : {}),
       })
       })
       return

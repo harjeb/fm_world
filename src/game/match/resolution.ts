@@ -187,6 +187,10 @@ export interface KernelHooks {
   satisfactionVariance?(player: MatchPlayerState, action: 'pass' | 'shot' | 'dribble'): number | undefined
   /** S6 绿茵专项训练综合体：按球队返回各位置馆等级（0–20），缺省为中性。 */
   positionComplexOf?(side: MatchSide): Partial<Record<import('../types.ts').PositionFacilityId, number>> | undefined
+  /** S8 绿茵变异大乱斗：超级大球门面积倍率（标准球门缺省 undefined）。 */
+  readonly brawlGoalScale?: number
+  /** S8 绿茵变异大乱斗：重炮美学夜远射加成（标准比赛缺省 false）。 */
+  readonly brawlLongShotBoost?: boolean
 }
 
 /** 属性差软压缩：|delta| ≤ knee 逐位不变（同水平镜像零漂移），超出部分按 factor 与可选渐近尺度收敛。 */
@@ -1353,6 +1357,15 @@ export class SettlementKernel {
     const preSkillGoalGiven = goalGiven
     onTarget += rShot.onTarget
     goalGiven += rShot.goalGiven
+    if (this.hooks.brawlGoalScale && this.hooks.brawlGoalScale > 1.05 && !opts.penalty) {
+      const extra = Math.min(1, this.hooks.brawlGoalScale - 1)
+      onTarget = clamp(onTarget + 0.16 * extra, chance.floor, 0.96)
+      goalGiven = clamp(goalGiven + 0.24 * extra, 0.05, 0.95)
+    }
+    if (this.hooks.brawlLongShotBoost && !inBoxShot && !opts.penalty && !opts.freeKick) {
+      onTarget = clamp(onTarget + 0.18, chance.floor, 0.92)
+      goalGiven = clamp(goalGiven + 0.22, 0.05, 0.92)
+    }
     if (shooter.skills.includes('box_hunter') && inBoxShot) {
       const m = skillTierMultiplier(shooter, 'box_hunter')
       onTarget += (this.hooks.rebalanceV2 ? 0.025 : 0.04) * m

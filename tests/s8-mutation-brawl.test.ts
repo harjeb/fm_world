@@ -1,5 +1,11 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { AddressInfo } from 'node:net'
 import { describe, expect, it } from 'vitest'
-import { createWorldGame } from '../src/game/world.ts'
+import { createAppServer } from '../server/app.ts'
+import { GAME_DAY_MS } from '../src/game/calendar.ts'
+import { buildOwnerlessTeams, createOwnerlessWorld, createWorldGame } from '../src/game/world.ts'
 import {
   applyDoubleClutchScoring,
   BRAWL_DECAL_ARC,
@@ -9,9 +15,11 @@ import {
   BRAWL_MATCH_DURATION,
   BRAWL_MODIFIERS,
   BRAWL_REWARD_BOOKS,
+  BRAWL_RINGERS,
   BRAWL_SQUAD_SIZE,
   BRAWL_TITLE_CHAOS_LORD,
   buildBrawlMatchConfig,
+  buildRingerChoices,
   generateBrawlScheduleModifiers,
   gradeForBrawlScore,
   isMutationBrawlUnlocked,
@@ -41,6 +49,7 @@ import { ensureShop, shopPointsOf } from '../src/game/shop.ts'
 import { economyOf } from '../src/game/economy.ts'
 import { agentView, applyAgentAction } from '../server/agent.ts'
 import { game as uiGame, startOfflineGame, ui } from '../src/ui/state.ts'
+import { returnToChallengeAfterWin } from '../src/ui/match-completion.ts'
 import { renderSeasonEvents } from '../src/ui/screens/events.ts'
 import type { GameState, MatchRecord } from '../src/game/types.ts'
 
@@ -370,4 +379,257 @@ describe('S8 绿茵变异大乱斗：完整 4 轮期次、2D 实时观赛、零�
     expect(html).toContain('brawl-start-period')
     expect(html).not.toContain('每日赛事预测')
   })
+})
+
+describe('S8 回归测试：门将镇定量纲、双倍绝杀幂等、大球门/重炮进球率、联机实时结算与防剧透', () => {
+  it('r_octopus_gk 的 composure 按 GK 主属性量纲（>=900）生成，不会被压到 20', () => {
+    const excludeOthers = new Set(BRAWL_RINGERS.filter((t) => t.id !== 'r_octopus_gk').map((t) => t.id))
+    const choices = buildRingerChoices(880909, 2, ['butterfingers_rain'], excludeOthers)
+    const octopus = choices.find((c) => c.templateId === 'r_octopus_gk')
+    expect(octopus).toBeDefined()
+    expect(octopus!.player.attrs.composure).toBeGreaterThanOrEqual(900)
+  })
+
+  it('applyDoubleClutchScoring 重复调用幂等，不会二次叠加 80 分钟后进球', () => {
+    const cutoff = Math.round((BRAWL_MATCH_DURATION * 80) / 90)
+    const fakeRecord = {
+      durationSeconds: BRAWL_MATCH_DURATION,
+      score: { home: 2, away: 1 },
+      goalDetails: [
+        { playerId: 'p1', playerName: 'A', side: 'home', clock: 120, half: 1, origin: { x: 40, y: 0 }, distance: 12, xg: 0.25 },
+        { playerId: 'p2', playerName: 'B', side: 'home', clock: cutoff + 10, half: 2, origin: { x: 42, y: 2 }, distance: 11, xg: 0.3 },
+        { playerId: 'p3', playerName: 'C', side: 'away', clock: cutoff + 25, half: 2, origin: { x: -41, y: -1 }, distance: 13, xg: 0.22 },
+      ],
+    } as unknown as MatchRecord
+
+    const first = applyDoubleClutchScoring(fakeRecord, ['double_clutch'])
+    expect(first.score).toEqual({ home: 3, away: 2 })
+    expect(first.rawScore).toEqual({ home: 2, away: 1 })
+    expect(fakeRecord.brawlMeta?.rawScore).toEqual({ home: 2, away: 1 })
+
+    const second = applyDoubleClutchScoring(fakeRecord, ['double_clutch'])
+    expect(second.score).toEqual({ home: 3, away: 2 })
+    expect(second.rawScore).toEqual({ home: 2, away: 1 })
+    expect(fakeRecord.score).toEqual({ home: 3, away: 2 })
+    expect(fakeRecord.brawlMeta?.rawScore).toEqual({ home: 2, away: 1 })
+  })
+
+  it('giant_goal 与 long_shot_night 在 4 个固定种子下均能显著提升平均进球数', () => {
+    const g = makeSeasonGame(8, 880910)
+    for (const p of [...g.roster, ...g.aiTeams[0]!.players]) p.condition = 100
+    const home = teamInputFromLineup(g.roster, g.lineup, { id: 'h', name: '主队', color: '#e11d48', accent: '#ffffff' })
+    const away = teamInputFromLineup(g.aiTeams[0]!.players, g.aiTeams[0]!.lineup, { id: 'a', name: '客队', color: '#2563eb', accent: '#ffffff' })
+    const seeds = [9101, 9102, 9103, 9104]
+
+    const runTotalGoals = (mods: MutationModifierId[]) => {
+      let total = 0
+      for (const seed of seeds) {
+        const cfg = buildBrawlMatchConfig(mods, seed, BRAWL_MATCH_DURATION)
+        const engine = new PesEngine({
+          seed,
+          home: structuredClone(home),
+          away: structuredClone(away),
+          knockout: false,
+          durationSeconds: BRAWL_MATCH_DURATION,
+          offside: cfg.pesRules.offside ?? true,
+          noInjuries: true,
+          environment: cfg.environment,
+          pitchSpec: cfg.pitchSpec,
+          pesRules: cfg.pesRules,
+          brawlMeta: cfg.brawlMeta,
+        })
+        const st = engine.simulate()
+        total += st.score.home + st.score.away
+      }
+      return total
+    }
+
+    const standardGoals = runTotalGoals([])
+    const giantGoals = runTotalGoals(['giant_goal'])
+    const longShotGoals = runTotalGoals(['long_shot_night'])
+    expect(giantGoals).toBeGreaterThan(standardGoals)
+    expect(longShotGoals).toBeGreaterThan(standardGoals)
+  }, 120_000)
+
+  it('Agent brawl_start_period 返回结果已脱敏，不泄露未来词条或 aiTeams', () => {
+    const g = makeSeasonGame(8, 880911)
+    const act = applyAgentAction(g, { action: 'season_event_action', event: { action: 'brawl_start_period' } })
+    expect(act.ok).toBe(true)
+    const res = act.result as Record<string, unknown>
+    expect('state' in res).toBe(false)
+    expect('period' in res).toBe(false)
+    expect('scheduleModifiers' in res).toBe(false)
+    expect('aiTeams' in res).toBe(false)
+    const view = res.mutationBrawl as {
+      activePeriod: {
+        revealedModifiers: Record<number, MutationModifierId[]>
+        scheduleModifiers?: unknown
+        aiTeams?: unknown
+      }
+    }
+    expect(view.activePeriod.revealedModifiers[1]).toHaveLength(1)
+    expect(view.activePeriod.revealedModifiers[2]).toBeUndefined()
+    expect(view.activePeriod.revealedModifiers[3]).toBeUndefined()
+    expect(view.activePeriod.revealedModifiers[4]).toBeUndefined()
+    expect(view.activePeriod.scheduleModifiers).toBeUndefined()
+    expect(view.activePeriod.aiTeams).toBeUndefined()
+  })
+
+  it('returnToChallengeAfterWin 正确处理 BRAWL_LIVE_CUP_ID 完赛返回活动页', () => {
+    const mockUi: Parameters<typeof returnToChallengeAfterWin>[0] = {
+      screen: 'match',
+      challengeMode: 'friendly',
+      peakPreviewStage: null,
+      reviewId: 'r-1',
+      notice: '',
+      seasonEventMode: null,
+    }
+    const handled = returnToChallengeAfterWin(mockUi, {
+      cupId: BRAWL_LIVE_CUP_ID,
+      isLeague: false,
+      result: 'loss',
+    } as MatchRecord)
+    expect(handled).toBe(true)
+    expect(mockUi.screen).toBe('events')
+    expect(mockUi.seasonEventMode).toBe('mutation_brawl')
+    expect(mockUi.reviewId).toBeNull()
+  })
+
+  it('联机 HTTP 端到端：防剧透、后台 revision 容错、放弃防软锁与实时结算完整闭环', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-brawl-online-'))
+    const seed = 881212
+    const startedAt = Date.UTC(2026, 11, 1, 6)
+    let clock = startedAt - 60_000
+    const { world, freeStars, reserveStars } = createOwnerlessWorld(seed, startedAt)
+    world.seasonIndex = 8
+    for (const d of world.divisions) d.index = 8
+    fs.writeFileSync(
+      path.join(dir, 'world.json'),
+      JSON.stringify({
+        seed,
+        startedAt,
+        owners: {},
+        world,
+        freeStars,
+        reserveStars,
+        teams: buildOwnerlessTeams(world, seed),
+        aiRolloverRecoveryVersion: 2,
+      }),
+    )
+
+    const app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock })
+    try {
+      await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+      const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+
+      const regRes = await fetch(`${base}/api/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'brawl_online_tester', password: 'secret-password-123' }),
+      })
+      expect(regRes.status).toBe(201)
+      const { token } = await regRes.json() as { token: string }
+      const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+
+      const getGame = async () => await (await fetch(`${base}/api/game`, { headers })).json() as { game: GameState; revision: number }
+      const postEvent = (body: unknown) => fetch(`${base}/api/season-events/action`, { method: 'POST', headers, body: JSON.stringify(body) })
+      const putGame = (game: GameState, baseRevision: number) =>
+        fetch(`${base}/api/game`, { method: 'PUT', headers, body: JSON.stringify({ game, baseRevision }) })
+
+      // 降低一名球员体能以便后续推进 clock 触发后台体能恢复（仅涨 revision，不改 lastUserRevision）
+      let snap = await getGame()
+      snap.game.roster[0]!.condition = 80
+      const setupPut = await putGame(snap.game, snap.revision)
+      expect(setupPut.status).toBe(200)
+      snap = await getGame()
+
+      // 1. 开启乱斗期次，验证响应脱敏且不泄露未来轮次词条
+      const startRes = await postEvent({ action: 'brawl_start_period', baseRevision: snap.revision })
+      expect(startRes.status).toBe(200)
+      const startBody = await startRes.json() as {
+        revision: number
+        game: GameState
+        state?: unknown
+        period?: unknown
+        mutationBrawl?: { activePeriod?: { revealedModifiers: Record<number, MutationModifierId[]>; archetypeChoices: Array<{ id: string }> } }
+      }
+      expect(startBody.state).toBeUndefined()
+      expect(startBody.period).toBeUndefined()
+      expect(startBody.mutationBrawl?.activePeriod?.revealedModifiers[1]).toHaveLength(1)
+      expect(startBody.mutationBrawl?.activePeriod?.revealedModifiers[2]).toBeUndefined()
+      expect(startBody.game.seasonEvents?.mutationBrawl?.activePeriod?.scheduleModifiers[2]).toBeUndefined()
+      const startRev = startBody.revision
+      const archId = startBody.mutationBrawl!.activePeriod!.archetypeChoices[0]!.id
+
+      // 2. 推进时钟触发后台 revision 增长后，使用旧 startRev 提交 brawl_choose_archetype 仍应通过（stageAction 容错）
+      clock += GAME_DAY_MS
+      const advanced = await getGame()
+      expect(advanced.revision).toBeGreaterThan(startRev)
+
+      const chooseRes = await postEvent({ action: 'brawl_choose_archetype', archetypeId: archId, baseRevision: startRev })
+      expect(chooseRes.status).toBe(200)
+      const chooseBody = await chooseRes.json() as { revision: number; game: GameState }
+      expect(chooseBody.game.seasonEvents?.mutationBrawl?.activePeriod?.phase).toBe('prep')
+
+      // 3. 开启实时比赛
+      const liveRes1 = await postEvent({ action: 'brawl_live_start', baseRevision: chooseBody.revision })
+      expect(liveRes1.status).toBe(200)
+      const liveBody1 = await liveRes1.json() as { revision: number; game: GameState }
+      expect(liveBody1.game.activeMatch?.context.cupId).toBe(BRAWL_LIVE_CUP_ID)
+      expect(liveBody1.game.seasonEvents?.mutationBrawl?.activePeriod?.phase).toBe('live')
+
+      // 4. 放弃/清空 activeMatch 但无战报：服务端须将 phase 从 live 回退到 prep，避免永久软锁
+      const abortGame = structuredClone(liveBody1.game)
+      delete abortGame.activeMatch
+      const abortPut = await putGame(abortGame, liveBody1.revision)
+      expect(abortPut.status).toBe(200)
+      const abortPutBody = await abortPut.json() as { ok: boolean; resync?: boolean }
+      expect(abortPutBody.resync).toBe(true)
+
+      const afterAbort = await getGame()
+      expect(afterAbort.game.activeMatch).toBeUndefined()
+      expect(afterAbort.game.seasonEvents?.mutationBrawl?.activePeriod?.phase).toBe('prep')
+      expect(afterAbort.game.seasonEvents?.mutationBrawl?.activePeriod?.round).toBe(1)
+
+      // 5. 重新开赛并完成第 1 轮实时比赛，PUT /api/game 后服务端须权威结算并推进到第 2 轮 pick_ringer
+      const liveRes2 = await postEvent({ action: 'brawl_live_start', baseRevision: afterAbort.revision })
+      expect(liveRes2.status).toBe(200)
+      const liveBody2 = await liveRes2.json() as { revision: number; game: GameState }
+      const clientGame = structuredClone(liveBody2.game)
+      const engine = restoreActiveEngine(clientGame)
+      expect(engine).not.toBeNull()
+      engine!.simulate()
+      const finishedRec = finishActiveMatch(clientGame, engine!, clock + 5000)
+      expect(finishedRec).not.toBeNull()
+
+      const finishPut = await putGame(clientGame, liveBody2.revision)
+      expect(finishPut.status).toBe(200)
+      const finishPutBody = await finishPut.json() as { ok: boolean; resync?: boolean }
+      expect(finishPutBody.resync).toBe(true)
+
+      const settled = await getGame()
+      const period = settled.game.seasonEvents?.mutationBrawl?.activePeriod
+      expect(settled.game.activeMatch).toBeUndefined()
+      expect(period?.round).toBe(2)
+      expect(period?.phase).toBe('pick_ringer')
+      expect(period?.roundHistory).toHaveLength(1)
+      expect(period?.scheduleModifiers[2]).toHaveLength(1)
+      expect(period?.scheduleModifiers[3]).toBeUndefined()
+      expect(period?.ringerChoices).toHaveLength(3)
+      const r2Mods = period!.scheduleModifiers[2]!
+      expect(period!.ringerChoices!.some((c) => c.synergyModifiers.some((m) => r2Mods.includes(m)))).toBe(true)
+
+      const pickRes = await postEvent({
+        action: 'brawl_pick_ringer',
+        templateId: period!.ringerChoices![0]!.templateId,
+        baseRevision: settled.revision,
+      })
+      expect(pickRes.status).toBe(200)
+      const pickedBody = await pickRes.json() as { game: GameState }
+      expect(pickedBody.game.seasonEvents?.mutationBrawl?.activePeriod?.phase).toBe('prep')
+    } finally {
+      await app.shutdown()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, 120_000)
 })

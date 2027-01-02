@@ -1,4 +1,4 @@
-import { availableClubOperatingFunds, spendTransferFunds, transferBudgetAvailable } from './board.ts'
+import { availableClubOperatingFunds, spendTransferFunds, transferBudgetAvailable } from './board-budget.ts'
 import type { GameState } from './types.ts'
 
 export const CLUB_STAFF_MIN_SEASON = 7

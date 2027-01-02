@@ -1,7 +1,6 @@
 import type { EconomyState, FacilityId, GameState, MatchRecord, TierId } from './types.ts'
 import { opponentRankShare } from './club-rating.ts'
-import { checkFacilityBudget, spendFacilityBudget } from './board-budget.ts'
-import { availableClubOperatingFunds, spendTransferFunds, transferBudgetAvailable } from './board.ts'
+import { availableClubOperatingFunds, checkFacilityBudget, spendFacilityBudget, spendTransferFunds, transferBudgetAvailable } from './board-budget.ts'
 import { computeRoundIncomeWithholding, ensureFfpState, evaluateClubFfp, isFfpActive, type FfpEvaluation } from './ffp.ts'
 import { FINANCIAL_WAGE_ARREARS_ROOT, resolveFinancialDistressSatisfaction } from './satisfaction-game.ts'
 import { observeYouthFacility } from './youth.ts'
@@ -535,6 +534,7 @@ export function payWageBill(economy: EconomyState, total: number): number {
  */
 export function payClubWageBill(game: Pick<GameState, 'economy' | 'board' | 'season'>, total: number): number {
   const economy = game.economy ?? economyOf(game as GameState)
+  if (!game.economy) game.economy = economy
   const due = Math.max(0, Math.round(total)) + Math.max(0, economy.wageArrears ?? 0)
   if (due <= 0) return 0
   const avail = transferBudgetAvailable(game) + Math.max(0, economy.balance)

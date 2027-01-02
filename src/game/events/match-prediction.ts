@@ -604,15 +604,17 @@ export function refreshWorldPredictionSlates(input: {
   now: number
 }): { slates: DailyPredictionSlate[]; changed: boolean } {
   const { world, teams, humanClubIds, now } = input
-  if (!isMatchPredictionUnlocked(world.seasonIndex)) return { slates: input.slates, changed: false }
   const slates = input.slates
   let changed = false
 
-  // 1. 先结算已有未完结的期次
+  // 1. 先结算已有未完结的期次（含 S7 换季到 S8 后遗留的未结算期次）
   for (const slate of slates) {
-    if (slate.seasonIndex !== world.seasonIndex) continue
+    if (slate.settledAt) continue
+    if (slate.seasonIndex !== world.seasonIndex && slate.seasonIndex !== world.seasonIndex - 1) continue
     if (settlePredictionSlateFromWorld(slate, world, now)) changed = true
   }
+
+  if (!isMatchPredictionUnlocked(world.seasonIndex)) return { slates, changed }
 
   // 2. 确保今日（以及若今日 22:00 已过则可预开明日白昼档）存在白昼档与夜场档
   const todayKey = beijingDateKey(now)
@@ -650,7 +652,10 @@ export function validateAndSubmitPredictionTicket(
 ): { ok: true; ticket: PlayerPredictionTicket; deltaGold: number } | { ok: false; error: string } {
   const seasonIndex = game.world?.seasonIndex ?? game.season.index
   if (!isMatchPredictionUnlocked(seasonIndex)) {
-    return { ok: false, error: `每日赛事预测将于第 ${MATCH_PREDICTION_MIN_SEASON} 赛季开放` }
+    const msg = Math.floor(seasonIndex) > MATCH_PREDICTION_MAX_SEASON
+      ? '每日赛事预测已于第 7 赛季结束，第 8 赛季起开放全新赛季活动'
+      : `每日赛事预测将于第 ${MATCH_PREDICTION_MIN_SEASON} 赛季开放`
+    return { ok: false, error: msg }
   }
   if (slate.settledAt) return { ok: false, error: '本期赛事预测已结算' }
   if (now >= slate.lockAt) return { ok: false, error: '本期预测已封盘，无法提交或修改' }

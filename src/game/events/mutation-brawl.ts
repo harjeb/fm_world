@@ -23,6 +23,7 @@ import { PesEngine } from '../pes/engine.ts'
 import { GAME_FATIGUE_PER_METER, GAME_RULES, makeBrawlPitch, type PesRules, type PitchSpec } from '../pes/spec.ts'
 import { STYLES, type StyleId } from '../pes/tactics.ts'
 import { PCG32, splitSeed } from '../rng.ts'
+import { isMainAttr } from '../scale.ts'
 import { ensureShop } from '../shop.ts'
 import { autoFillLineup, repairLineup } from '../squad.ts'
 import type {
@@ -550,7 +551,7 @@ export const BRAWL_RINGERS: readonly BrawlRingerTemplate[] = [
     detailedPosition: 'GK',
     height: 196,
     tagline: '手控与反应拉满，暴雨脱手与大球门局救命门将',
-    boostAttrs: { reflexes: 320, handling: 320, oneOnOne: 260, composure: 5 },
+    boostAttrs: { reflexes: 320, handling: 320, oneOnOne: 260, composure: 240 },
     rainbowSkill: 'lg_peak_keeper',
     synergyModifiers: ['butterfingers_rain', 'giant_goal', 'long_shot_night'],
   },
@@ -621,10 +622,7 @@ export function isMutationBrawlUnlocked(seasonIndex: number): boolean {
 }
 
 function clampAttr(key: AttrKey, value: number, isGk: boolean): number {
-  const isMain = isGk
-    ? (key === 'reflexes' || key === 'handling' || key === 'rushing' || key === 'oneOnOne' || key === 'passing' || key === 'strength')
-    : (key === 'speed' || key === 'acceleration' || key === 'strength' || key === 'dribbling' || key === 'passing' || key === 'shooting' || key === 'tackling')
-  return isMain ? Math.max(200, Math.min(1480, Math.round(value))) : Math.max(4, Math.min(20, Math.round(value)))
+  return isMainAttr(key, isGk) ? Math.max(200, Math.min(1480, Math.round(value))) : Math.max(4, Math.min(20, Math.round(value)))
 }
 
 function applyArchetypeToPlayer(player: Player, arch: BrawlArchetypeDef, isStarter: boolean): Player {
@@ -896,7 +894,9 @@ export function applyDoubleClutchScoring(
   record: MatchRecord,
   modifiers: readonly MutationModifierId[],
 ): { score: { home: number; away: number }; rawScore: { home: number; away: number }; doubleClutchGoals: { home: number; away: number } } {
-  const rawScore = { home: record.score.home, away: record.score.away }
+  const rawScore = record.brawlMeta?.rawScore
+    ? { home: record.brawlMeta.rawScore.home, away: record.brawlMeta.rawScore.away }
+    : { home: record.score.home, away: record.score.away }
   const doubleClutchGoals = { home: 0, away: 0 }
   if (!modifiers.includes('double_clutch')) {
     return { score: { ...rawScore }, rawScore, doubleClutchGoals }
@@ -910,6 +910,10 @@ export function applyDoubleClutchScoring(
   const score = {
     home: rawScore.home + doubleClutchGoals.home,
     away: rawScore.away + doubleClutchGoals.away,
+  }
+  record.brawlMeta = {
+    ...(record.brawlMeta ?? { modifiers: [...modifiers] }),
+    rawScore: { ...rawScore },
   }
   record.score = { ...score }
   return { score, rawScore, doubleClutchGoals }
@@ -1340,7 +1344,10 @@ export function settleBrawlRoundWithRecord(
   rewards?: { goldDelta: number; shopPointsDelta: number; decalUnlockedNow: boolean; titleUnlockedNow: boolean; bookUnlockedNow: boolean }
 } {
   const period = state.activePeriod!
-  record.brawlMeta = brawlMeta
+  record.brawlMeta = {
+    ...brawlMeta,
+    ...(record.brawlMeta?.rawScore ? { rawScore: record.brawlMeta.rawScore } : {}),
+  }
   const { score, rawScore, doubleClutchGoals } = applyDoubleClutchScoring(record, modifiers)
   const bountyAchieved = evaluateModifierBounties(modifiers, record, score, doubleClutchGoals)
 
