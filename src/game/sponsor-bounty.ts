@@ -1,5 +1,7 @@
 import { isLoyalHomegrown } from './ffp.ts'
-import type { GameState, MatchRecord, Player, TierId } from './types.ts'
+import type { AIClubState, AITeam, GameState, MatchRecord, Player, TierId, WorldClub, WorldState } from './types.ts'
+
+type DivisionState = WorldState['divisions'][number]
 
 export const SPONSOR_BOUNTY_MIN_SEASON = 7
 export const SPONSOR_BOUNTY_TRIGGER_ROUNDS = [3, 9, 15, 21, 27, 33] as const
@@ -444,5 +446,250 @@ export function advanceSponsorBountyOnRound(
 
   // 若当前无进行中合约，检查下一轮是否到达触发轮次
   ensureSponsorBountyOffers(game, input.round)
+  return result
+}
+
+function ensureAIBountyState(state: AIClubState, seasonIndex: number): SponsorBountyState {
+  if (!state.sponsorBounty) {
+    state.sponsorBounty = { seasonIndex, offers: [], history: [] }
+  } else if (state.sponsorBounty.seasonIndex !== seasonIndex) {
+    state.sponsorBounty = {
+      seasonIndex,
+      offers: [],
+      history: (state.sponsorBounty.history ?? []).slice(-12),
+    }
+  }
+  return state.sponsorBounty
+}
+
+function aiTemplateEligible(
+  clubId: string,
+  team: AITeam | undefined,
+  division: DivisionState,
+  tpl: BountyTemplate,
+  fromRound: number,
+): boolean {
+  const maxRound = Math.max(38, division.fixtures.reduce((m, f) => Math.max(m, f.round), 0))
+  if (fromRound + tpl.windowRounds - 1 > maxRound) return false
+  const upcoming = division.fixtures.filter(
+    (f) => !f.played && (f.homeId === clubId || f.awayId === clubId) && f.round >= fromRound && f.round < fromRound + tpl.windowRounds,
+  )
+  if (tpl.kind === 'away_breakthrough') {
+    return upcoming.some((f) => f.awayId === clubId)
+  }
+  if (tpl.kind === 'giant_killer') {
+    const top6 = new Set(division.table.slice(0, 6).map((r) => r.teamId))
+    return upcoming.some((f) => {
+      const opp = f.homeId === clubId ? f.awayId : f.homeId
+      return top6.has(opp)
+    })
+  }
+  if (tpl.kind === 'youth_showcase') {
+    return Boolean(team?.players.some((p) => (p.age ?? 99) <= 21 || isLoyalHomegrown(p, clubId)))
+  }
+  return true
+}
+
+/** 为 AI / 超级 AI 俱乐部生成与玩家完全同权的 S7+ 赞助商短期悬赏邀约（2 选 1）。 */
+export function ensureAISponsorBountyOffers(input: {
+  state: AIClubState
+  club: Pick<WorldClub, 'id' | 'tier'>
+  team?: AITeam
+  division: DivisionState
+  seasonIndex: number
+  seed: number
+  completedRound: number
+}): SponsorBountyOffer[] {
+  const { state, club, team, division, seasonIndex, seed, completedRound } = input
+  if (!isSponsorBountyUnlocked(seasonIndex) || division.finished) return []
+  const bounty = ensureAIBountyState(state, seasonIndex)
+  if (bounty.active) return bounty.offers
+
+  const refRound = Math.max(1, completedRound + 1)
+  const maxRound = Math.max(38, division.fixtures.reduce((m, f) => Math.max(m, f.round), 0))
+  const triggerRound = [...SPONSOR_BOUNTY_TRIGGER_ROUNDS]
+    .reverse()
+    .find((r) => refRound >= r && refRound < r + SPONSOR_BOUNTY_OFFER_WINDOW_ROUNDS)
+  if (!triggerRound) {
+    bounty.offers = []
+    return bounty.offers
+  }
+  const settledThisBatch = bounty.history.some((item) => item.id.startsWith(`sb-s${seasonIndex}-r${triggerRound}-`))
+  if (bounty.declinedRound === triggerRound || settledThisBatch) {
+    bounty.offers = []
+    return bounty.offers
+  }
+  if (bounty.lastOfferedRound === triggerRound && bounty.offers.length > 0) {
+    const stillValid = bounty.offers.filter((offer) => refRound + offer.windowRounds - 1 <= maxRound)
+    if (stillValid.length !== bounty.offers.length) bounty.offers = stillValid
+    return bounty.offers
+  }
+
+  const eligible = BOUNTY_TEMPLATES.filter((tpl) => aiTemplateEligible(club.id, team, division, tpl, refRound))
+  const fallback = BOUNTY_TEMPLATES.slice(0, 3).filter((tpl) => refRound + tpl.windowRounds - 1 <= maxRound)
+  const pool = eligible.length >= 2 ? eligible : eligible.length > 0 ? eligible : fallback
+  if (!pool.length) {
+    bounty.offers = []
+    bounty.lastOfferedRound = triggerRound
+    return bounty.offers
+  }
+  const tier = club.tier ?? 'division2'
+  const baseSeed = hashSeed(`${seed}:${club.id}:s${seasonIndex}:r${triggerRound}`)
+  const shuffled = [...pool].sort((a, b) => hashSeed(`${baseSeed}:${a.kind}`) - hashSeed(`${baseSeed}:${b.kind}`))
+  const first = shuffled[0]
+  const second = shuffled.find((t) => t.kind !== first.kind && t.difficulty !== first.difficulty)
+    ?? shuffled.find((t) => t.kind !== first.kind)
+  const picked = second ? [first, second] : [first]
+
+  bounty.offers = picked.map((tpl, idx) => buildOffer(tpl, tier, seasonIndex, triggerRound, baseSeed, idx))
+  bounty.lastOfferedRound = triggerRound
+  return bounty.offers
+}
+
+/** AI / 超级 AI 接下指定悬赏合约。 */
+export function acceptAISponsorBounty(
+  state: AIClubState,
+  offerId: string,
+  seasonIndex: number,
+  startRound: number,
+): SponsorBountyContract | undefined {
+  if (!isSponsorBountyUnlocked(seasonIndex)) return undefined
+  const bounty = ensureAIBountyState(state, seasonIndex)
+  if (bounty.active) return undefined
+  const offer = bounty.offers.find((item) => item.id === offerId)
+  if (!offer) return undefined
+  const contract: SponsorBountyContract = {
+    ...offer,
+    seasonIndex,
+    startRound,
+    endRound: startRound + offer.windowRounds - 1,
+    progress: 0,
+    lastProcessedRound: startRound - 1,
+    status: 'active',
+  }
+  bounty.active = contract
+  bounty.offers = []
+  return contract
+}
+
+/** 按球队当前积分榜位次与奖励性价比，为 AI 自动二选一挑出最合适的悬赏。 */
+export function pickBestAISponsorBounty(
+  offers: readonly SponsorBountyOffer[],
+  clubRank?: number,
+  totalClubs?: number,
+): SponsorBountyOffer | undefined {
+  if (!offers.length) return undefined
+  const topHalf = clubRank !== undefined && totalClubs ? clubRank <= Math.ceil(totalClubs / 2) : true
+  const score = (offer: SponsorBountyOffer): number => {
+    const kindBias = topHalf
+      ? ({ points_sprint: 1.2, goal_rush: 1.15, away_breakthrough: 1.1, clean_sheets: 1.0, giant_killer: 0.95, youth_showcase: 0.75 }[offer.kind] ?? 1)
+      : ({ away_breakthrough: 1.15, clean_sheets: 1.05, giant_killer: 1.0, goal_rush: 0.95, youth_showcase: 0.85, points_sprint: 0.75 }[offer.kind] ?? 1)
+    return offer.rewardGold * kindBias
+  }
+  return [...offers].sort((a, b) => score(b) - score(a))[0]
+}
+
+/** 推进 AI 俱乐部每轮赞助商悬赏进度并自动发奖 / 生成并接取新一批悬赏（与玩家规则完全一致）。 */
+export function advanceAISponsorBountyOnRound(input: {
+  state: AIClubState
+  club: Pick<WorldClub, 'id' | 'tier'>
+  team?: AITeam
+  division: DivisionState
+  seasonIndex: number
+  seed: number
+  round: number
+  scored: number
+  conceded: number
+  isHome: boolean
+  stats?: MatchRecord['playerStats']
+  opponentRank: number | null
+  clubRank?: number
+  autoAccept?: boolean
+}): SponsorBountyRoundEvent {
+  const { state, club, team, division, seasonIndex, seed, round, scored, conceded, isHome, stats, opponentRank, clubRank, autoAccept = true } = input
+  if (!isSponsorBountyUnlocked(seasonIndex)) return {}
+  const bounty = ensureAIBountyState(state, seasonIndex)
+  const active = bounty.active
+  const result: SponsorBountyRoundEvent = {}
+
+  if (active && active.status === 'active' && round >= active.startRound && round > active.lastProcessedRound) {
+    const won = scored > conceded
+    const drawn = scored === conceded
+    const unbeaten = won || drawn
+    const points = won ? 3 : drawn ? 1 : 0
+
+    switch (active.kind) {
+      case 'points_sprint':
+        active.progress += points
+        break
+      case 'clean_sheets':
+        if (conceded === 0) active.progress += 1
+        break
+      case 'goal_rush':
+        active.progress += Math.max(0, scored)
+        break
+      case 'away_breakthrough':
+        if (!isHome && won) active.progress += 1
+        break
+      case 'youth_showcase': {
+        const side = isHome ? 'home' : 'away'
+        const hasYouth = stats?.length
+          ? stats.some((st) => {
+              if (st.side !== side || !(st.minutes >= 45)) return false
+              const pid = st.sourceId ?? st.playerId.replace(/^(home|away):/, '')
+              const p = team?.players.find((x) => x.id === pid)
+              return Boolean(p && ((p.age ?? 99) <= 21 || isLoyalHomegrown(p, club.id)))
+            })
+          : Boolean(team?.lineup.starters.some((s) => {
+              const p = team.players.find((x) => x.id === s.playerId)
+              return Boolean(p && ((p.age ?? 99) <= 21 || isLoyalHomegrown(p, club.id)))
+            }))
+        if (unbeaten && hasYouth) active.progress += 1
+        else active.failedEarly = true
+        break
+      }
+      case 'giant_killer':
+        if (opponentRank !== null && opponentRank <= 6) {
+          if (unbeaten) active.progress += 1
+          else active.failedEarly = true
+        }
+        break
+    }
+    active.lastProcessedRound = round
+
+    const reachedTarget = active.kind === 'giant_killer'
+      ? (!active.failedEarly && active.progress >= active.target && round >= active.endRound)
+      : active.progress >= active.target
+
+    if (active.failedEarly) {
+      active.status = 'failed'
+      active.settledRound = round
+      bounty.history = [...bounty.history, { ...active }].slice(-12)
+      bounty.active = undefined
+      result.failed = active
+    } else if (reachedTarget) {
+      active.status = 'completed'
+      active.settledRound = round
+      if (Number.isSafeInteger(state.economy.balance + active.rewardGold)) {
+        state.economy.balance += active.rewardGold
+      }
+      state.economy.fans = Math.max(0, state.economy.fans + active.rewardFans)
+      bounty.history = [...bounty.history, { ...active }].slice(-12)
+      bounty.active = undefined
+      result.completed = active
+    } else if (round >= active.endRound) {
+      active.status = 'failed'
+      active.settledRound = round
+      bounty.history = [...bounty.history, { ...active }].slice(-12)
+      bounty.active = undefined
+      result.failed = active
+    }
+  }
+
+  const offers = ensureAISponsorBountyOffers({ state, club, team, division, seasonIndex, seed, completedRound: round })
+  if (autoAccept && !bounty.active && offers.length > 0) {
+    const picked = pickBestAISponsorBounty(offers, clubRank, division.clubIds?.length)
+    if (picked) acceptAISponsorBounty(state, picked.id, seasonIndex, round + 1)
+  }
   return result
 }

@@ -85,7 +85,7 @@ import { preserveStyleImprints } from './style-imprint-guard.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payClubWageBill, payWageArrears, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
-import { acceptSponsorBounty, declineSponsorBounty, ensureSponsorBountyOffers } from '../src/game/sponsor-bounty.ts'
+import { acceptSponsorBounty, advanceAISponsorBountyOnRound, declineSponsorBounty, ensureSponsorBountyOffers } from '../src/game/sponsor-bounty.ts'
 import { evaluateSeasonTycoonTakeovers, isTycoonActive, pruneExpiredTycoons, settleTycoonGrants, syncWorldTycoons } from '../src/game/ai-tycoon.ts'
 import { recordCupElimination, resolveDerbyInfo } from '../src/game/rivalry.ts'
 import { isYouthScoutRegionId, setYouthScoutRegion } from '../src/game/youth-regions.ts'
@@ -141,7 +141,7 @@ import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, r
 import { aiRenewContractsRound, ensureAIClubContracts, exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, payTransferDebtArrears, recallLoanOutPlayer, runAIBosmanTargetsOnPlayer, settleSeasonTransferLedger } from '../src/game/transfer-contracts-loans.ts'
 import type { PlayerTransferStatus, StructuredOffer } from '../src/game/types.ts'
 import { setPlayerDisplayPosition } from '../src/game/display-positions.ts'
-import { academyWindow, deliverTalentNews, drawAcademyTalents, drawMarketTalents, pruneTalents, settleTalentMatch, startTalentSeason, syncTalentGrants } from '../src/game/talents.ts'
+import { academyWindow, backfillMarketTalents, deliverTalentNews, drawAcademyTalents, drawMarketTalents, pruneTalents, settleTalentMatch, startTalentSeason, syncTalentGrants } from '../src/game/talents.ts'
 import { preserveTalents, publicTalentPlayer } from './talent-authority.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
 import { migrateGameSchedule, migrateWorldSchedule } from '../src/game/schedule.ts'
@@ -589,6 +589,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     marketPositionBalanceVersion: loadedWorld ? loadedWorld.marketPositionBalanceVersion : 1,
     marketDailyFreshVersion: loadedWorld ? loadedWorld.marketDailyFreshVersion : 1,
     marketStagnantPruneVersion: loadedWorld ? loadedWorld.marketStagnantPruneVersion : 1,
+    marketTalentBackfillVersion: loadedWorld ? loadedWorld.marketTalentBackfillVersion : 1,
     aiCardSkillsVersion: loadedWorld ? loadedWorld.aiCardSkillsVersion : 1,
     aiTierIncomeBackfillVersion: loadedWorld ? loadedWorld.aiTierIncomeBackfillVersion : 1,
     aiRolloverRecoveryVersion: loadedWorld ? loadedWorld.aiRolloverRecoveryVersion : 2,
@@ -2411,6 +2412,36 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       const seed = splitSeed(sharedWorld.seed, `ai-advance-${club.id}-${round}`)
       advanceAIClub(state, club, team, rounds, seed, true, sharedWorld.world.seasonIndex, sharedWorld.seed, sharedWorld.world, round, committed.get(club.id) ?? 0)
+      const clubDivision = sharedWorld.world.divisions.find((d) => d.clubIds?.includes(club.id))
+      if (clubDivision && sharedWorld.world.seasonIndex >= 7) {
+        const rankOf = (cid: string): number | null => {
+          const idx = clubDivision.table.findIndex((row) => row.teamId === cid)
+          return idx >= 0 ? idx + 1 : null
+        }
+        const myRank = rankOf(club.id) ?? undefined
+        for (let step = 0; step < rounds; step++) {
+          const r = Math.min(38, Math.max(1, round - rounds + 1 + step))
+          const fx = clubDivision.fixtures.find((f) => f.played && f.score && f.round === r && (f.homeId === club.id || f.awayId === club.id))
+          if (!fx?.score) continue
+          const isHome = fx.homeId === club.id
+          const oppId = isHome ? fx.awayId : fx.homeId
+          advanceAISponsorBountyOnRound({
+            state,
+            club,
+            team,
+            division: clubDivision,
+            seasonIndex: sharedWorld.world.seasonIndex,
+            seed: sharedWorld.seed,
+            round: r,
+            scored: isHome ? fx.score.home : fx.score.away,
+            conceded: isHome ? fx.score.away : fx.score.home,
+            isHome,
+            opponentRank: rankOf(oppId),
+            clubRank: myRank,
+            autoAccept: true,
+          })
+        }
+      }
       if (state.superAi?.sellIds?.length && team) {
         const rosterSet = new Set(team.players.map((p) => p.id))
         const merged = [...new Set([...(state.fireSalePlayerIds ?? []), ...state.superAi.sellIds])].filter((id) => rosterSet.has(id))
@@ -3713,6 +3744,36 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // 保留当天已投放的随机新秀（避免重复触发或丢失已生成的值得跟踪标记），仅触发存量非球星精简。
       sharedWorld.freeMarketDay = undefined
       sharedWorld.marketStagnantPruneVersion = 1
+    }
+    if (sharedWorld.marketTalentBackfillVersion !== 1 && (sharedWorld.world?.seasonIndex ?? 0) >= 7) {
+      const ledger = currentTalentLedger()
+      if (ledger) {
+        const res = backfillMarketTalents(ledger, market.pool)
+        let ownedAwarded = 0
+        let ownedWatched = 0
+        for (const account of db.accounts) {
+          const roster = account.game?.roster
+          if (!roster?.length) continue
+          const beforeWatch = new Set(roster.filter(p => p.talentWatch).map(p => p.id))
+          const ownedRes = backfillMarketTalents(ledger, roster)
+          ownedAwarded += ownedRes.awarded
+          ownedWatched += ownedRes.watched
+          if (ownedRes.watched > 0 || roster.some(p => p.talentWatch && !beforeWatch.has(p.id))) {
+            publishClub(account)
+            account.revision++
+            account.lastUserRevision = account.revision
+            account.updatedAt = t
+            persistAccount(account)
+          }
+        }
+        sharedWorld.marketTalentBackfillVersion = 1
+        market.version += 1
+        persistMarket()
+        broadcastMarket()
+        if (res.awarded > 0 || res.watched > 0 || ownedAwarded > 0 || ownedWatched > 0) {
+          console.log(`存量小妖隐藏天赋补抽完成：自由市场新增 ${res.awarded} 名隐藏天赋/${res.watched} 名值得跟踪，玩家阵容补抽 ${ownedAwarded} 名隐藏天赋/${ownedWatched} 名值得跟踪`)
+        }
+      }
     }
     if (sharedWorld.freeMarketDay === day) {
       const pool = market.pool.filter(player => player.marketDay === undefined || player.marketDay >= day || busy(player.id))

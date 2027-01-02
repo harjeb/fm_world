@@ -32,6 +32,8 @@ export type SharedWorld = {
   marketDailyFreshVersion?: 1
   /** 自由市场存量非球星结构精简版本（1 = 大幅清理非 16–19 岁且 CA ≤ 220 的滞销冗员，使该区间约 75% 为 16–19 岁小妖）。 */
   marketStagnantPruneVersion?: 1
+  /** 自由市场存量 16–19 岁新秀隐藏天赋与值得跟踪一次性补抽版本（1 = 已补抽）。 */
+  marketTalentBackfillVersion?: 1
   /** AI 培养卡补齐技能版本（1 = 为历史已练卡但无技能字段的 AI 球员补齐培养技能）。 */
   aiCardSkillsVersion?: 1
   /** AI 历史级别转播分成差额补发版本（1 = 按历季真实级别补齐漏发的顶级/一级转播分成）。 */

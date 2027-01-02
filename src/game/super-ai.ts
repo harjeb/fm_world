@@ -217,6 +217,7 @@ export type SuperAiDecision = {
   sell: string[]
   trainingFocus: string[]
   facilityPriority: FacilityId[]
+  bountyOfferId?: string
   taunt: string
   summary: string
 }
@@ -231,6 +232,7 @@ export function parseSuperAiDecision(
     rosterIds: ReadonlySet<string>
     candidateIds: ReadonlySet<string>
     facilities: readonly FacilityId[]
+    bountyOfferIds?: ReadonlySet<string>
     defaults?: ReturnType<typeof managerDefaults>
     suggestedTraining?: readonly string[]
   },
@@ -299,6 +301,9 @@ export function parseSuperAiDecision(
     if (ctx.facilities.includes(id) && !facilityPriority.includes(id)) facilityPriority.push(id)
   }
 
+  const rawBountyOfferId = asString(root.bountyOfferId)
+  const bountyOfferId = rawBountyOfferId && ctx.bountyOfferIds?.has(rawBountyOfferId) ? rawBountyOfferId : undefined
+
   const analysis = cleanSuperAiText(root.analysis, SUPER_AI_ANALYSIS_LIMIT)
   const taunt = cleanSuperAiText(root.taunt, SUPER_AI_TAUNT_LIMIT)
   const summary = cleanSuperAiText(root.summary, SUPER_AI_SUMMARY_LIMIT)
@@ -312,6 +317,7 @@ export function parseSuperAiDecision(
     sell,
     trainingFocus,
     facilityPriority,
+    ...(bountyOfferId ? { bountyOfferId } : {}),
     taunt,
     summary,
   }

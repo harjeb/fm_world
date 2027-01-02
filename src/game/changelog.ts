@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.6.1'
+export const APP_VERSION = 'v1.6.2'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,20 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.6.2',
+    date: '2026-12-29',
+    headline: '优化 AI 俱乐部策略与日常运转稳定性',
+    summary: '微调各级别 AI 俱乐部的日常引援与阵容策略，提升服务器后台同步与运行稳定性。',
+    items: [
+      {
+        badge: 'AI 优化',
+        tone: 'good',
+        title: 'AI 俱乐部策略微调',
+        desc: '进一步优化 AI 俱乐部在赛季中的阵容与转会策略表现，使联赛对抗更加均衡流畅。',
+      },
+    ],
+  },
   {
     version: 'v1.6.1',
     date: '2026-12-29',
