@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.6.2'
+export const APP_VERSION = 'v1.7.0'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,44 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.7.0',
+    date: '2027-01-02',
+    headline: '第 8 赛季重磅上线：变异乱斗活动、第 6 训练馆、球探总监潜能评估与董事会预算拓展',
+    summary: '欢迎进入第 8 赛季！本版本带来全新赛季活动「变异乱斗」、绿茵专项训练综合体第 6 馆「体能与恢复科学馆」、球探总监年轻球员潜能评估与市场情报升级，并大幅拓展董事会转会预算的使用范围，同时更新新赛季商店技能书。',
+    items: [
+      {
+        badge: '新活动',
+        tone: 'gold',
+        title: 'S8 赛季活动「变异乱斗」开放',
+        desc: '活动中心上线全新第 8 赛季专属玩法「变异乱斗」，在特殊赛场规则下展开趣味对决并赢取赛季奖励（S7 赛事预测活动同步收官）。',
+      },
+      {
+        badge: '新设施',
+        tone: 'good',
+        title: '绿茵专项训练综合体新增第 6 馆「体能与恢复科学馆」',
+        desc: '俱乐部专项训练综合体开放第 6 馆，建设升级后可为全队提供更完善的体能与恢复支持。',
+      },
+      {
+        badge: '球探升级',
+        tone: 'good',
+        title: '球探总监潜能评估与自由市场情报增强',
+        desc: '球探总监现可提供更清晰的年轻球员潜能阶梯评估，并加强自由市场潜力目标的情报提示，助力发掘明日之星。',
+      },
+      {
+        badge: '财务优化',
+        tone: 'good',
+        title: '董事会转会预算使用范围大幅拓展',
+        desc: '董事会拨付的转会预算不再局限于单次买人，现可统筹用于球员工资、转会分期与买断、教练组签约及球探考察等多项俱乐部支出。',
+      },
+      {
+        badge: '赛季更新',
+        tone: '',
+        title: '新赛季商店技能书更新与 AI 策略优化',
+        desc: '新赛季商店同步更新技能书，并进一步优化全服 AI 与超级 AI 的赛季策略与日常运转体验。',
+      },
+    ],
+  },
   {
     version: 'v1.6.2',
     date: '2026-12-29',
